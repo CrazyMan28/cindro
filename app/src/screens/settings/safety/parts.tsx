@@ -99,7 +99,9 @@ export function Said({ outcome, onAgain, savedWords, canAgain = true }: { outcom
   const words = outcome.kind === "saved" && savedWords ? savedWords : outcomeWords(outcome);
   if (!words) return null;
   let cls = c.error;
-  if (QUIET.has(outcome.kind)) cls = s.progress;
+  // Waiting on you is terracotta, as everywhere a thing needs you.
+  if (outcome.kind === "waiting") cls = c.waiting;
+  else if (QUIET.has(outcome.kind)) cls = s.progress;
   else if (outcome.kind === "saved") cls = c.good;
   return (
     <div className={c.buttons}>

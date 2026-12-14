@@ -1,6 +1,7 @@
 /**
- * Settings › Safety (P06): eight sections that open short, one at a time. The panel owns which is
- * open, so a fix in Safety check can open (and focus) the section that fixes it.
+ * Settings › Safety (P06, P07): nine sections (the ninth, Vault, is P07's) that open short, one
+ * at a time. The panel owns which is open, so a fix in Safety check can open (and focus) the
+ * section that fixes it.
  */
 import { useCallback, useRef, useState } from "react";
 import * as y from "../you/you.css";

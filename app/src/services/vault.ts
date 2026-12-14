@@ -67,6 +67,26 @@ export function useSignedIn(service: string): { ok: boolean } | undefined {
   return r && r.unknown !== true ? { ok: r.ok } : undefined;
 }
 
+/** What Core's health check says of one sign-in: in, broken, can't tell, or nothing. */
+export type HealthSays = "in" | "broken" | "unknown" | undefined;
+export const healthSays = (h: Record<string, unknown> | undefined, ...services: string[]): HealthSays => {
+  for (const service of services) {
+    const r = healthOf(h, service);
+    if (!r) continue;
+    if (r.unknown === true) return "unknown";
+    return r.ok ? "in" : "broken";
+  }
+  return undefined;
+};
+
+/** Who is signed in by name, from Core's health check alone (it asks no service's account). */
+export function signedInNames(h: Record<string, unknown> | undefined): string[] {
+  const names: string[] = [];
+  if (healthSays(h, "codex") === "in") names.push(copy.signIns.chatgpt);
+  if (healthSays(h, "claude", "server_claude") === "in") names.push(copy.signIns.claude);
+  return names;
+}
+
 /** Sign out of ChatGPT; Core's `auth.chatgpt.login {}` reads the sign-ins again. */
 export function useChatgptSignOut() {
   return useChange("auth.chatgpt.logout", [qk.auth()]);
@@ -74,16 +94,34 @@ export function useChatgptSignOut() {
 
 export type ClaudeSignIn =
   | { step: "idle" }
-  | { step: "starting" }
+  | { step: "starting"; loginId: string }
   | { step: "link"; url: string; loginId: string }
   | { step: "finishing"; url: string; loginId: string }
   | { step: "done" }
   | { step: "elsewhere" }
-  | { step: "failed"; why: string };
+  | { step: "failed" };
+
+/** How often Claude's sign-in is read while its page is being opened, in case the event is missed. */
+export const CLAUDE_POLL_MS = 1000;
+
+const claudeOf = (d: unknown) => {
+  const o = (d ?? {}) as Record<string, unknown>;
+  return {
+    loginId: typeof o.login_id === "string" ? o.login_id : "",
+    url: typeof o.url === "string" ? o.url : "",
+    done: o.done === true,
+    success: o.success === true,
+  };
+};
+
+const sameLogin = (a: string, b: string) => !a || !b || a === b;
 
 /**
- * Claude's sign-in: on a Core server, Core opens a sign-in page and waits for the code it shows;
- * anywhere else Core answers `unsupported` and the app says where to sign in instead.
+ * Claude's sign-in. On a Core server, `auth.claude.login` answers before the sign-in page exists;
+ * the page's address comes in an `auth.claude.login` event (and is read again every second while
+ * starting, in case that event is missed). The code is sent in a secure call; signed in is only
+ * said once Core's `done` event says it worked. Anywhere else Core answers `unsupported`, and the
+ * app says where Claude signs in instead.
  */
 export function useClaudeSignIn() {
   const { link } = useServices();
@@ -94,43 +132,81 @@ export function useClaudeSignIn() {
     if (!link) return undefined;
     return link.onEvent((e) => {
       if (e.event !== "auth.claude.login") return;
-      const d = (e.data ?? {}) as { done?: unknown; success?: unknown };
-      if (d.done !== true) return;
-      setState(d.success === true ? { step: "done" } : { step: "failed", why: copy.signIns.needsAgain(copy.signIns.claude) });
-      void client.invalidateQueries({ queryKey: qk.auth() });
+      const d = claudeOf(e.data);
+      if (d.done) {
+        setState((s) => {
+          if (s.step !== "starting" && s.step !== "link" && s.step !== "finishing") return s;
+          if (!sameLogin(s.loginId, d.loginId)) return s;
+          return d.success ? { step: "done" } : { step: "failed" };
+        });
+        void client.invalidateQueries({ queryKey: qk.auth() });
+        return;
+      }
+      if (!d.url) return;
+      setState((s) => (s.step === "starting" && sameLogin(s.loginId, d.loginId) ? { step: "link", url: d.url, loginId: d.loginId || s.loginId } : s));
     });
   }, [link, client]);
 
+  // The backstop while starting: read the sign-in again until its page is there.
+  const starting = state.step === "starting";
+  useEffect(() => {
+    if (!link || !starting) return undefined;
+    const t = setInterval(() => {
+      link.call("auth.claude.status", {}).then(
+        (r) => {
+          if (!r.url) return;
+          setState((s) => (s.step === "starting" && sameLogin(s.loginId, r.login_id) ? { step: "link", url: r.url, loginId: r.login_id || s.loginId } : s));
+        },
+        () => undefined,
+      );
+    }, CLAUDE_POLL_MS);
+    return () => { clearInterval(t); };
+  }, [link, starting]);
+
   const start = useCallback(async () => {
     if (!link) return;
-    setState({ step: "starting" });
+    setState({ step: "starting", loginId: "" });
     try {
       const r = await link.call("auth.claude.login", {});
-      setState(r.url ? { step: "link", url: r.url, loginId: r.login_id } : { step: "failed", why: copy.signIns.needsAgain(copy.signIns.claude) });
+      setState((s) => {
+        if (s.step !== "starting") return s;
+        return r.url ? { step: "link", url: r.url, loginId: r.login_id } : { step: "starting", loginId: r.login_id };
+      });
     } catch (e) {
-      setState(codeOf(e) === "unsupported" ? { step: "elsewhere" } : { step: "failed", why: refusal(e) });
+      setState(codeOf(e) === "unsupported" ? { step: "elsewhere" } : { step: "failed" });
     }
   }, [link]);
 
-  /** Sends the code from its field (which clears it) in a secure call. */
+  /** Sends the code from its field (which clears it) in a secure call; Core's event says how it went. */
   const finish = useCallback(
     async (take: () => string) => {
-      if (!link || (state.step !== "link" && state.step !== "finishing")) return;
+      if (!link || state.step !== "link") return;
       const { url, loginId } = state;
       const code = take();
       if (!code) return;
       setState({ step: "finishing", url, loginId });
       try {
         await link.call("auth.claude.code", { login_id: loginId, code }, { secure: true });
-        setState({ step: "done" });
-        void client.invalidateQueries({ queryKey: qk.auth() });
-      } catch (e) {
-        setState({ step: "failed", why: refusal(e) });
+      } catch {
+        setState((s) => (s.step === "finishing" ? { step: "failed" } : s));
       }
     },
-    [link, client, state],
+    [link, state],
   );
-  return { state, start, finish };
+
+  /** Stops a sign-in that's open (Core closes its page). */
+  const cancel = useCallback(async () => {
+    if (!link) return;
+    const loginId = state.step === "starting" || state.step === "link" || state.step === "finishing" ? state.loginId : "";
+    setState({ step: "idle" });
+    try {
+      await link.call("auth.claude.cancel", loginId ? { login_id: loginId } : {});
+    } catch {
+      // Nothing to stop: the sign-in had already ended.
+    }
+  }, [link, state]);
+
+  return { state, start, finish, cancel };
 }
 
 const codeOf = (e: unknown): string => (e && typeof e === "object" && "code" in e && typeof e.code === "string" ? e.code : "");
@@ -228,6 +304,7 @@ export type BackupState = { kind: "idle" } | { kind: "saving" } | { kind: "saved
  */
 export function useKeyBackup() {
   const { link } = useServices();
+  const client = useQueryClient();
   const [state, setState] = useState<BackupState>({ kind: "idle" });
   const save = useCallback(
     async (take: () => string) => {
@@ -241,9 +318,12 @@ export function useKeyBackup() {
         setState({ kind: "saved" });
       } catch (e) {
         setState({ kind: "error", why: refusal(e) });
+      } finally {
+        // A wrong PIN uses up a try: read the PIN's lock again.
+        void client.invalidateQueries({ queryKey: qk.recoveryPin() });
       }
     },
-    [link],
+    [link, client],
   );
   return { state, save };
 }

@@ -1,64 +1,105 @@
 /**
  * Sign-ins (P07): ChatGPT (who, its limits, Sign out, or Sign in with the device code) and Claude
- * (signed in or not from Core's health check; on a Core server, its sign-in page and the code,
- * typed into a secret field; anywhere else, where to sign in instead).
+ * (from Core's health check; on a Core server, its sign-in page and the code, typed into a secret
+ * field; anywhere else, where Claude signs in instead). A sign-in Core's health check finds broken
+ * says so and offers Sign in again. Core's own health words are for a terminal, so never shown.
  */
 import { useQueryClient } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { type ReactNode, useId, useRef, useState } from "react";
 import { vault as copy } from "../../../copy/strings";
 import { DeviceCodeCard } from "../../../cards/DeviceCodeCard";
 import type { LimitWindow } from "../../../protocol/contractA/methods/vault";
 import { qk } from "../../../query/keys";
 import { useLiveNow } from "../../../services/chat";
 import { CODE_LIFE_MS, copyAndOpen, useDeviceCode } from "../../../services/onboarding";
-import { limitLine, useChatgpt, useChatgptLimits, useChatgptSignOut, useClaudeSignIn, useSignedIn } from "../../../services/vault";
+import { useServices } from "../../../services/services";
 import { useAskCindro } from "../../../services/settings";
+import { healthSays, limitLine, signedInNames, useChatgpt, useChatgptLimits, useChatgptSignOut, useClaudeSignIn, useHealth } from "../../../services/vault";
 import { SecureField, type SecureFieldHandle } from "../../../ui/SecureField";
 import * as c from "../connected/connected.css";
-import { Fold, Said } from "../safety/parts";
+import { Said } from "../safety/parts";
+import { InnerFold } from "./InnerFold";
+import * as v from "./vault.css";
 
 export function SignInsFold({ open, onToggle }: { open: boolean; onToggle: () => void }) {
   const client = useQueryClient();
-  const chatgpt = useChatgpt();
+  const health = useHealth();
   let line: string | undefined;
-  if (chatgpt.data) line = chatgpt.data.signed_in ? copy.signIns.chatgptIn : copy.signIns.notSignedIn;
-  else if (chatgpt.isError) line = copy.signIns.notSignedIn;
+  if (health.data) line = copy.signedIn(signedInNames(health.data));
+  else if (health.isError) line = copy.signIns.cantTell;
   return (
-    <Fold row="vault-signins" title={copy.signIns.title} line={line} open={open} onToggle={onToggle} onRetry={() => { void client.invalidateQueries({ queryKey: qk.auth() }); }}>
+    <InnerFold row="vault-signins" title={copy.signIns.title} line={line} open={open} onToggle={onToggle} onRetry={() => { void client.invalidateQueries({ queryKey: qk.auth() }); }}>
       <ChatGpt />
       <Claude />
-    </Fold>
+    </InnerFold>
+  );
+}
+
+/** One service's part: a region named by its heading. */
+function Part({ name, sub, action, children }: { name: string; sub: string; action?: ReactNode; children?: ReactNode }) {
+  const id = useId();
+  return (
+    <section className={c.item} aria-labelledby={id}>
+      <div className={v.row}>
+        <div className={v.rowText}>
+          <h6 id={id} className={c.itemName}>
+            {name}
+          </h6>
+          <span className={c.itemSub}>{sub}</span>
+        </div>
+        {action && <div className={v.rowEnd}>{action}</div>}
+      </div>
+      {children}
+    </section>
   );
 }
 
 function ChatGpt() {
-  const status = useChatgpt().data;
+  const q = useChatgpt();
+  const status = q.data;
   const signedIn = status?.signed_in === true;
+  const says = healthSays(useHealth().data, "codex");
+  const broken = says === "broken" && !signedIn;
   const limits = useChatgptLimits(signedIn).data?.rateLimits;
   const signOut = useChatgptSignOut();
   const [signing, setSigning] = useState(false);
   const windows = [limits?.primary, limits?.secondary].filter((w): w is LimitWindow => !!w);
   const email = typeof status?.email === "string" ? status.email : "";
   const plan = typeof status?.plan === "string" ? status.plan : "";
+  const name = copy.signIns.chatgpt;
+
+  let sub: string = copy.signIns.notSignedIn;
+  if (signedIn) sub = email ? copy.signIns.signedInAs(email, plan) : copy.signIns.signedIn;
+  else if (q.isError) sub = copy.signIns.cantTell;
+
+  let action: ReactNode = null;
+  if (signedIn) {
+    action = (
+      <button
+        type="button"
+        className={c.quiet}
+        aria-disabled={signOut.busy || undefined}
+        onClick={() => {
+          if (signOut.busy) return;
+          // Signing out never starts a new sign-in by itself.
+          setSigning(false);
+          void signOut.run({});
+        }}
+      >
+        {copy.signIns.signOutOf(name)}
+      </button>
+    );
+  } else if (!signing) {
+    action = (
+      <button type="button" className={broken ? c.primary : c.small} onClick={() => { setSigning(true); }}>
+        {broken ? copy.signIns.signInAgainTo(name) : copy.signIns.signInTo(name)}
+      </button>
+    );
+  }
+
   return (
-    <div className={c.item}>
-      <div className={c.itemHead}>
-        <div className={c.itemText}>
-          <h5 className={c.itemName}>{copy.signIns.chatgpt}</h5>
-          <span className={c.itemSub}>{signedIn ? (email ? copy.signIns.signedInAs(email, plan) : copy.signIns.signedIn) : copy.signIns.notSignedIn}</span>
-        </div>
-        {signedIn ? (
-          <button type="button" className={c.quiet} aria-disabled={signOut.busy || undefined} onClick={() => { if (!signOut.busy) void signOut.run({}); }}>
-            {copy.signIns.signOutOf(copy.signIns.chatgpt)}
-          </button>
-        ) : (
-          !signing && (
-            <button type="button" className={c.small} onClick={() => { setSigning(true); }}>
-              {copy.signIns.signInTo(copy.signIns.chatgpt)}
-            </button>
-          )
-        )}
-      </div>
+    <Part name={name} sub={sub} action={action}>
+      {broken && <p className={c.error}>{copy.signIns.needsAgain(name)}</p>}
       {signedIn && windows.length > 0 && (
         <ul className={c.list} aria-label={copy.signIns.limitsTitle}>
           {windows.map((w, i) => (
@@ -70,7 +111,7 @@ function ChatGpt() {
       )}
       {!signedIn && signing && <ChatGptCode />}
       <Said outcome={signOut.outcome} onAgain={signOut.again} />
-    </div>
+    </Part>
   );
 }
 
@@ -90,65 +131,93 @@ function ChatGptCode() {
 }
 
 function Claude() {
-  const local = useSignedIn("claude");
-  const server = useSignedIn("server_claude");
-  const health = local ?? server;
-  const { state, start, finish } = useClaudeSignIn();
+  const { link } = useServices();
+  const says = healthSays(useHealth().data, "claude", "server_claude");
+  const { state, start, finish, cancel } = useClaudeSignIn();
   const ask = useAskCindro();
   const field = useRef<SecureFieldHandle>(null);
   const [filled, setFilled] = useState(false);
+  const name = copy.signIns.claude;
+  const signedIn = state.step === "done" || (says === "in" && state.step === "idle");
+  const broken = says === "broken" && state.step !== "done";
+  const open = state.step === "starting" || state.step === "link" || state.step === "finishing";
+
   let sub: string = copy.signIns.notSignedIn;
-  if (state.step === "done" || health?.ok) sub = copy.signIns.signedIn;
-  const broken = health !== undefined && !health.ok && state.step !== "done";
-  const busy = state.step === "starting" || state.step === "finishing";
+  if (signedIn) sub = copy.signIns.signedIn;
+  else if (says === "unknown") sub = copy.signIns.cantTell;
+
+  let action: ReactNode = null;
+  if (open) {
+    action = (
+      <button type="button" className={c.quiet} aria-label={copy.signIns.cancelClaude} onClick={() => { void cancel(); }}>
+        {copy.cancel}
+      </button>
+    );
+  } else if (!signedIn) {
+    action = (
+      <button type="button" className={broken ? c.primary : c.small} onClick={() => { void start(); }}>
+        {broken ? copy.signIns.signInAgainTo(name) : copy.signIns.signInTo(name)}
+      </button>
+    );
+  }
+
+  // On Core's own computer the app is its admin; anywhere else Claude signs in over there.
+  const here = link?.role === "admin";
   return (
-    <div className={c.item}>
-      <div className={c.itemHead}>
-        <div className={c.itemText}>
-          <h5 className={c.itemName}>{copy.signIns.claude}</h5>
-          <span className={c.itemSub}>{sub}</span>
-        </div>
-        {state.step !== "link" && state.step !== "finishing" && state.step !== "done" && (
-          <button type="button" className={c.small} aria-disabled={busy || undefined} onClick={() => { if (!busy) void start(); }}>
-            {copy.signIns.signInTo(copy.signIns.claude)}
-          </button>
-        )}
-      </div>
-      {broken && <p className={c.error}>{copy.signIns.needsAgain(copy.signIns.claude)}</p>}
-      {state.step === "starting" && <p className={c.hint}>{copy.signIns.starting}</p>}
+    <Part name={name} sub={sub} action={action}>
+      {broken && state.step !== "elsewhere" && !open && <p className={c.error}>{copy.signIns.needsAgain(name)}</p>}
+      {state.step === "starting" && (
+        <p className={c.waiting} role="status">
+          {copy.signIns.starting}
+        </p>
+      )}
       {state.step === "elsewhere" && (
         <div className={c.buttons}>
-          <p className={c.line}>{copy.signIns.claudeElsewhere}</p>
+          <p className={c.line}>{here ? copy.signIns.claudeHere : copy.signIns.claudeElsewhere}</p>
           <button type="button" className={c.small} onClick={() => { ask(copy.signIns.claudeAskWhat); }}>
             {copy.signIns.claudeAsk}
           </button>
         </div>
       )}
-      {state.step === "failed" && <p className={c.error}>{state.why}</p>}
-      {state.step === "done" && <p className={c.good}>{copy.signIns.claudeDone}</p>}
+      {state.step === "failed" && (
+        <p className={c.error} role="status">
+          {copy.signIns.claudeFailed}
+        </p>
+      )}
+      {state.step === "done" && (
+        <p className={c.good} role="status">
+          {copy.signIns.claudeDone}
+        </p>
+      )}
       {(state.step === "link" || state.step === "finishing") && (
         <fieldset className={c.form}>
-          <legend className={c.legend}>{copy.signIns.signInTo(copy.signIns.claude)}</legend>
+          <legend className={c.legend}>{copy.signIns.signInTo(name)}</legend>
           <a className={c.small} href={state.url} target="_blank" rel="noopener noreferrer">
             {copy.signIns.claudeLink}
           </a>
           <p className={c.hint}>{copy.signIns.claudeCodeHint}</p>
           <label className={c.label}>
             {copy.signIns.claudeCode}
-            <SecureField ref={field} label={copy.signIns.claudeCode} onShape={(sh) => { setFilled(sh.length > 0); }} />
+            <SecureField ref={field} label={copy.signIns.claudeCode} disabled={state.step === "finishing"} onShape={(sh) => { setFilled(sh.length > 0); }} />
           </label>
-          <div className={c.buttons}>
-            <button
-              type="button"
-              className={c.primary}
-              aria-disabled={busy || !filled || undefined}
-              onClick={() => { if (!busy && filled) void finish(() => field.current?.take() ?? ""); }}
-            >
-              {copy.signIns.finish}
-            </button>
-          </div>
+          {state.step === "finishing" ? (
+            <p className={c.waiting} role="status">
+              {copy.signIns.checking}
+            </p>
+          ) : (
+            <div className={c.buttons}>
+              <button
+                type="button"
+                className={c.primary}
+                aria-disabled={!filled || undefined}
+                onClick={() => { if (filled) void finish(() => field.current?.take() ?? ""); }}
+              >
+                {copy.signIns.finish}
+              </button>
+            </div>
+          )}
         </fieldset>
       )}
-    </div>
+    </Part>
   );
 }

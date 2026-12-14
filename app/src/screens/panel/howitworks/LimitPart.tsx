@@ -60,7 +60,6 @@ export function LimitPart({ bot }: { bot: BotFacts }) {
             <button
               type="button"
               className={p.small}
-              aria-expanded={false}
               onClick={() => {
                 setDraft(budget ? String(budget) : "");
                 setEditing(true);

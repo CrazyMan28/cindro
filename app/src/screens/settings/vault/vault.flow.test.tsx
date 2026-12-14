@@ -637,7 +637,7 @@ describe("More", () => {
     const { fold } = await vaultFold("More", c);
     fireEvent.click(await within(fold).findByRole("button", { name: "New browser profile" }));
     const form = within(fold).getByRole("group", { name: "New browser profile" });
-    const shown = (within(form).getByRole("combobox", { name: "For" }) as HTMLSelectElement).value;
+    const shown = within(form).getByRole<HTMLSelectElement>("combobox", { name: "For" }).value;
     fireEvent.click(within(form).getByRole("button", { name: "Make it" }));
     await waitFor(() => { expect(sent(c, "browser.profile.create")).toEqual([{ bot_id: shown, domain: "personal" }]); });
   });

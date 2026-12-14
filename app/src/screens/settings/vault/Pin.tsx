@@ -1,41 +1,68 @@
 /**
  * Recovery PIN (P07): set once, then only changed (Core has no remove). Two SecureFields that
  * must match and be 6 to 12 digits, compared inside the fields; a change also takes the current
- * PIN. The PIN is sent once in a secure call. A lock says until when; with a fingerprint phone,
- * the line says what the PIN is still for.
+ * PIN. The PIN is sent once in a secure call and every field is cleared. Three wrong PINs lock it
+ * for a while: Core keeps the time until a right PIN, so only a lock still to come is shown, and
+ * the form waits until then. With a phone that OKs changes, it says what the PIN is still for.
  */
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { vault as copy } from "../../../copy/strings";
 import { qk } from "../../../query/keys";
 import { when } from "../../../services/safety";
+import { useAskCindro } from "../../../services/settings";
 import { pinOk, usePinChange, useRecoveryPin } from "../../../services/vault";
 import { SecureField, type SecureFieldHandle, type SecureShape } from "../../../ui/SecureField";
 import * as c from "../connected/connected.css";
-import { Fold, Said } from "../safety/parts";
+import { Said } from "../safety/parts";
+import { InnerFold } from "./InnerFold";
 
 const EMPTY: SecureShape = { length: 0, digits: true };
 
-const fingerprintPhone = (phones: readonly unknown[]): boolean =>
-  phones.some((p) => typeof p === "object" && p !== null && (p as { biometric?: unknown }).biometric === true);
+/** Whether a lock is still to come, re-said the moment it runs out. */
+function useLockedNow(until: number | undefined): boolean {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!until) return undefined;
+    // Wakes when the lock runs out (or at once, if it already has) to say it again.
+    const t = setTimeout(() => { setNow(Date.now()); }, Math.max(0, until - Date.now()) + 50);
+    return () => { clearTimeout(t); };
+  }, [until]);
+  return until !== undefined && until > now;
+}
 
 export function PinFold({ open, onToggle }: { open: boolean; onToggle: () => void }) {
   const client = useQueryClient();
   const q = useRecoveryPin();
   const st = q.data;
-  const locked = st !== undefined && !st.usable && st.locked_until > 0;
+  const locked = useLockedNow(st?.locked_until);
   let line: string | undefined;
   if (st) line = locked ? copy.pin.lockedUntil(when(st.locked_until)) : st.set ? copy.pin.set : copy.pin.notSet;
   return (
-    <Fold row="vault-pin" title={copy.pin.title} line={line} open={open} onToggle={onToggle} onRetry={() => { void client.invalidateQueries({ queryKey: qk.recoveryPin() }); }}>
-      {st && fingerprintPhone(st.approval_phones) && <p className={c.line}>{copy.pin.phoneSigns}</p>}
-      {st && <PinForm change={st.set} />}
-    </Fold>
+    <InnerFold
+      row="vault-pin"
+      title={copy.pin.title}
+      line={line}
+      failed={q.isError ? copy.cantRead : undefined}
+      onRetry={() => { void client.invalidateQueries({ queryKey: qk.recoveryPin() }); }}
+      open={open}
+      onToggle={onToggle}
+    >
+      {/* A phone with approval keys OKs changes; the PIN still opens the key backup. */}
+      {st && !st.usable && <p className={c.line}>{copy.pin.phoneSigns}</p>}
+      {st && locked && (
+        <p className={c.error} role="status">
+          {copy.pin.lockedTry(when(st.locked_until))}
+        </p>
+      )}
+      {st && !locked && <PinForm change={st.set} />}
+    </InnerFold>
   );
 }
 
 function PinForm({ change }: { change: boolean }) {
   const pin = usePinChange();
+  const ask = useAskCindro();
   const current = useRef<SecureFieldHandle>(null);
   const next = useRef<SecureFieldHandle>(null);
   const again = useRef<SecureFieldHandle>(null);
@@ -83,9 +110,14 @@ function PinForm({ change }: { change: boolean }) {
         </button>
       </div>
       {fromPhone ? (
-        <p className={c.error} role="status">
-          {copy.pin.fromPhone}
-        </p>
+        <div className={c.buttons}>
+          <p className={c.error} role="status">
+            {copy.pin.fromPhone}
+          </p>
+          <button type="button" className={c.small} onClick={() => { ask(copy.pin.fromPhoneAsk); }}>
+            {copy.askCindro}
+          </button>
+        </div>
       ) : (
         <Said outcome={pin.outcome} onAgain={pin.again} canAgain={false} />
       )}

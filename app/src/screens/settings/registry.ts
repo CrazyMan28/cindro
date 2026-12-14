@@ -61,9 +61,10 @@ export const SETTINGS_ROWS: readonly SettingsRow[] = [
   { id: "vault", tile: "safety", card: null, section: true },
   { id: "accountAccess", tile: "safety", card: "connector_access" },
   { id: "usage", tile: "about", card: null, section: true },
-  { id: "capacity", tile: "about", card: null, section: true },
   { id: "updates", tile: "about", card: null, section: true, notOnPhone: true },
-  { id: "hooks", tile: "about", card: null, section: true, hostOnly: true },
+  { id: "advanced", tile: "about", card: null, section: true },
+  { id: "capacity", tile: "about", card: null, section: true, in: "advanced" },
+  { id: "hooks", tile: "about", card: null, section: true, hostOnly: true, in: "advanced" },
 ];
 
 /**
@@ -90,6 +91,7 @@ export const NO_CARD: Readonly<Record<string, string>> = {
   capacity: "Core has no setup card for how much runs at once (P07); it is a held change made here.",
   updates: "Updating is Core's own job (P07): checking and updating need no card.",
   hooks: "Hooks run your own commands on Core's computer (P07): a held change made only here, never from a chat.",
+  advanced: "Advanced only holds How much at once and Hooks (P07): it changes nothing itself.",
   vms: "Core has no setup card for virtual machines (P05): they live inside a remote machine that runs Proxmox, set here.",
 };
 
@@ -100,11 +102,14 @@ export const rowLabel = (r: SettingsRow): string => settings.rows[r.id].label;
 
 const isHost = (role: LinkRole) => role === "admin";
 
-/** A tile's rows on this device, and how many host-only rows it hides here. */
+/**
+ * A tile's rows on this device, and how many host-only rows it hides here (the note says they're
+ * on Core's own computer, so rows the phone lacks for other reasons don't count).
+ */
 export function visibleRows(tile: Sheet, role: LinkRole): { rows: SettingsRow[]; hidden: number } {
   const all = SETTINGS_ROWS.filter((r) => r.tile === tile);
   const rows = all.filter((r) => (isHost(role) || !r.hostOnly) && !(role === "phone" && r.notOnPhone));
-  return { rows, hidden: all.length - rows.length };
+  return { rows, hidden: all.filter((r) => r.hostOnly && !isHost(role)).length };
 }
 
 export interface LabelPart {
