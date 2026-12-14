@@ -16,6 +16,8 @@ export interface FakeDaemon {
   connections(): number;
   /** Sends a raw text frame to every client. */
   sendRaw(text: string): void;
+  /** Sends a binary message to every client (F12 frames; also what `core.pushFrame` does). */
+  sendBinary(bytes: Uint8Array): void;
   /** Holds every WebSocket upgrade until the returned function is called. */
   holdOpens(): () => void;
   /**
@@ -55,6 +57,10 @@ export async function startFakeDaemon(opts: { token: string }): Promise<FakeDaem
   core.subscribe((e) => {
     for (const ws of clients) send(ws, { v: 1, event: e.event, data: e.data });
   });
+  const sendBinary = (bytes: Uint8Array) => {
+    for (const ws of clients) if (ws.readyState === ws.OPEN) ws.send(bytes, { binary: true });
+  };
+  core.onFrameBytes(sendBinary);
   core.onDrop(() => {
     for (const ws of clients) ws.terminate();
     clients.clear();
@@ -94,6 +100,7 @@ export async function startFakeDaemon(opts: { token: string }): Promise<FakeDaem
     sendRaw: (text) => {
       for (const ws of clients) ws.send(text);
     },
+    sendBinary,
     holdOpens: () => {
       let release: () => void = () => undefined;
       held = new Promise<void>((r) => { release = r; });

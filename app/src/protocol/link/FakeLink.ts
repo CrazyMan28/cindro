@@ -34,6 +34,7 @@ export class FakeCore {
   private readonly parked = new Map<string, ((r: Reply) => void)[]>();
   private readonly eventFns = new Set<(e: CoreEvent) => void>();
   private readonly dropFns = new Set<() => void>();
+  private readonly frameFns = new Set<(bytes: Uint8Array) => void>();
   private refused = false;
 
   /** While on, every link is refused as if its key were wrong (close 1008 "unauthorized"). */
@@ -62,6 +63,14 @@ export class FakeCore {
   }
   emit(event: string, data: unknown) {
     for (const fn of [...this.eventFns]) fn({ event, data });
+  }
+  /** Sends one binary message (F12) to every connected link. */
+  pushFrame(bytes: Uint8Array) {
+    for (const fn of [...this.frameFns]) fn(bytes);
+  }
+  onFrameBytes(fn: (bytes: Uint8Array) => void) {
+    this.frameFns.add(fn);
+    return () => void this.frameFns.delete(fn);
   }
   /** Cuts every connection, as if Core restarted. */
   drop() {
@@ -107,6 +116,7 @@ export class FakeLink extends BaseLink {
     }
     this.offs = [
       this.core.subscribe((e) => { this.emitEvent(e); }),
+      this.core.onFrameBytes((b) => { this.emitFrame(b); }),
       this.core.onDrop(() => {
         this.detach();
         const ms = controlBackoff(0, Math.random);

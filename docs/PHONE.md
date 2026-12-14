@@ -78,8 +78,14 @@ agent** on the phone server. When the user calls or texts the Twilio number:
   bearer inside the daemon. Desktop / Android / Chrome drive all 55 tools over their existing
   connection with no token handling. Exposed on the control **and** device surfaces.
 - **REST proxy (every surface):** Contract A method **`phone.http`** (`{method, path, body?}` →
-  `{status, data}`) forwards arbitrary HTTP requests to the phone server's REST API, again with
-  the bearer kept in the daemon. The UI surfaces use this for everything the MCP tools don't
+  `{status, data}`) forwards HTTP requests to the phone server's REST API, again with
+  the bearer kept in the daemon. Only an allow-list of method + path is forwarded
+  (`core/src/PhoneBridgeRules.cpp`; admin routes, agent tokens and the raw `/mcp` are
+  `forbidden`).
+- **Socket verbs (desktop app, F13):** Contract A method **`phone.ws.send`** (`{frame}`) writes
+  one allow-listed frame (`dial`, `call_accept/reject/end`, `call_message`,
+  `screening_take_over/end`, `device_message_ack/read/reply`, as extension 100) on the daemon's
+  own phone socket, so the hub tells the other party; the REST call verbs do not. The UI surfaces use this for everything the MCP tools don't
   cover — per-agent configuration, live call list, voice catalog, screening rules, SMS agent
   setting:
 

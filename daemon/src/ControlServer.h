@@ -619,6 +619,18 @@ private:
     // keeping the bearer in the daemon. Covers the per-agent config the original
     // app drives over HTTP (not MCP). Returns {status, data|text}.
     Response handlePhoneHttp(const Request &req, int timeoutMs = 30000);
+    // phone.http as a client calls it: only the REST routes the app surfaces use
+    // (PhoneBridgeRules' allow-list), so Core's admin token never reaches the
+    // server's admin routes or the raw /mcp endpoint. Core's own calls use
+    // handlePhoneHttp directly.
+    Response handlePhoneHttpFromClient(const Request &req);
+    // phone.ws.send{frame} — writes ONE allow-listed frame (the user's dial,
+    // call_accept/reject/end, call_message, screening_take_over/end,
+    // device_message_ack/read/reply) on Core's authenticated ext-100 phone socket,
+    // so the hub tells the other party (REST call verbs only touch the database).
+    // Errors: bad_request, phone_not_configured, phone_unreachable,
+    // phone_not_connected. The hub's refusals come back as phone.event errors.
+    Response handlePhoneWsSend(const Request &req);
     // phone.config get/set/test — read/write the Jarvis-managed phone.env
     // (Twilio creds, server tokens, port). Control/loopback channel ONLY.
     Response handlePhoneConfig(const Request &req);
@@ -649,6 +661,9 @@ private:
     void schedulePhoneWsReconnect(int delayMs);
     void onPhoneWsMessage(const QString &raw);
     void broadcastPhoneEvent(const QJsonObject &data);
+    // phone.event {type:"bridge_state", connected} to control subscribers when
+    // Core's ext-100 socket is authenticated or drops.
+    void broadcastPhoneBridgeState(bool connected);
     Response handlePhoneEventSubscribe(QWebSocket *client, const Request &req);
     QWebSocket *m_phoneWs = nullptr;
     bool m_phoneWsReconnectPending = false;

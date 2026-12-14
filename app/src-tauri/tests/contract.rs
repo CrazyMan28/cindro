@@ -1,6 +1,7 @@
-//! F04 live test for the Rust link: ControlConn and Link against a real jarvisd. Built only
-//! with `--features contract` (CI's app-contract job runs it after building the daemon);
-//! needs JARVISD. Every live call has a timeout so CI cannot hang on a silent daemon.
+//! F04/F05 live tests for the Rust link: ControlConn, Link and the Contract C device link
+//! against a real jarvisd. Built only with `--features contract` (CI's app-contract job runs it
+//! after building the daemon); needs JARVISD. Every live call has a timeout so CI cannot hang
+//! on a silent daemon.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -375,6 +376,76 @@ async fn a_wrong_key_is_unauthorized_promptly() {
     let states: Vec<LinkState> = rec.0.lock().unwrap().iter().map(|p| p.state).collect();
     assert_eq!(states.last(), Some(&LinkState::NoToken));
     assert!(!states.contains(&LinkState::Connected));
+}
+
+// ---- F12: desktop watches ----
+
+/// A window that closes while another keeps the socket lets go of its desktop watch at Core (the
+/// socket stays open, so Core would keep it otherwise). Checked with a second unwatch from the
+/// window that stays: Core answers `removed: false` for a watch it already dropped.
+#[tokio::test]
+async fn a_closing_windows_desktop_watch_is_dropped_at_core() {
+    let d = start();
+    let admin = std::fs::read_to_string(d.cfg.join("admin/admin_token")).unwrap();
+    let ready = connect(&d, &d.url(admin.trim())).await;
+    assert!(ready.call("ping", json!({}), Some(CALL)).await.is_ok());
+    let url = d.url(admin.trim());
+    let link = Link::new(
+        Arc::new(Rec::default()),
+        LinkOpts {
+            url: Arc::new(move || Ok(url.clone())),
+            delay: Arc::new(|_| Duration::from_secs(60)),
+            handshake: CALL,
+            call_timeout: CALL,
+        },
+    );
+    link.connect("main").await.unwrap();
+    link.connect("popout").await.unwrap();
+    let standing = tokio::time::timeout(CALL, link.call("bots.standing", json!({"id":"exec"})))
+        .await
+        .unwrap()
+        .unwrap();
+    let sid = standing["session_id"].as_str().expect("a standing session");
+    let watch = |holder: &'static str| {
+        let link = link.clone();
+        let params = json!({"session_id": sid, "mode": "thumb", "width": 320});
+        async move {
+            tokio::time::timeout(CALL, link.call_from(holder, "desktop.watch", params))
+                .await
+                .unwrap()
+                .unwrap()["watch_id"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        }
+    };
+    let kept = watch("main").await;
+    let gone = watch("popout").await;
+    link.close("popout").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let unwatch = |id: String| {
+        let link = link.clone();
+        async move {
+            tokio::time::timeout(
+                CALL,
+                link.call_from("main", "desktop.unwatch", json!({"watch_id": id})),
+            )
+            .await
+            .unwrap()
+            .unwrap()
+        }
+    };
+    assert_eq!(
+        unwatch(gone).await,
+        json!({"removed": false}),
+        "Core dropped it"
+    );
+    assert_eq!(
+        unwatch(kept).await,
+        json!({"removed": true}),
+        "main's is kept"
+    );
+    link.close("main").await;
 }
 
 // ---- F05: Contract C device link ----
@@ -935,5 +1006,34 @@ fn the_daemon_gets_the_shared_harness_env() {
             .trim()
             .starts_with(&*home.join("inert-bin").to_string_lossy()),
         "claude resolves to {claude:?}"
+    );
+}
+
+/// N.daemon-connect-local: the built binary's `--selftest` reaches the harness jarvisd
+/// (app-contract runs this as its own step).
+#[test]
+fn the_built_binary_selftest_reaches_the_harness_jarvisd() {
+    let d = start();
+    let mut last = String::new();
+    // jarvisd may still be opening its control port.
+    let end = Instant::now() + startup_limit();
+    while Instant::now() < end {
+        let out = Command::new(env!("CARGO_BIN_EXE_cindro-sidebar"))
+            .arg("--selftest")
+            .env("JARVIS_CONFIG_DIR", &d.cfg)
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
+            .output()
+            .expect("spawn cindro-sidebar --selftest");
+        assert!(out.status.success(), "{out:?}");
+        last = String::from_utf8_lossy(&out.stdout).into_owned();
+        if last.lines().any(|l| l.ends_with(" core=connected")) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    panic!(
+        "selftest never said core=connected; last stdout:\n{last}\njarvisd log:\n{}",
+        d.log()
     );
 }
