@@ -47,7 +47,7 @@ export function NowPill() {
           <span className={s.nowDot[tone]} aria-hidden="true" />
           <span className={s.pillText}>{words}</span>
           {time !== undefined && " "}
-          {time !== undefined && <span className={s.nowTime}>{time}</span>}
+          {time !== undefined && <span className={s.nowTime} data-part="time">{time}</span>}
         </m.button>
       )}
     </AnimatePresence>
