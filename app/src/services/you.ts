@@ -268,7 +268,11 @@ export function useVoiceActions() {
         clean: false,
       });
       put(r);
-      return r.voice?.id ?? voiceIdFor(name);
+      // Core's `voice.id` is the bare slug while its list says `clone:<slug>`: use the list's id.
+      const want = voiceIdFor(name);
+      const own = r.voice?.id;
+      const listed = r.voices.find((v) => v.id === want) ?? r.voices.find((v) => own !== undefined && (v.id === own || v.id === `clone:${own}`));
+      return listed?.id ?? want;
     },
   };
 }

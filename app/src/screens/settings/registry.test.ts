@@ -28,12 +28,24 @@ describe("the Settings registry", () => {
     expect([...ITEM_KINDS].sort()).toEqual(["bot_update", "memory_edit", "memory_remove", "objective", "progress"]);
   });
 
-  it("a row with no card says why: Core has no card for it (P01)", () => {
+  it("a row with no card says what is missing and who owns it: a unit or a Core gap (P01)", () => {
     expect(Object.keys(NO_CARD).sort()).toEqual(["lock", "look", "notifications", "quiet"]);
-    for (const [id, why] of Object.entries(NO_CARD)) {
+    for (const [id, gap] of Object.entries(NO_CARD)) {
       expect(SETTINGS_ROWS.find((r) => r.id === id)?.card, id).toBeNull();
-      expect(why.length, id).toBeGreaterThan(10);
+      expect(gap.why.length, id).toBeGreaterThan(10);
+      expect(gap.owner, id).toMatch(/^(?:[A-Z]\d{2}|Core gap)$/);
     }
+    // Core has no card kind for these: the gap is Core's, not a reason no card could exist.
+    for (const id of ["look", "quiet", "notifications"]) {
+      expect(NO_CARD[id]?.owner, id).toBe("Core gap");
+      expect(NO_CARD[id]?.why, id).toMatch(/no .* card kind/);
+    }
+  });
+
+  it("Lock is a security switch in Safety, not in You (BRIEF §3)", () => {
+    const lock = SETTINGS_ROWS.find((r) => r.id === "lock");
+    expect(lock).toMatchObject({ tile: "safety", toggle: "lock" });
+    expect(lock?.section).toBeUndefined();
   });
 
   it("You, Connected and Safety have rows; About shows Core's facts until P-phases add its rows", () => {

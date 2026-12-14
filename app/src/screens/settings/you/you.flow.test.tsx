@@ -142,7 +142,8 @@ function core(
   c.handle("voice.create_clone", (p) => {
     const v = { id: `clone:${slug(p.name)}`, label: p.name, custom: true };
     library = [...library.filter((x) => x.id !== v.id), v];
-    return { voice: v, voices: lib(), default: chosen };
+    // Like Core: the new entry's own `id` is the bare slug; the list says `clone:<slug>`.
+    return { voice: { ...v, id: slug(p.name) }, voices: lib(), default: chosen };
   });
   let modes: Obj[] = [
     { name: "normal", label: "Normal", allow_from: "normal" },
@@ -762,6 +763,19 @@ describe("Voice", () => {
     expect(await within(voice).findByText("Cindro couldn't read that file. Try a WAV or MP3 clip.")).toBeInTheDocument();
   });
 
+  it("reads Core's garbled stock labels as written, and leaves your own names alone", async () => {
+    const t = core();
+    t.c.handle("voice.list_voices", () => ({
+      voices: [{ ...JARVIS, label: "Jarvis â\u0080\u0094 mine" }, { ...PAUL, label: "Paul â\u0080\u0094 neutral (EN)" }],
+      default: "clone:jarvis",
+    }));
+    const { panel } = await you(t.c);
+    const voice = await section(panel, "Voice");
+    await allVoices(voice);
+    expect(await within(voice).findByRole("radio", { name: "Paul — neutral (EN)" })).toBeInTheDocument();
+    expect(within(voice).getByRole("radio", { name: /^Jarvis â\u0080\u0094 mine/ })).toBeInTheDocument();
+  });
+
   it("choosing a voice that Core refuses goes back", async () => {
     const t = core();
     t.c.handle("voice.set_default", () => ({ error: { code: "save_failed", message: "disk full" } }));
@@ -1017,7 +1031,7 @@ describe("Notifications", () => {
 });
 
 describe("Lock (auth_lock_enabled), in Safety", () => {
-  const SW = "Ask for my phone and fingerprint to open Cindro";
+  const SW = "Ask for my phone and fingerprint to open Cindro on your computer";
 
   it("turning it off waits for your fingerprint, then lands when Core applies it", async () => {
     const t = core({ set: () => AWAIT });

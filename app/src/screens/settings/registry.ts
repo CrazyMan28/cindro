@@ -46,15 +46,24 @@ export const SETTINGS_ROWS: readonly SettingsRow[] = [
   { id: "accountAccess", tile: "safety", card: "connector_access" },
 ];
 
+/** Why a row has no setup card, and who owns closing the gap: a PLAN unit, or "Core gap". */
+export interface NoCard {
+  why: string;
+  owner: string;
+}
+
 /**
- * Rows Core has no setup card for (P01), and why: their chat counterpart is asking Cindro, which
- * can explain them, while the change itself is only yours to make here.
+ * Rows Core has no setup card for (P01). Their chat counterpart is asking Cindro, which can explain
+ * them; a Done card with Undo needs a card kind Core doesn't have yet (FEATURES "Core gaps").
  */
-export const NO_CARD: Readonly<Record<string, string>> = {
-  look: "ui.prefs.set takes only a person's call (ControlServerUi), so no card can change the look.",
-  quiet: "Core's mode.* calls take only a person's call, outside an attended chat (ControlServerModes).",
-  notifications: "Core has no notifications card; wake_notify and this device's own switch are set here.",
-  lock: "auth_lock_enabled is a security key: turning it off needs a second OK, never a card.",
+export const NO_CARD: Readonly<Record<string, NoCard>> = {
+  look: { why: "Core has no look card kind, and Cindro has no tool to propose one.", owner: "Core gap" },
+  quiet: { why: "Core has no modes card kind (quiet hours as a Done card with Undo).", owner: "Core gap" },
+  notifications: { why: "Core has no notifications card kind; wake_notify is set here.", owner: "Core gap" },
+  lock: {
+    why: "auth_lock_enabled is a security key: turning it off may need a second OK, so its chat counterpart is the approval flow, never a card.",
+    owner: "S06",
+  },
 };
 
 /** Card kinds about one item, which no Settings row stands for. */
