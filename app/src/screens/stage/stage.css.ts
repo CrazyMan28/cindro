@@ -49,6 +49,8 @@ export const title = style({
 export const where = style({ margin: 0, color: vars.color.mut, fontSize: vars.type.small.size, lineHeight: vars.type.small.line });
 export const barButtons = style({ display: "flex", alignItems: "center", gap: vars.space.s3, flexWrap: "wrap" });
 export const quiet = style([ui.button.secondary]);
+/** "Forge waits while you drive", in the bar while you hold the controls on another tab. */
+export const heldChip = style([ui.pillBase, { color: vars.color.blueText, background: vars.color.blueDim }]);
 export const primary = style([ui.button.primary]);
 export const more = style([
   ui.button.secondary,
@@ -118,6 +120,10 @@ export const status = style({ margin: 0, color: vars.color.text, fontSize: vars.
 export const statusYours = style([status, { color: vars.color.blueText }]);
 export const statusWait = style([status, { color: vars.color.amberText }]);
 export const statusError = style([status, { color: vars.color.redText }]);
+/** Terracotta: it needs you (an answer, a choice). */
+export const statusNeeds = style([status, { color: vars.color.terraText }]);
+/** A link inside a status line ("Send again"). */
+export const inlineLink = style([ui.link, { display: "inline", minHeight: 0, fontSize: "inherit" }]);
 export const spacer = style({ flex: 1 });
 
 /** The apps drawer and the limits: small paper cards that rise over the picture's foot. */
@@ -277,7 +283,9 @@ export const codeSession = style({ minHeight: 0, display: "grid", gridTemplateRo
 export const codeHead = style({ display: "flex", alignItems: "center", gap: vars.space.s4, flexWrap: "wrap" });
 export const codeWho = style({ display: "flex", alignItems: "baseline", gap: vars.space.s3, flex: 1, minWidth: 0, flexWrap: "wrap" });
 export const codeAgent = style({ color: vars.color.fg, fontWeight: vars.weight.semibold, fontSize: vars.type.body.size });
-export const codeMeta = style({ color: vars.color.mut, fontSize: vars.type.small.size, fontFamily: vars.font.mono });
+export const codeMeta = style({ color: vars.color.mut, fontSize: vars.type.small.size });
+/** The repo's folder name: a path, so mono. */
+export const codeFolder = style([codeMeta, { fontFamily: vars.font.mono }]);
 export const codeState = style([
   ui.chip,
   {
@@ -312,6 +320,26 @@ export const xterm = style({
 });
 /** The terminal's lines for screen readers (xterm draws them for eyes). */
 export const termLines = style([ui.srOnly]);
+/** The same lines shown plainly while xterm loads, or if it can't. */
+export const termList = style({
+  position: "absolute",
+  inset: vars.space.s5,
+  margin: 0,
+  padding: 0,
+  listStyle: "none",
+  overflow: "auto",
+  color: vars.color.termFg,
+  fontFamily: vars.font.mono,
+  fontSize: vars.type.term.size,
+  lineHeight: vars.type.term.line,
+  whiteSpace: "pre-wrap",
+  overflowWrap: "anywhere",
+  selectors: { [compact]: { inset: vars.space.s3 } },
+});
+globalStyle(`${termList} > [data-tone="tool"]`, { color: vars.color.termBlue });
+globalStyle(`${termList} > [data-tone="input"], ${termList} > [data-tone="out"]`, { color: vars.color.termDim });
+globalStyle(`${termList} > [data-tone="you"]`, { color: vars.color.termOk });
+globalStyle(`${termList} > [data-tone="pending"]`, { color: vars.color.termOk, opacity: vars.opacity.disabled, fontStyle: "italic" });
 export const ask = style({
   display: "flex",
   alignItems: "center",
@@ -322,6 +350,7 @@ export const ask = style({
   background: vars.color.s2,
   boxShadow: `inset 0 0 0 ${vars.size.hairline} ${vars.color.amber}`,
 });
+export const deny = style([ui.button.danger]);
 export const askWords = style({ margin: 0, flex: 1, minWidth: 0, color: vars.color.fg, fontSize: vars.type.small.size, lineHeight: vars.type.small.line });
 export const tell = style({ display: "flex", flexDirection: "column", gap: vars.space.s2 });
 export const tellRow = style({ display: "flex", alignItems: "flex-end", gap: vars.space.s3 });

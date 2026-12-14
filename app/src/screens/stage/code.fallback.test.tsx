@@ -10,7 +10,7 @@ import { openStage } from "../../../tests/unit/harness/stageCore";
 vi.mock("@xterm/xterm", () => {
   throw new Error("Failed to fetch dynamically imported module");
 });
-vi.mock("@xterm/addon-fit", () => ({ FitAddon: class {} }));
+vi.mock("@xterm/addon-fit", () => ({ FitAddon: vi.fn() }));
 vi.mock("@xterm/xterm/css/xterm.css", () => ({}));
 
 describe("the Code stage without xterm", () => {

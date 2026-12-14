@@ -3,7 +3,8 @@
  * /team/$botId/task/$kind. A quiet bar (Close, the bot's face and name, where its computer runs,
  * the Computer · Code · Browser tabs, More with the computer's limits) over the view. The Stage
  * holds the controls, so they stay yours while you switch tabs and are handed back when it closes.
- * Esc closes it unless you hold the controls on the Computer tab (then Esc goes to the computer).
+ * Esc closes it unless you hold the controls on the Computer tab (then Esc goes to the computer);
+ * Esc in a box with words in it only leaves the box (the words stay), so a second Esc closes.
  */
 import { useNavigate } from "@tanstack/react-router";
 import { motion as m } from "motion/react";
@@ -12,6 +13,7 @@ import { stageWords as t } from "../../copy/strings";
 import { motion, reduced } from "../../design/motion";
 import { tokens } from "../../design/tokens";
 import { Face } from "../../face/Face";
+import { useCodeWaiting } from "../../services/code";
 import { useBotName, useBotsById } from "../../services/inbox";
 import { locationWords, useControls, useDeskInfo, useLinkRole, useTakeover, useViewingLease } from "../../services/stage";
 import { useReducedMotion } from "../../shell/useReducedMotion";
@@ -19,6 +21,7 @@ import { BrowserView } from "./BrowserView";
 import { CodeView } from "./CodeView";
 import { ComputerLimits } from "./ComputerLimits";
 import { ComputerView } from "./ComputerView";
+import { ControlsButton } from "./ControlsButton";
 import * as s from "./stage.css";
 
 export type StageKind = "computer" | "code" | "browser";
@@ -33,6 +36,7 @@ export function Stage({ botId, kind }: { botId: string; kind: StageKind }) {
   const takeover = useTakeover(botId, role).data;
   const held = takeover?.held_by_you === true;
   const controls = useControls(botId, held);
+  const waiting = useCodeWaiting(botId);
   const [more, setMore] = useState(false);
   const reducedMotion = useReducedMotion();
   const box = useRef<HTMLElement>(null);
@@ -70,6 +74,11 @@ export function Stage({ botId, kind }: { botId: string; kind: StageKind }) {
       onKeyDown={(e) => {
         if (e.key !== "Escape" || (held && kind === "computer") || e.defaultPrevented) return;
         e.preventDefault();
+        const field = e.target;
+        if ((field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) && field.value !== "") {
+          box.current?.focus();
+          return;
+        }
         if (more) setMore(false);
         else close();
       }}
@@ -82,7 +91,7 @@ export function Stage({ botId, kind }: { botId: string; kind: StageKind }) {
           {t.close}
         </button>
         <div className={s.who}>
-          <Face name={name} {...(row?.body ? { body: row.body } : {})} color={row?.color || tokens.botPalette[0]} state={held ? "listening" : "idle"} size={tokens.size.faceRow} botId={botId} />
+          <Face name={name} {...(row?.body ? { body: row.body } : {})} color={row?.color || tokens.botPalette[0]} state={waiting ? "approval" : held ? "listening" : "idle"} size={tokens.size.faceRow} botId={botId} />
           <div className={s.titles}>
             <h1 className={s.title}>{title}</h1>
             {where && <p className={s.where}>{where}</p>}
@@ -111,6 +120,12 @@ export function Stage({ botId, kind }: { botId: string; kind: StageKind }) {
             <button type="button" className={s.more} aria-expanded={more} onClick={() => { setMore((o) => !o); }}>
               {t.more}
             </button>
+          </div>
+        )}
+        {kind === "code" && held && (
+          <div className={s.barButtons}>
+            <span className={s.heldChip}>{t.controls.yours(name)}</span>
+            <ControlsButton held someoneElse={false} controls={controls} />
           </div>
         )}
       </header>

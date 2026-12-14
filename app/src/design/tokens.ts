@@ -45,6 +45,7 @@ export const tokens = {
   "termFg": "#e9e1d3",
   "termOk": "#7fd6a2",
   "termDim": "#9c9183",
+  "termBlue": "#8fb1f6",
   "faceInk": "#16120d",
   "faceLight": "#fffaf2",
   "faceBlush": "#ff7d9c",
@@ -95,6 +96,7 @@ export const tokens = {
   "termFg": "#ece4d6",
   "termOk": "#86d6a6",
   "termDim": "#a99f90",
+  "termBlue": "#93b4f5",
   "faceInk": "#221d17",
   "faceLight": "#fffaf2",
   "faceBlush": "#e2557a",
@@ -334,6 +336,13 @@ export const tokens = {
    "weight": 400,
    "tracking": 0,
    "line": 1.5
+  },
+  "term": {
+   "family": "mono",
+   "size": 13,
+   "weight": 400,
+   "tracking": 0,
+   "line": 1.2
   },
   "status": {
    "family": "sans",

@@ -1,27 +1,49 @@
 /**
  * L02 the Code stage: the bot's coding sessions (its chat's CLI jobs) as tabs, the open one's
  * head (agent, folder, laptop, what it's doing), a read-only terminal made from its steps (xterm,
- * loaded lazily; a hidden list carries the same lines for screen readers and tests), the agent's
- * permission with Allow and Deny, Stop, and a box to tell the agent something (`jobs.message`).
+ * loaded lazily; until it loads, or if it can't, the same lines show in a plain list), the
+ * agent's permission with Allow and Deny, Stop, and a box to tell the agent something
+ * (`jobs.message`).
  */
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { motion as m } from "motion/react";
-import { lazy, Suspense, useMemo, useState, type KeyboardEvent } from "react";
+import { Component, lazy, Suspense, useMemo, useState, type KeyboardEvent, type ReactNode } from "react";
 import { stageWords } from "../../copy/strings";
 import { motion, reduced } from "../../design/motion";
 import { useDetail } from "../../services/chat";
-import { folderName, jobStateWord, oneLine, saidLines, termLines, termMark, useCodingJobs, useTellAgent, useTermSteps } from "../../services/code";
+import { setDraft } from "../../services/composer";
+import { folderName, jobStateWord, oneLine, pendingRows, termMark, termRows, useAnswer, useCodingJobs, useTellAgent, useTermSteps } from "../../services/code";
 import { useJobActions } from "../../services/jobs";
 import type { Job } from "../../store/ingest";
 import { useReducedMotion } from "../../shell/useReducedMotion";
+import { EmptyState } from "../../ui/EmptyState";
+import { ReceiptPill } from "../../ui/ReceiptPill";
+import { isImeEnter } from "../chat/slash";
 import * as s from "./stage.css";
+import { TermList } from "./TermList";
 
 const Terminal = lazy(() => import("./Terminal"));
 
 const t = stageWords.code;
 const ACTIVE: ReadonlySet<string> = new Set(["queued", "running", "needs_input"]);
+/** Core takes at most this much in one message (`jobs.message`). */
+const MESSAGE_MAX = 8000;
+/** The box says how much is left once you're this close. */
+const MESSAGE_WARN = 500;
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 const agentOf = (j: Job) => str(j.agent_label) || str(j.agent) || t.agentFallback;
+const tabId = (id: string) => `code-task-${id}`;
+
+/** If xterm can't load (a stale chunk after an update), the lines show in the plain list instead. */
+class TermBoundary extends Component<{ fallback: ReactNode; children: ReactNode }, { failed: boolean }> {
+  override state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  override render() {
+    return this.state.failed ? this.props.fallback : this.props.children;
+  }
+}
 
 export function CodeView({ botId, name }: { botId: string; name: string }) {
   const navigate = useNavigate();
@@ -32,6 +54,10 @@ export function CodeView({ botId, name }: { botId: string; name: string }) {
     void navigate({ to: "/team/$botId/task/$kind", params: { botId, kind: "code" }, search: { job: id }, replace: true });
   };
   if (!open) {
+    const ask = () => {
+      setDraft(`bot:${botId}`, t.askToCodePrefill);
+      void navigate({ to: "/team/$botId", params: { botId } });
+    };
     return (
       <div className={s.codeEmpty}>
         {failed ? (
@@ -40,37 +66,38 @@ export function CodeView({ botId, name }: { botId: string; name: string }) {
             <button type="button" className={s.quiet} onClick={retry}>{t.retry}</button>
           </>
         ) : loaded ? (
-          <>
-            <p className={s.emptyTitle}>{t.none(name)}</p>
-            <p className={s.drawerLede}>{t.noneHint}</p>
-          </>
+          <EmptyState title={t.none(name)} body={t.noneHint} action={{ label: t.askToCode(name), onClick: ask }} />
         ) : (
           <p className={s.status} role="status">{t.loading}</p>
         )}
       </div>
     );
   }
+  const onTabKey = (e: KeyboardEvent<HTMLButtonElement>, i: number) => {
+    const to = e.key === "ArrowRight" ? i + 1 : e.key === "ArrowLeft" ? i - 1 : e.key === "Home" ? 0 : e.key === "End" ? jobs.length - 1 : undefined;
+    if (to === undefined) return;
+    e.preventDefault();
+    const next = jobs[(to + jobs.length) % jobs.length];
+    if (!next) return;
+    pick(next.id);
+    document.getElementById(tabId(next.id))?.focus();
+  };
   return (
     <div className={s.code}>
       <div role="tablist" aria-label={t.sessions} className={s.sessions}>
-        {jobs.map((j) => (
+        {jobs.map((j, i) => (
           <button
             key={j.id}
+            id={tabId(j.id)}
             type="button"
             role="tab"
             aria-selected={j.id === open.id}
             tabIndex={j.id === open.id ? 0 : -1}
             className={s.session}
             data-live={j.active}
+            title={t.session(agentOf(j), j.title)}
             onClick={() => { pick(j.id); }}
-            onKeyDown={(e) => {
-              const i = jobs.indexOf(j);
-              const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
-              if (!step) return;
-              e.preventDefault();
-              const next = jobs[(i + step + jobs.length) % jobs.length];
-              if (next) pick(next.id);
-            }}
+            onKeyDown={(e) => { onTabKey(e, i); }}
           >
             {t.session(agentOf(j), j.title)}
           </button>
@@ -91,59 +118,71 @@ function Session({ job }: { job: Job }) {
   const tell = useTellAgent(job.id, agent, steps);
   const actions = useJobActions(job.id);
   const permission = state === "needs_input" && typeof job.permission === "object" && job.permission !== null ? (job.permission as Record<string, unknown>) : undefined;
-  const lines = useMemo(() => [...termLines(steps ?? [], detail === "detailed"), ...tell.pending.flatMap((p) => saidLines(p.text))], [steps, detail, tell.pending]);
+  const rows = useMemo(() => [...termRows(steps ?? [], detail === "detailed"), ...pendingRows(tell.pending)], [steps, detail, tell.pending]);
   const folder = folderName(str(job.repo));
   const device = str(job.device_name);
   const offline = active && job.device_online === false;
+  const status = oneLine(str(job.status));
+  const error = state === "failed" ? oneLine(str(job.error)) : "";
+  const label = t.terminal(agent);
+  const plain = <TermList rows={rows} label={label} shown />;
 
   return (
-    <m.section
-      aria-label={t.session(agent, job.title)}
-      className={s.codeSession}
-      layoutId={`tail:${job.id}`}
-      transition={reduced(motion.card, reducedMotion)}
-    >
+    <section aria-label={t.session(agent, job.title)} className={s.codeSession}>
       <header className={s.codeHead}>
         <div className={s.codeWho}>
           <span className={s.codeAgent}>{agent}</span>
-          {[folder, device].filter(Boolean).map((w) => <span key={w} className={s.codeMeta}>{w}</span>)}
+          {folder && <span className={s.codeFolder}>{folder}</span>}
+          {device && <span className={s.codeMeta}>{device}</span>}
         </div>
         <span className={s.codeState} data-state={state}>{jobStateWord(state)}</span>
         {active && (
           <button type="button" className={s.quiet} onClick={actions.stop}>{t.stop}</button>
         )}
       </header>
-      {active && oneLine(str(job.status)) && <p className={s.status}>{oneLine(str(job.status))}</p>}
+      {active && !permission && status && <p className={s.status}>{status}</p>}
+      {error && <p className={s.statusError}>{error}</p>}
       {offline && <p className={s.statusWait} role="status">{t.offline}</p>}
-      <div className={s.termWell}>
+      <m.div className={s.termWell} layoutId={`tail:${job.id}`} transition={reduced(motion.big, reducedMotion)}>
         {steps === undefined ? (
           <p className={s.veil}>{t.loading}</p>
         ) : (
-          <Suspense fallback={null}>
-            <Terminal lines={lines} />
-          </Suspense>
+          <TermBoundary fallback={plain}>
+            <Suspense fallback={plain}>
+              <Terminal rows={rows} label={label} />
+            </Suspense>
+          </TermBoundary>
         )}
-        <ul role="log" aria-label={t.terminal(agent)} className={s.termLines}>
-          {lines.map((l, i) => <li key={`${String(i)}:${l}`}>{l}</li>)}
-        </ul>
-      </div>
-      {permission && (
-        <div className={s.ask} role="group" aria-label={t.wants(agent, oneLine(str(permission.summary)))}>
-          <p className={s.askWords}>{t.wants(agent, oneLine(str(permission.summary)))}</p>
-          <button type="button" className={s.quiet} onClick={() => { actions.respond(false); }}>{t.deny}</button>
-          <button type="button" className={s.primary} onClick={() => { actions.respond(true); }}>{t.allow}</button>
-        </div>
-      )}
+        {steps !== undefined && rows.length === 0 && <p className={s.veil}>{t.noOutput}</p>}
+      </m.div>
+      {permission && <Ask key={str(permission.summary)} id={job.id} agent={agent} summary={oneLine(str(permission.summary))} />}
       {active ? (
-        <Tell agent={agent} waiting={permission !== undefined} send={tell.send} late={tell.late} error={tell.error} />
+        <Tell agent={agent} waiting={permission !== undefined} send={tell.send} resend={tell.resend} late={tell.late} error={tell.error} />
       ) : (
         tell.error && <p className={s.statusError} role="alert">{tell.error}</p>
       )}
-    </m.section>
+    </section>
   );
 }
 
-function Tell({ agent, waiting, send, late, error }: { agent: string; waiting: boolean; send: (text: string) => Promise<boolean>; late: boolean; error: string | undefined }) {
+function Ask({ id, agent, summary }: { id: string; agent: string; summary: string }) {
+  const { sent, answer } = useAnswer(id);
+  return (
+    <div className={s.ask} role="group" aria-label={t.wants(agent, summary)}>
+      <p className={s.askWords}>{t.wants(agent, summary)}</p>
+      {sent === undefined ? (
+        <>
+          <button type="button" className={s.deny} onClick={() => { void answer(false); }}>{t.deny}</button>
+          <button type="button" className={s.primary} onClick={() => { void answer(true); }}>{t.allow}</button>
+        </>
+      ) : (
+        <ReceiptPill tone={sent ? "done" : "stopped"} parts={[t.sent, sent ? t.allow : t.deny]} />
+      )}
+    </div>
+  );
+}
+
+function Tell({ agent, waiting, send, resend, late, error }: { agent: string; waiting: boolean; send: (text: string) => Promise<boolean>; resend: () => Promise<void>; late: boolean; error: string | undefined }) {
   const [text, setText] = useState("");
   const submit = () => {
     const body = text;
@@ -154,18 +193,22 @@ function Tell({ agent, waiting, send, late, error }: { agent: string; waiting: b
     });
   };
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
+    if (e.key !== "Enter" || e.shiftKey || isImeEnter(e.nativeEvent)) return;
     e.preventDefault();
     submit();
   };
+  const left = MESSAGE_MAX - text.length;
   return (
     <div className={s.tell}>
       {error ? (
         <p className={s.statusError} role="alert">{error}</p>
       ) : waiting ? (
-        <p className={s.statusWait}>{t.answerFirst(agent)}</p>
+        <p className={s.statusNeeds}>{t.answerFirst(agent)}</p>
       ) : late ? (
-        <p className={s.statusWait} role="status">{t.mayNotHave(agent)}</p>
+        <p className={s.statusWait} role="status">
+          {t.mayNotHave(agent)}{" "}
+          <button type="button" className={s.inlineLink} onClick={() => { void resend(); }}>{t.sendAgain}</button>
+        </p>
       ) : null}
       <div className={s.tellRow}>
         <textarea
@@ -173,6 +216,7 @@ function Tell({ agent, waiting, send, late, error }: { agent: string; waiting: b
           aria-label={t.tell(agent)}
           placeholder={t.tell(agent)}
           rows={1}
+          maxLength={MESSAGE_MAX}
           value={text}
           disabled={waiting}
           onChange={(e) => { setText(e.target.value); }}
@@ -180,6 +224,7 @@ function Tell({ agent, waiting, send, late, error }: { agent: string; waiting: b
         />
         <button type="button" className={s.primary} aria-disabled={waiting || !text.trim()} onClick={submit}>{t.send}</button>
       </div>
+      {left <= MESSAGE_WARN && <p className={s.status} role="status">{t.left(left)}</p>}
     </div>
   );
 }

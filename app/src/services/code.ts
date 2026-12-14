@@ -4,14 +4,14 @@
  * something (`jobs.message`, which Core takes before the laptop has it).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { stageWords } from "../copy/strings";
+import { cards, stageWords } from "../copy/strings";
 import { wait } from "../design/motion";
 import { CoreError } from "../protocol/contractA/errors";
 import type { JobStep } from "../protocol/contractA/methods/jobs";
 import { qk } from "../query/keys";
 import type { Job } from "../store/ingest";
 import { useCoreQuery } from "./coreQuery";
-import { useAppData, useServices } from "./services";
+import { useAppData, useServices, useToasts } from "./services";
 
 const t = stageWords.code;
 type Obj = Record<string, unknown>;
@@ -68,23 +68,73 @@ function inputLine(args: unknown): string | undefined {
   return cleanText(cmd ? `$ ${cmd}` : JSON.stringify(a)).replace(/\n/g, " ");
 }
 
-/** The terminal's lines from the steps, oldest first; a step's input only in Detailed. */
-export function termLines(steps: readonly Stepish[], detailed: boolean): string[] {
-  const out: string[] = [];
+/** How a terminal line is drawn: the agent's words, a tool, its input or output, what you said (sent or pending). */
+export type TermTone = "say" | "tool" | "input" | "out" | "you" | "pending";
+
+/** One terminal line: `key` is the step's `seq` and the line's place in it, so a new step is appended, never redrawn. */
+export interface TermRow {
+  key: string;
+  text: string;
+  tone: TermTone;
+}
+
+/** The terminal's rows from the steps, oldest first; a step's input only in Detailed. */
+export function termRows(steps: readonly Stepish[], detailed: boolean): TermRow[] {
+  const out: TermRow[] = [];
   for (const s of [...steps].sort((a, b) => num(a.seq) - num(b.seq))) {
+    const seq = String(num(s.seq));
+    let n = 0;
+    const add = (texts: readonly string[], tone: TermTone) => {
+      for (const text of texts) out.push({ key: `${seq}:${String(n++)}`, text, tone });
+    };
     const tool = str(s.tool);
     const output = str(s.output);
     if (tool === "message") {
-      out.push(...linesOf(output || str(s.status)));
+      add(linesOf(output || str(s.status)), "say");
     } else if (tool === "user") {
-      out.push(...saidLines(output || str(s.status)));
+      add(saidLines(output || str(s.status)), "you");
     } else {
-      out.push(`▸ ${oneLine(str(s.status) || tool)}`);
+      add([`▸ ${oneLine(str(s.status) || tool)}`], "tool");
       const input = detailed ? inputLine(s.args) : undefined;
-      if (input) out.push(`  ${input}`);
-      if (output) out.push(...linesOf(output).map((l) => `  ${l}`));
+      if (input) add([`  ${input}`], "input");
+      if (output) add(linesOf(output).map((l) => `  ${l}`), "out");
     }
   }
+  return out;
+}
+
+/** The terminal's lines from the steps, oldest first; a step's input only in Detailed. */
+export function termLines(steps: readonly Stepish[], detailed: boolean): string[] {
+  return termRows(steps, detailed).map((r) => r.text);
+}
+
+/** What you said that hasn't reached the agent yet, as pending rows after the steps. */
+export function pendingRows(pending: readonly { key: number; text: string }[]): TermRow[] {
+  return pending.flatMap((p) => saidLines(p.text).map((text, i) => ({ key: `p${String(p.key)}:${String(i)}`, text, tone: "pending" as const })));
+}
+
+/**
+ * A line word-wrapped to the terminal's width (xterm would cut words in half). Continuation
+ * lines keep the line's indent; a word longer than the width is cut.
+ */
+const graphemes = (s: string): string[] => Array.from(new Intl.Segmenter().segment(s), (g) => g.segment);
+
+export function wrapLine(text: string, cols: number): string[] {
+  if (cols < 8 || graphemes(text).length <= cols) return [text];
+  const lead = /^\s*/.exec(text)?.[0] ?? "";
+  const indent = lead.length < cols / 2 ? lead : "";
+  const out: string[] = [];
+  let rest = text;
+  while (graphemes(rest).length > cols) {
+    const head = graphemes(rest).slice(0, cols).join("");
+    // A space right after the width is a boundary too.
+    let cut = (head + (graphemes(rest)[cols] ?? "")).lastIndexOf(" ");
+    if (cut <= indent.length) cut = head.length;
+    out.push(rest.slice(0, cut).replace(/\s+$/, ""));
+    rest = indent + rest.slice(cut).replace(/^\s+/, "");
+    if (rest.trim() === "") return out;
+  }
+  out.push(rest);
   return out;
 }
 
@@ -260,5 +310,54 @@ export function useTellAgent(id: string | undefined, agent: string, steps: reado
     [link, id, agent, steps],
   );
 
-  return { send, pending, late: pending.some((s) => s.late), error };
+  /** Sends again what may not have arrived (each once more, in order). */
+  const resend = useCallback(async () => {
+    const late = pending.filter((s) => s.late);
+    if (late.length === 0) return;
+    const keys = new Set(late.map((s) => s.key));
+    setSaid((l) => l.filter((s) => !keys.has(s.key)));
+    for (const s of late) {
+      const tm = timers.current.get(s.key);
+      if (tm) clearTimeout(tm);
+      timers.current.delete(s.key);
+      if (!(await send(s.text))) return;
+    }
+  }, [pending, send]);
+
+  return { send, resend, pending, late: pending.some((s) => s.late), error };
+}
+
+/**
+ * Allow or Deny the agent's permission (`jobs.respond`): answered once, shown as sent at once
+ * (a second press sends nothing); a failure says so and offers the buttons again.
+ */
+export function useAnswer(id: string) {
+  const { link } = useServices();
+  const { show } = useToasts();
+  const [sent, setSent] = useState<boolean | undefined>(undefined);
+  const busy = useRef(false);
+  const answer = useCallback(
+    async (allow: boolean) => {
+      if (!link || busy.current) return;
+      busy.current = true;
+      setSent(allow);
+      try {
+        await link.call("jobs.respond", { id, allow });
+      } catch {
+        setSent(undefined);
+        busy.current = false;
+        show(cards.job.answerFailed);
+      }
+    },
+    [link, id, show],
+  );
+  return { sent, answer };
+}
+
+/** Whether one of the bot's coding tasks waits on you (its face shows it truthfully). */
+export function useCodeWaiting(botId: string): boolean {
+  return useAppData((d) => {
+    const sids = new Set(Object.entries(d.sessionBots).filter(([, b]) => b === botId).map(([sid]) => sid));
+    return Object.values(d.jobs).some((j) => sids.has(j.session_id) && j.state === "needs_input" && str(j.agent) !== "");
+  });
 }

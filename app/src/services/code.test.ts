@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { CoreError } from "../protocol/contractA/errors";
 import { cliJob, cliSteps } from "../../tests/unit/harness/codeCore";
-import { cleanText, codeRefusal, codingJobs, folderName, jobStateWord, pendingSaid, termLines } from "./code";
+import { cleanText, codeRefusal, codingJobs, folderName, jobStateWord, pendingSaid, termLines, termRows, wrapLine } from "./code";
 
 describe("cleanText", () => {
   it("strips every control character but newline and tab", () => {
@@ -76,6 +76,24 @@ describe("termLines", () => {
     const lines = termLines([{ seq: 1, tool: "Bash", status: "Run\u009b2J\u202Eing", args: { command: "ls\u009d8;;x" }, output: "out\u009b1;1Hput" }], true);
     expect(lines).toEqual(["▸ Run2Jing", "  $ ls8;;x", "  out1;1Hput"]);
     expect(lines.join("")).not.toMatch(/[\u0080-\u009f\u202a-\u202e]/);
+  });
+});
+
+describe("termRows", () => {
+  it("keys each line by its step and place in it, so a sliding window keeps the keys", () => {
+    const rows = termRows(cliSteps(), false);
+    expect(rows.map((r) => r.key)).toEqual(["1:0", "1:1", "2:0", "2:1", "2:2", "3:0"]);
+    expect(rows.map((r) => r.tone)).toEqual(["say", "say", "tool", "out", "out", "you"]);
+    expect(termRows(cliSteps().slice(1), false).map((r) => r.key)).toEqual(["2:0", "2:1", "2:2", "3:0"]);
+  });
+});
+
+describe("wrapLine", () => {
+  it("wraps at a space before the width, keeping the indent; never cuts a word that fits", () => {
+    expect(wrapLine("Switching to fake timers now", 12)).toEqual(["Switching to", "fake timers", "now"]);
+    expect(wrapLine("  12 passed and 1 failed", 12)).toEqual(["  12 passed", "  and 1", "  failed"]);
+    expect(wrapLine("short", 80)).toEqual(["short"]);
+    expect(wrapLine("abcdefghijklmnop", 8)).toEqual(["abcdefgh", "ijklmnop"]);
   });
 });
 

@@ -375,7 +375,7 @@ describe("the Code stage by keyboard and in its edge states", () => {
     const { history } = openStage("/team/forge/task/code", codeCore({ jobs: [] }));
     fireEvent.click(await within(await code()).findByRole("button", { name: "Ask Forge to code something" }));
     await waitFor(() => { expect(history.location.pathname).toBe("/team/forge"); });
-    expect(await screen.findByRole("textbox", { name: "Message Forge" })).toHaveValue("Code something on my laptop: ");
+    expect(await screen.findByRole("combobox", { name: "Message Forge" })).toHaveValue("Code something on my laptop: ");
   });
 
   it("\"may not have got that\" offers to send it again", async () => {
