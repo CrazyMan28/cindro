@@ -174,10 +174,10 @@ describe("the save is flushed when the window goes away", () => {
 
 describe("fromAgo", () => {
   it("says how old a restored view is", () => {
-    expect(fromAgo(0, 30_000)).toBe("From just now");
-    expect(fromAgo(0, 60_000)).toBe("From 1 min ago");
-    expect(fromAgo(0, 12 * 60_000 + 5)).toBe("From 12 min ago");
-    expect(fromAgo(0, 3 * 3_600_000)).toBe("From 3 h ago");
-    expect(fromAgo(0, 2 * 86_400_000)).toBe("From 2 days ago");
+    expect(fromAgo(0, 30_000)).toBe("Updated just now");
+    expect(fromAgo(0, 60_000)).toBe("Updated 1 min ago");
+    expect(fromAgo(0, 12 * 60_000 + 5)).toBe("Updated 12 min ago");
+    expect(fromAgo(0, 3 * 3_600_000)).toBe("Updated 3 h ago");
+    expect(fromAgo(0, 2 * 86_400_000)).toBe("Updated 2 days ago");
   });
 });

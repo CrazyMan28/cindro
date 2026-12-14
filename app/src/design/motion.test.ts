@@ -56,7 +56,7 @@ describe("timing (non-motion timers: debounces, pushes, the hidden clock)", () =
   it("has its own token family in app/design/tokens.json, apart from motion", () => {
     const timing = (tokens as unknown as { timing?: Record<string, number> }).timing;
     // ARCHITECTURE §5.1: the debounced native push (1 s), the hidden-window clock (1 s), "Still working" after 30 s.
-    expect(timing).toEqual({ debounce: 250, nativePush: 1000, clockHidden: 1000, stillWorking: 30000 });
+    expect(timing).toEqual({ debounce: 250, nativePush: 1000, clockHidden: 1000, stillWorking: 30000, schedulesRefetch: 300000, scheduleSettle: 5000 });
   });
 
   it("wait(name) gives the delay in ms, for setTimeout", () => {
