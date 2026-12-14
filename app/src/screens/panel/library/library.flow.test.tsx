@@ -140,6 +140,18 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+/**
+ * Types as a person does: click into the field, then every key lands wherever the focus is now
+ * (fireEvent.change alone would hide a field that steals the focus back).
+ */
+function typeLikeAPerson(el: HTMLElement, text: string) {
+  act(() => { el.focus(); });
+  for (const ch of text) {
+    const at = document.activeElement as HTMLInputElement | HTMLTextAreaElement;
+    fireEvent.change(at, { target: { value: at.value + ch } });
+  }
+}
+
 const library = async () => {
   const p = await screen.findByRole("region", { name: "Forge's panel" });
   fireEvent.click(within(p).getByRole("tab", { name: "Library" }));
@@ -364,6 +376,44 @@ describe("Skills on the bot page", () => {
     fireEvent.click(await within(skills).findByRole("button", { name: "Tidied away" }));
     fireEvent.click(await within(skills).findByRole("button", { name: "Bring back old-report" }));
     await waitFor(() => { expect(c.seen("skills.unarchive")).toEqual([{ name: "old-report" }]); });
+  });
+});
+
+describe("typing in the Library's forms", () => {
+  it("New skill: each field keeps the focus while you type (the cursor never jumps back to Name)", async () => {
+    open(core({ skills: [SKILL("planning")] }));
+    const skills = await region("Skills");
+    fireEvent.click(await within(skills).findByRole("button", { name: "New skill" }));
+    const name = within(skills).getByRole("textbox", { name: "Name" });
+    expect(name).toHaveFocus();
+    typeLikeAPerson(name, "standup");
+    typeLikeAPerson(within(skills).getByRole("textbox", { name: "What it does" }), "Writes my standup");
+    typeLikeAPerson(within(skills).getByRole("textbox", { name: "Skill" }), "Do it.");
+    expect(name).toHaveValue("standup");
+    expect(within(skills).getByRole("textbox", { name: "What it does" })).toHaveValue("Writes my standup");
+    expect(within(skills).getByRole("textbox", { name: "Skill" })).toHaveValue("Do it.");
+  });
+
+  it("Add a / command: the same", async () => {
+    open(core());
+    const cmds = await region("/ commands");
+    fireEvent.click(await within(cmds).findByRole("button", { name: "Add a / command" }));
+    typeLikeAPerson(within(cmds).getByRole("textbox", { name: "Name" }), "ship");
+    typeLikeAPerson(within(cmds).getByRole("textbox", { name: "What it does" }), "Ship it");
+    expect(within(cmds).getByRole("textbox", { name: "Name" })).toHaveValue("ship");
+    expect(within(cmds).getByRole("textbox", { name: "What it does" })).toHaveValue("Ship it");
+  });
+
+  it("the Library search keeps the focus while a form is open below it", async () => {
+    open(core({ memories: [MEM("m1", "Likes oat milk")] }));
+    const lib = await library();
+    const mem = within(lib).getByRole("region", { name: "Memory" });
+    fireEvent.click(await within(mem).findByRole("button", { name: "Add a memory" }));
+    const cmds = within(lib).getByRole("region", { name: "/ commands" });
+    fireEvent.click(await within(cmds).findByRole("button", { name: "Add a / command" }));
+    const search = within(lib).getByRole("searchbox", { name: "Search Forge's library" });
+    typeLikeAPerson(search, "oat");
+    expect(search).toHaveValue("oat");
   });
 });
 

@@ -35,7 +35,7 @@ function Reword({ m, kind, onDone }: { m: MemoryRow; kind: "edit" | "supersede";
         rows={3}
         value={text}
         // The form opens because the person asked for it, so it takes the focus.
-        ref={(el) => { el?.focus(); }}
+        autoFocus
         onChange={(e) => { setText(e.target.value); }}
       />
       {error && <p className={l.refusal} role="alert">{error}</p>}
@@ -137,7 +137,7 @@ function AddMemory({ botId, onDone }: { botId: string; onDone: () => void }) {
         if (!busy) void add(text).then((ok) => { if (ok) onDone(); });
       }}
     >
-      <textarea className={s.area} aria-label={w.whatToRemember} placeholder={w.whatToRemember} rows={2} value={text} ref={(el) => { el?.focus(); }} onChange={(e) => { setText(e.target.value); }} />
+      <textarea className={s.area} aria-label={w.whatToRemember} placeholder={w.whatToRemember} rows={2} value={text} autoFocus onChange={(e) => { setText(e.target.value); }} />
       {error && <p className={l.refusal} role="alert">{error}</p>}
       <div className={s.formRow}>
         <button type="button" className={s.small} onClick={onDone}>{w.cancel}</button>

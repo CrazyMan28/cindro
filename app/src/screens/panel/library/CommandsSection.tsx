@@ -24,7 +24,7 @@ function AddCommand({ onDone }: { onDone: () => void }) {
         void act.create({ name, description: what, body }).then((ok) => { if (ok) onDone(); });
       }}
     >
-      <input className={s.field} aria-label={w.name} placeholder={w.name} value={name} ref={(el) => { el?.focus(); }} onChange={(e) => { setName(e.target.value); act.clear(); }} />
+      <input className={s.field} aria-label={w.name} placeholder={w.name} value={name} autoFocus onChange={(e) => { setName(e.target.value); act.clear(); }} />
       <input className={s.field} aria-label={w.whatItDoes} placeholder={w.whatItDoes} value={what} onChange={(e) => { setWhat(e.target.value); }} />
       <textarea className={s.area} aria-label={w.whatToSend} aria-describedby={hintId} placeholder={w.whatToSend} rows={3} value={body} onChange={(e) => { setBody(e.target.value); }} />
       <p id={hintId} className={l.hint}>{w.whatToSendHint}</p>

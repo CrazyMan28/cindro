@@ -123,7 +123,7 @@ function NewSkill({ taken, onDone }: { taken: readonly string[]; onDone: () => v
         void act.create({ name, description: what.trim(), body }, taken).then((ok) => { if (ok) onDone(); });
       }}
     >
-      <input className={s.field} aria-label={w.name} placeholder={w.name} value={name} ref={(el) => { el?.focus(); }} onChange={(e) => { setName(e.target.value); act.clear(); }} />
+      <input className={s.field} aria-label={w.name} placeholder={w.name} value={name} autoFocus onChange={(e) => { setName(e.target.value); act.clear(); }} />
       <input className={s.field} aria-label={w.whatItDoes} placeholder={w.whatItDoes} value={what} onChange={(e) => { setWhat(e.target.value); }} />
       <textarea className={`${s.area} ${l.mono}`} aria-label={w.skillField} placeholder={w.skillField} rows={6} value={body} onChange={(e) => { setBody(e.target.value); }} />
       {act.error && <p className={l.refusal} role="alert">{act.error}</p>}

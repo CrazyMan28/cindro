@@ -31,7 +31,7 @@ function LifeLine({ row, kind }: { row: MemoryRow; kind: string }) {
             if (!set.busy) void set.save(text, kind, row.id).then((ok) => { if (ok) setEditing(false); });
           }}
         >
-          <input className={s.input} aria-label={label} value={text} ref={(el) => { el?.focus(); }} onChange={(e) => { setText(e.target.value); }} />
+          <input className={s.input} aria-label={label} value={text} autoFocus onChange={(e) => { setText(e.target.value); }} />
           <button type="button" className={s.small} onClick={() => { setEditing(false); setText(row.text); }}>{w.cancel}</button>
           <button type="submit" className={s.primary} aria-disabled={set.busy || !text.trim()}>{w.save}</button>
         </form>
@@ -68,7 +68,7 @@ function LifeGroup({ kind, rows }: { kind: string; rows: MemoryRow[] }) {
             if (!set.busy) void set.save(text, kind).then((ok) => { if (ok) { setAdding(false); setText(""); } });
           }}
         >
-          <input className={s.input} aria-label={label} value={text} ref={(el) => { el?.focus(); }} onChange={(e) => { setText(e.target.value); }} />
+          <input className={s.input} aria-label={label} value={text} autoFocus onChange={(e) => { setText(e.target.value); }} />
           <button type="button" className={s.small} onClick={() => { setAdding(false); }}>{w.cancel}</button>
           <button type="submit" className={s.primary} aria-disabled={set.busy || !text.trim()}>{w.addDo}</button>
         </form>
