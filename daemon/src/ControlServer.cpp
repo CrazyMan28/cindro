@@ -1,6 +1,7 @@
 #include "ControlServer.h"
 #include "AttachmentImages.h"
 #include "PhoneEnv.h"
+#include "jarvis/PhoneBridgeRules.h"
 #include "jarvis/DesktopNetworkPolicy.h"
 #include "jarvis/ToolStatus.h"
 #include "DesktopToolCatalog.h"
@@ -2521,6 +2522,16 @@ Response ControlServer::handlePhoneMcp(const Request &req, int timeoutMs)
     connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
     loop.exec();
     if (!reply->isFinished() || reply->error() != QNetworkReply::NoError) {
+        // A tool the server refused (HTTP 4xx with a JSON-RPC error) is the
+        // tool's own failure with the server's words, not an unreachable server.
+        if (reply->isFinished()) {
+            const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            QString code, message;
+            if (phoneMcpHttpError(status, reply->readAll(), &code, &message)) {
+                reply->deleteLater();
+                return Response::failure(req.id, code, message);
+            }
+        }
         const QString e = reply->isFinished() ? reply->errorString()
                                               : QStringLiteral("timeout");
         reply->deleteLater();
@@ -2607,6 +2618,7 @@ void ControlServer::connectPhoneWs()
         m_phoneAuthenticated = false;
         ++m_phoneConnectionGeneration;
         if (wasAuthenticated) {
+            broadcastPhoneBridgeState(false);
             disconnectPhoneCallAgents();
             m_phoneUserExtension.clear();
             m_phoneBotExtensions.clear();
@@ -3071,6 +3083,7 @@ void ControlServer::onPhoneWsMessage(const QString &raw)
         && o.value(QStringLiteral("extension")).toString() == QStringLiteral("100")
         && o.value(QStringLiteral("role")).toString() == QStringLiteral("device")) {
         m_phoneAuthenticated = true;
+        broadcastPhoneBridgeState(true);
         schedulePhoneIdentitySync();
         return;
     }
@@ -3085,10 +3098,61 @@ void ControlServer::onPhoneWsMessage(const QString &raw)
         QStringLiteral("screening_started"), QStringLiteral("screening_update"),
         QStringLiteral("screening_ended"),
     };
-    if (!kForward.contains(type))
+    // Control subscribers (the app's CorePhoneBridge) also hear the rest of a
+    // call (the other side's speech-to-text, live log, session, war-room acks)
+    // and, once authenticated, the hub's error frames: the only frames Core's
+    // ext-100 socket writes after auth are phone.ws.send's, so an error is the
+    // hub refusing one of the user's own actions. Paired devices keep the
+    // original set (they hold their own phone socket).
+    static const QSet<QString> kForwardToControl = {
+        QStringLiteral("transcript_final"), QStringLiteral("call_live_log"),
+        QStringLiteral("session_update"),   QStringLiteral("red_alert_ack"),
+        QStringLiteral("red_alert_empty"),  QStringLiteral("conference_roster"),
+    };
+    if (kForward.contains(type)) {
+        broadcastPhoneEvent(o);
+        emit phoneEvent(o);
         return;
-    broadcastPhoneEvent(o);
-    emit phoneEvent(o);
+    }
+    if (kForwardToControl.contains(type)
+        || (type == QStringLiteral("error") && m_phoneAuthenticated && sender() == m_phoneWs))
+        broadcastPhoneEvent(o);
+}
+
+void ControlServer::broadcastPhoneBridgeState(bool connected)
+{
+    broadcastPhoneEvent({{QStringLiteral("type"), QStringLiteral("bridge_state")},
+                         {QStringLiteral("connected"), connected}});
+}
+
+Response ControlServer::handlePhoneWsSend(const Request &req)
+{
+    // The frame is checked first, so a refused frame is bad_request whatever
+    // the phone's state, and nothing refused is ever written.
+    const QJsonValue frameValue = req.params.value(QStringLiteral("frame"));
+    if (!frameValue.isObject())
+        return Response::failure(req.id, QStringLiteral("bad_request"),
+                                 QStringLiteral("frame (an object) is required"));
+    const QJsonObject frame = frameValue.toObject();
+    QString why;
+    if (!phoneWsFrameAllowed(frame, QStringLiteral("100"), &why))
+        return Response::failure(req.id, QStringLiteral("bad_request"), why);
+    if (readPhoneEnv().deviceToken.isEmpty())
+        return Response::failure(req.id, QStringLiteral("phone_not_configured"),
+                                 QStringLiteral("phone subsystem is not set up (no phone.env)"));
+    if (!m_phoneWs || m_phoneWs->state() != QAbstractSocket::ConnectedState)
+        return Response::failure(req.id, QStringLiteral("phone_unreachable"),
+                                 QStringLiteral("Core's phone socket is not connected"));
+    if (!m_phoneAuthenticated)
+        return Response::failure(req.id, QStringLiteral("phone_not_connected"),
+                                 QStringLiteral("Core's phone socket has not been accepted as extension 100 yet"));
+    const QString type = frame.value(QStringLiteral("type")).toString();
+    const qint64 n = m_phoneWs->sendTextMessage(
+        QString::fromUtf8(QJsonDocument(frame).toJson(QJsonDocument::Compact)));
+    if (n <= 0)
+        return Response::failure(req.id, QStringLiteral("phone_unreachable"),
+                                 QStringLiteral("Core could not write to its phone socket"));
+    return Response::success(req.id, {{QStringLiteral("ok"), true}, {QStringLiteral("type"), type}});
 }
 
 void ControlServer::broadcastPhoneEvent(const QJsonObject &data)
@@ -3124,7 +3188,21 @@ Response ControlServer::phoneEventSubscriptionResponse(const Request &req, bool 
     result.insert(QStringLiteral("subscribed"), on);
     result.insert(QStringLiteral("bridge_connected"),
                   m_phoneWs && m_phoneWs->state() == QAbstractSocket::ConnectedState);
+    // Ready = the hub accepted Core's socket as extension 100 (its hello), so
+    // phone.ws.send can write.
+    result.insert(QStringLiteral("bridge_ready"),
+                  m_phoneAuthenticated && m_phoneWs && m_phoneWs->state() == QAbstractSocket::ConnectedState);
     return Response::success(req.id, result);
+}
+
+Response ControlServer::handlePhoneHttpFromClient(const Request &req)
+{
+    const QString method = req.params.value(QStringLiteral("method")).toString(QStringLiteral("GET"));
+    const QString path = req.params.value(QStringLiteral("path")).toString();
+    QString why;
+    if (!phoneHttpAllowed(method, path, &why))
+        return Response::failure(req.id, QStringLiteral("forbidden"), why);
+    return handlePhoneHttp(req);
 }
 
 Response ControlServer::handlePhoneHttp(const Request &req, int timeoutMs)
@@ -11709,7 +11787,7 @@ Response ControlServer::dispatchConfigMethod(const Request &req, bool remote)
     if (m == QStringLiteral("status.get"))      return handleStatusGet(req);
     if (m == QStringLiteral("ui.manifest.get")) return handleUiManifestGet(req);
     if (m == QStringLiteral("phone.mcp"))       return handlePhoneMcp(req);
-    if (m == QStringLiteral("phone.http"))      return handlePhoneHttp(req);
+    if (m == QStringLiteral("phone.http"))      return handlePhoneHttpFromClient(req);
     if (m == QStringLiteral("phone.policy.list"))  return handlePhonePolicyList(req);
     if (m == QStringLiteral("phone.policy.set"))   return handlePhonePolicySet(req);
     if (m == QStringLiteral("phone.policy.reset")) return handlePhonePolicyReset(req);
