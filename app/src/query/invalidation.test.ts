@@ -26,6 +26,8 @@ describe("event → query keys", () => {
     ["notify.event", [qk.notify()]],
     ["inbox.message", [qk.inbox()]],
     ["inbox.delivered", [qk.inbox()]],
+    // A teammate message whose delivery Core gave up retrying: it still sits in that bot's inbox.
+    ["inbox.delivery.held", [qk.inbox()]],
   ] as const)("%s", (event, keys) => {
     expect(invalidationFor(event)).toEqual(keys);
   });

@@ -709,6 +709,21 @@ describe("threads reply to who wrote, show who said what, and the team's own thr
   });
 });
 
+describe("the team's threads are read again on open (Core sends nothing when a bot messages a bot)", () => {
+  it("going back to Messages shows a thread that started meanwhile", async () => {
+    const c = core();
+    const { history } = await open("/inbox/messages", c);
+    await within(main()).findByRole("heading", { name: "No messages yet" });
+    c.handle("inbox.threads", (p) => ({ threads: p.agent === "exec" ? [{ thread: "t-y", last_id: 6, messages: 1, queued: 0 }] : [] }));
+    c.handle("inbox.thread", () => ({ messages: [{ id: 6, from: "forge", to_agent: "exec", kind: "msg", body: "Tests are green.", state: "queued", thread: "t-y", created: 9 }] }));
+    const nav = within(main()).getByRole("navigation", { name: "Inbox" });
+    fireEvent.click(within(nav).getByRole("link", { name: "Updates" }));
+    await waitFor(() => { expect(history.location.pathname).toBe("/inbox/updates"); });
+    fireEvent.click(within(nav).getByRole("link", { name: "Messages & calls" }));
+    expect(await within(main()).findByText("Tests are green.")).toBeInTheDocument();
+  });
+});
+
 describe("Captures say what happened to each file (S09 fixes)", () => {
   const pickCaptures = async () => {
     fireEvent.click(within(await within(main()).findByRole("group", { name: "Filter" })).getByRole("button", { name: "Captures" }));
