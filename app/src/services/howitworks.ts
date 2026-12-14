@@ -63,8 +63,11 @@ interface Caller extends Outcome {
   setError: (why: string, code?: string) => void;
 }
 
-/** Kept inside services (ARCHITECTURE 5.1): parts call the named hooks below, never a method. */
-function useCaller(): Caller {
+/**
+ * Kept inside services (ARCHITECTURE 5.1): parts call the named hooks below, never a method.
+ * Exported for services/devices.ts (P04), whose Devices and Coding hooks hold changes the same way.
+ */
+export function useCaller(): Caller {
   const { link } = useServices();
   const [busy, setBusy] = useState(false);
   const [error, setErr] = useState<{ why: string; code: string } | undefined>(undefined);

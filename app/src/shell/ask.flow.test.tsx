@@ -333,7 +333,10 @@ describe("the Ask dialog (S10)", () => {
     await waitFor(() => { expect(history.location.search).toContain("sheet=connected"); });
     const sheet = await screen.findByRole("dialog", { name: "Cindro" });
     const connected = await within(sheet).findByRole("region", { name: "Connected" });
-    await waitFor(() => { expect(within(connected).getByRole("button", { name: /^Pair a phone/ })).toHaveFocus(); });
+    // Pair a phone lives in Devices since P04: its section takes focus, open, with Add a phone.
+    const devices = within(connected).getByRole("region", { name: "Devices" });
+    await waitFor(() => { expect(devices).toHaveFocus(); });
+    expect(await within(devices).findByRole("button", { name: "Add a phone" })).toBeInTheDocument();
   });
 
   it("opens a memory in its bot's Library", async () => {

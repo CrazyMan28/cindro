@@ -101,14 +101,12 @@ export function DevicesSection() {
   }, [pairedRow]);
 
   return (
-    <Section row="devices" title={copy.title}>
+    <Section row="devices" title={copy.title} loading={!list && !error} onRetry={refetch} lines={1}>
       <div ref={anchor} className={s.summary}>
         {error ? (
           <Refusal why={error} onRetry={refetch} />
         ) : (
-          <Skeleton loading={!list} onRetry={refetch} lines={1}>
-            <p className={s.summaryText}>{list && list.length > 0 ? copy.summary(list.length, online) : copy.none}</p>
-          </Skeleton>
+          <p className={s.summaryText}>{list && list.length > 0 ? copy.summary(list.length, online) : copy.none}</p>
         )}
         {list && list.length > 0 && (
           <button

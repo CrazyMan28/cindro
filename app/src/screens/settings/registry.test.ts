@@ -48,6 +48,7 @@ describe("the Settings registry", () => {
       pair: "pair",
       devices: "device",
       extension: "device",
+      coding: null,
       calls: "calls",
       folders: "workspace",
       computer: "permissions",

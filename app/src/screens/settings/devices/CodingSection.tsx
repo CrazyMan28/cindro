@@ -13,7 +13,6 @@ import { useDetail } from "../../../services/chat";
 import { type CodingMethod, useCodingAgents, useCodingRun, useDevicesUi, useRefetchCoding, useRole } from "../../../services/devices";
 import { useAskCindro } from "../../../services/settings";
 import { ReceiptPill } from "../../../ui/ReceiptPill";
-import { Skeleton } from "../../../ui/Skeleton";
 import * as c from "../connected/connected.css";
 import { Section } from "../you/Section";
 import * as s from "./devices.css";
@@ -65,7 +64,7 @@ export function CodingSection() {
         </div>
       );
     return (
-      <Skeleton loading={!computers} onRetry={refetch} lines={1}>
+      <>
         {computers && (
           <div className={s.summary}>
             <div className={s.summaryLine}>
@@ -84,11 +83,11 @@ export function CodingSection() {
             </button>
           </div>
         )}
-      </Skeleton>
+      </>
     );
   };
   return (
-    <Section row="coding" title={copy.title}>
+    <Section row="coding" title={copy.title} loading={!computers && !error} onRetry={refetch} lines={1}>
       {summary()}
       <Fold
         open={open && computers !== undefined && computers.length > 0}
