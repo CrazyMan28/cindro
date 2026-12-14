@@ -82,7 +82,7 @@ function Areas({ settings, loops, onDone }: { settings: ProactiveSettings; loops
   return (
     <Unfold>
       <div className={s.editor} onKeyDown={escCloses(onDone)}>
-        <div role="tablist" aria-label={copy.chief.tabs} className={p.tabs} onKeyDown={onKey}>
+        <div role="tablist" aria-label={copy.chief.tabs} className={`${p.tabs} ${s.areaTabs}`} onKeyDown={onKey}>
           {AREAS.map((a) => (
             <button
               key={a}

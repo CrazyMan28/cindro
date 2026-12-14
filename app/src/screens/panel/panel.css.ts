@@ -39,7 +39,10 @@ export const tabs = style({
   background: vars.color.s2,
 });
 export const tab = style({
-  flex: 1,
+  // Each label stays on one line ("How it works" in the 276 px side slot); the longer one takes more.
+  flex: "1 1 auto",
+  whiteSpace: "nowrap",
+  paddingInline: vars.space.s2,
   minHeight: vars.size.control,
   border: "none",
   borderRadius: vars.radius.pill,

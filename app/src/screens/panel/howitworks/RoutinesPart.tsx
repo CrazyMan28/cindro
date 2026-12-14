@@ -99,11 +99,12 @@ function Row({ row }: { row: ScheduleRow }) {
     <li className={s.item}>
       <div className={s.itemText} data-part="text">
         <Toggle3 label={name} value={enabled ? "on" : "off"} onChange={() => { if (!routine.busy) routine.toggle(); }} />
-        <span className={s.itemSub}>{sub}</span>
       </div>
       <div className={s.itemEnd}>
         <RowMenu name={name} label={copy.routines.more(name)} items={items} openerId={edit.id} />
       </div>
+      {/* The second line runs the row's full width, under the ⋯ too, so a time reads on one line. */}
+      <span className={`${s.itemSub} ${s.itemWide}`}>{sub}</span>
       {confirm && (
         <div className={`${s.editor} ${s.itemWide}`}>
           <p className={s.note}>{copy.routines.removeLink(name)}</p>

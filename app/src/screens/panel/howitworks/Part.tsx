@@ -104,7 +104,7 @@ export function RowMenu({ name, label, items, openerId }: { name: string; label:
               type="button"
               role="menuitem"
               tabIndex={-1}
-              className={it.danger ? `${p.menuItem} ${s.menuDanger}` : p.menuItem}
+              className={it.danger ? `${p.menuItem} ${s.menuLine} ${s.menuDanger}` : `${p.menuItem} ${s.menuLine}`}
               onClick={() => {
                 close();
                 it.run();

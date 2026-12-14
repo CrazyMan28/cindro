@@ -48,6 +48,8 @@ describe("P02 review fixes against a live jarvisd", () => {
   });
 
   it("a profile saved with its stored fields keeps its fallback and limits", async () => {
+    // Core takes a fallback only when that role already has a profile.
+    await link().call("profile.set", { profile: { role_key: "executive", provider: "claude", model: "", effort: "" }, force: true });
     await link().call("profile.set", { profile: { role_key: "worker.default", provider: "claude", model: "", effort: "", fallback: ["executive"], concurrency: 2 }, force: true });
     const stored = (await link().call("profile.list", {})).profiles.find((p) => p.role_key === "worker.default");
     if (!stored) throw new Error("profile not listed");

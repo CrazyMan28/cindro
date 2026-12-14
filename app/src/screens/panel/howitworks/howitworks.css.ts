@@ -42,7 +42,8 @@ export const hint = style({ margin: 0, color: vars.color.mut, fontSize: vars.typ
 export const note = style({ margin: 0, color: vars.color.fg, fontSize: vars.type.small.size, fontWeight: vars.weight.medium });
 export const error = style({ margin: 0, color: vars.color.redText, fontSize: vars.type.small.size, lineHeight: vars.type.small.line });
 
-export const editor = style({ display: "flex", flexDirection: "column", gap: vars.space.s4, margin: 0, padding: 0, border: "none", minWidth: 0 });
+// `hidden` must win over the flex display: the Brain and Chief of staff tabpanels stay mounted, hidden.
+export const editor = style({ display: "flex", flexDirection: "column", gap: vars.space.s4, margin: 0, padding: 0, border: "none", minWidth: 0, selectors: { "&[hidden]": { display: "none" } } });
 /** The editor unfolds from its opener: it grows from the top edge. */
 export const unfold = style({ transformOrigin: "top center", minWidth: 0 });
 export const label = style({ display: "flex", flexDirection: "column", gap: vars.space.s2, color: vars.color.mut, fontSize: vars.type.chip.size, minWidth: 0 });
@@ -144,6 +145,10 @@ export const dots = style({
   selectors: { "&:hover, &[aria-expanded='true']": { background: vars.color.s4 }, "&:active": pressed, "&:focus-visible": focus },
 });
 export const menuDanger = style({ color: vars.color.redText });
+/** Chief of staff's five areas wrap onto a second line in the side column instead of running off it. */
+export const areaTabs = style({ flexWrap: "wrap", borderRadius: vars.radius.r3 });
+/** A menu item reads on one line, even from a row in the 276 px side column. */
+export const menuLine = style({ whiteSpace: "nowrap" });
 
 /** A change waiting for your OK: what it waits for, and Open or Cancel. */
 export const held = style({

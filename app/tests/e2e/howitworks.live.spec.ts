@@ -23,6 +23,8 @@ async function how(page: Page, bot: string) {
 
 /** Whether a press at the target's centre, and 20 px above and below it, lands on the target. */
 async function hitsAtLeast44(el: Locator): Promise<boolean> {
+  // elementFromPoint sees only the viewport: bring a target below the fold into view first.
+  await el.scrollIntoViewIfNeeded();
   return el.evaluate((node) => {
     const r = node.getBoundingClientRect();
     if (r.height >= 44 && r.width >= 44) return true;
@@ -81,7 +83,8 @@ test("@live Bots: a routine made on Cindro's page shows in Coming up", async ({ 
   await form.getByRole("button", { name: "Add routine" }).click();
   await expect(routines.getByRole("list", { name: "Cindro's routines" }).getByText("Live routine")).toBeVisible({ timeout: 15_000 });
   await page.goto(`/home#${frag}`);
-  await expect(page.getByRole("region", { name: "Coming up" }).getByText("Live routine")).toBeVisible({ timeout: 20_000 });
+  // Home's own Coming up (the activity rail beside it shows the same list).
+  await expect(page.getByRole("main").getByRole("region", { name: "Coming up" }).getByText("Live routine")).toBeVisible({ timeout: 20_000 });
 });
 
 test("@live Bots: routine rows stay readable in the side column, targets are 44 px, toasts clear the composer", async ({ page }) => {

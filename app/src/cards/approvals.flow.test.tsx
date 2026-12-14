@@ -159,7 +159,8 @@ describe("approval cards in the chat (S06)", () => {
 
   it("a wrong PIN says Wrong PIN; the third locks with the time from recovery_pin.status", async () => {
     let n = 0;
-    const until = new Date(2026, 11, 14, 11, 12).getTime();
+    // Always ahead of the clock: a fixed time today stops being a lock once the day passes it.
+    const until = new Date(new Date().getFullYear() + 1, 11, 14, 11, 12).getTime();
     const c = core({
       pin: { set: true },
       respond: (p) => {

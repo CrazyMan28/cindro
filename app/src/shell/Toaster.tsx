@@ -16,7 +16,8 @@ import * as s from "./shell.css";
 function ToastItem({ t, dismiss }: { t: Toast; dismiss: (id: number) => void }) {
   const textId = useId();
   return (
-    <m.div role="status" aria-live="off" aria-labelledby={textId} className={s.toast} initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 8 }} transition={motion.land}>
+    // Rises less than the gap above the composer, so it never touches it, even mid-rise.
+    <m.div role="status" aria-live="off" aria-labelledby={textId} className={s.toast} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 8 }} transition={motion.land}>
       <span id={textId}>{t.text}</span>
       {t.action && (
         <button
