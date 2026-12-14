@@ -518,7 +518,7 @@ async fn a_watch_with_what_it_holds_is_replayed_from_there_even_with_the_union_u
     until("the live event", 3000, || seqs() == [5]).await;
     link.watch("main", vec!["s".into()], BTreeMap::from([("s".into(), 3)]))
         .await;
-    until("the replay", 3000, || seqs().contains(&4)).await;
+    until("the replay", 3000, || seqs().len() == 3).await;
     assert_eq!(
         core.params("session.subscribe")[1]["since_seq"],
         json!({"s": 3})

@@ -140,7 +140,7 @@ export function outboxConformance(name: string, make: (opts: { store: OutboxStor
       link.watchSessions(["s"], { s: 3 });
       await until(() => s.of("session.subscribe").length === 2);
       expect(s.of("session.subscribe")[1]).toEqual({ session_ids: ["s"], mode: "replace", since_seq: { s: 3 } });
-      await until(() => seqs.includes(4));
+      await until(() => seqs.length === 3);
       expect(seqs).toEqual([5, 4, 5]);
     });
 

@@ -284,9 +284,39 @@ function endTurn(next: SessionView): void {
   delete next.tool;
 }
 
+/** Whether `rows` (in seq order) holds `seq`: a binary search. */
+function holds(rows: readonly Row[], seq: number): boolean {
+  let lo = 0;
+  let hi = rows.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const at = rows[mid]?.seq ?? 0;
+    if (at === seq) return true;
+    if (at < seq) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return false;
+}
+
+/**
+ * A row below the cursor that is not held: a replay filled a gap (it landed before this app was
+ * subscribed). It joins the thread and the messages in seq order; the turn state, already past
+ * it, is not replayed.
+ */
+function lateRow(s: SessionView, ev: Obj, seq: number, ts: number | undefined, at: number): SessionView {
+  if (holds(s.rows, seq)) return s;
+  const next: SessionView = { ...s, rows: mergeRows(s.rows, [{ seq, ts: ts ?? at, ev }]) };
+  if (str(ev.kind) === "message") {
+    const m = toMessage(ev, seq, ts);
+    if (m) next.messages = mergeBySeq(s.messages, [m]);
+  }
+  if (next.oldestSeq === undefined || seq < next.oldestSeq) next.oldestSeq = seq;
+  return next;
+}
+
 /** One live brain event into one session. Returns the same object when nothing changed. */
 function sessionStep(s: SessionView, ev: Obj, seq: number | undefined, ts: number | undefined, at: number): SessionView {
-  if (seq !== undefined && seq <= s.lastSeq) return s;
+  if (seq !== undefined && seq <= s.lastSeq) return lateRow(s, ev, seq, ts, at);
   const next: SessionView = { ...s };
   if (seq !== undefined) next.rows = mergeRows(s.rows, [{ seq, ts: ts ?? at, ev }]);
   if (next.oldestSeq === undefined && seq !== undefined) next.oldestSeq = seq;

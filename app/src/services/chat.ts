@@ -49,6 +49,17 @@ export function fetchHistoryPage(link: CoreLink, app: StoreApi<AppStore>, sid: s
 }
 
 /**
+ * The seq a history page is complete up to: Core's `last_seq` when it sends one (a compact page
+ * folds thinking runs and leaves out usage, so its newest row can be older), else its newest row.
+ */
+function pageLastSeq(page: unknown): number {
+  const r = page as { last_seq?: unknown; events?: unknown } | null;
+  if (typeof r?.last_seq === "number") return r.last_seq;
+  const rows = Array.isArray(r?.events) ? (r.events as { seq?: unknown }[]) : [];
+  return rows.reduce((m, e) => (typeof e.seq === "number" && e.seq > m ? e.seq : m), -1);
+}
+
+/**
  * Loads the latest page into the store and watches the session, so Core pushes its events and
  * a reconnect resumes it from the last seq seen.
  */
@@ -61,15 +72,15 @@ export function useThreadFeed(sid: string | undefined): { loaded: boolean; loadO
     if (sid && data) app.getState().applyResult("session.history", historyParams(sid), data);
   }, [app, sid, data]);
 
-  // Watched at once; watched again with the seq the first page reached (-1 for an empty chat),
-  // so Core replays whatever landed between the page and the watch, and a reconnect resumes from
-  // there (F06 counts what a resume's replay brings for "Caught up").
-  const loaded = data !== undefined;
+  // Watched at once; watched again from the page's own last_seq (-1 for an empty chat), so Core
+  // replays whatever landed between the page and the watch, even when a later event already
+  // came live, and a reconnect resumes from there (F06 counts a resume's replay for "Caught up").
+  const pageLast = data === undefined ? undefined : pageLastSeq(data);
   useEffect(() => {
     if (!link || !sid) return undefined;
-    const last = app.getState().data.sessions[sid]?.lastSeq ?? -1;
-    return link.watchSessions([sid], loaded ? { [sid]: last } : undefined);
-  }, [link, app, sid, loaded]);
+    return link.watchSessions([sid], pageLast === undefined ? undefined : { [sid]: pageLast });
+  }, [link, sid, pageLast]);
+  const loaded = data !== undefined;
 
   const older = useMutation({
     mutationFn: async (before: number) => {
