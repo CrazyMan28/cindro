@@ -56,7 +56,9 @@ function core(opts: CoreOpts = {}) {
     const all = opts.events?.[sid] ?? [];
     const before = typeof p.before_seq === "number" ? p.before_seq : Infinity;
     const older = all.filter((r) => r.seq < before);
-    const page = opts.unpaged ? older : older.slice(-Number(p.limit ?? 60));
+    // Like jarvisd: a read with no compact and no before_seq is the whole raw log.
+    const windowed = p.compact === true || p.before_seq !== undefined;
+    const page = opts.unpaged || !windowed ? older : older.slice(-Number(p.limit ?? 60));
     return { events: page, session: { id: sid, model: "big-model", brain: "api", state: "idle", ...opts.session }, last_seq: all.at(-1)?.seq ?? -1 };
   });
   c.handle("session.cancel", () => ({ ok: true }));
@@ -95,6 +97,21 @@ describe("Chat thread (S04)", () => {
     const log = await thread("Forge");
     await waitFor(() => { expect(log).toHaveTextContent("Hello, I'm Forge"); });
     expect(c.seen("session.history")[0]).toMatchObject({ session_id: "s_forge", compact: true, limit: 60, max_field_chars: 16_000 });
+  });
+
+  it("opened from a pressed Team row, every history read is the windowed page (the prefetch shares it)", async () => {
+    const rows = Array.from({ length: 70 }, (_, i) => msg(i, i % 2 ? "assistant" : "user", `m${String(i)}`));
+    const { c } = open("/team", core({ events: { s_forge: rows } }));
+    const link = await screen.findByRole("link", { name: /Forge/ });
+    fireEvent.pointerDown(link);
+    await waitFor(() => { expect(c.seen("session.history").length).toBeGreaterThan(0); });
+    fireEvent.click(link);
+    const log = await thread("Forge");
+    await waitFor(() => { expect(within(log).getByText("m10")).toBeInTheDocument(); });
+    for (const p of c.seen("session.history")) expect(p).toMatchObject({ compact: true, limit: 60, max_field_chars: 16_000 });
+    // The store holds the windowed page only (60 of 70 rows), and there is more to load.
+    expect(within(log).queryByText("m0")).not.toBeInTheDocument();
+    expect(within(log).getByRole("button", { name: "Load earlier" })).toBeInTheDocument();
   });
 
   it("watches an empty chat from before its first event once the page is in, so nothing sent meanwhile is lost", async () => {
