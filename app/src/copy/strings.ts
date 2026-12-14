@@ -1694,6 +1694,8 @@ export const safety = {
     title: "Safety",
     steps: (name: string) => `How much ${name} does alone`,
     same: "Same as everyone",
+    /** A step Core set for this bot that the ladder doesn't name (e.g. one made in chat). */
+    other: "Its own setting",
     held: (word: string) => `Held to ${word} while it's new.`,
     teammates: (name: string) => `Who ${name} can hand work to`,
     always: "Cindro, and a bot's own helpers, always can.",

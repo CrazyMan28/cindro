@@ -36,13 +36,15 @@ function Step({ bot }: { bot: BotFacts }) {
   // While its change waits for your OK, the chips show what was asked and can't move.
   const asked = change.busy && change.pending?.bot_id === bot.id ? change.pending.mode : undefined;
   const value = asked ?? saved;
+  // A step the ladder doesn't name stays chosen rather than reading as "Same as everyone".
+  const chips = CHIPS.some((x) => x.id === saved) ? CHIPS : [...CHIPS, { id: saved, label: copy.modes.words[saved] ?? copy.bot.other }];
   const meant = value === INHERIT ? own.global_mode : value;
   const held = own.effective_mode && own.effective_mode !== meant ? copy.modes.words[own.effective_mode] : undefined;
   return (
     <>
       <Chips
         label={copy.bot.steps(bot.name)}
-        chips={CHIPS}
+        chips={chips}
         value={value}
         disabled={change.busy}
         onChange={(mode) => { if (!change.busy) void change.run({ mode, bot_id: bot.id }); }}
