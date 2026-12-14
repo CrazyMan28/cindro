@@ -77,6 +77,24 @@ describe("reducePhone", () => {
     expect(s.active).toBeUndefined();
   });
 
+  it("a dial that fails before a call exists changes no call", () => {
+    const a = run({ type: "incoming_call", call: call("c1", "ringing") });
+    expect(reducePhone(a, frame({ type: "call_failed", reason: "cannot_direct_dial_group", message: "group" }), ME)).toBe(a);
+  });
+
+  it("a call state the app does not know keeps the call as it was; a new call in one is live", () => {
+    const s = run(
+      { type: "call_accept", call: call("c1", "active") },
+      { type: "call_state", callId: "c1", state: "on_hold", call: call("c1", "on_hold") },
+    );
+    expect(s.calls.c1?.state).toBe("active");
+    expect(s.active).toBe("c1");
+    const t = run({ type: "call_state", callId: "c2", state: "on_hold", call: call("c2", "on_hold") });
+    expect(t.calls.c2?.state).toBe("active");
+    const ended = reducePhone(s, frame({ type: "call_end", call: call("c1", "on_hold") }), ME);
+    expect(ended.calls.c1?.state).toBe("ended");
+  });
+
   it("a call_state for a call it has not seen adds it", () => {
     const s = run({ type: "call_state", callId: "c5", state: "listening", call: call("c5", "listening") });
     expect(s.calls.c5).toMatchObject({ state: "listening", peer: "101" });
