@@ -1576,7 +1576,7 @@ export const safety = {
     why: "The Safety reviewer looks at each grey-area step and okays the safe ones, so you're asked less.",
     service: "Service",
     model: "Model",
-    modelHint: "The model's name, e.g. gpt-5 or claude-haiku-4-5",
+    modelHint: "The model's name, as its service writes it.",
     needsModel: "Type a model to save.",
     brain: (service: string, model: string) => `${service} · ${model}`,
     change: "Change",
