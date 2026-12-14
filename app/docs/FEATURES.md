@@ -364,4 +364,11 @@ Totals: A 31 · C 35 · N 51 · P 48 · M 13 = **178 items**.
 | `skills.archive`, `skills.edit`, skill history/rollback, per-bot skills, skill events; `skills.create` overwrites | A.skills-commands-review, P.skill-studio | Saves send the current group, description and tags; a taken name is refused in the app; Undo saves the previous body back; every change reads again (P08) |
 | `command.get` / edit; `ui.manifest.changed` reaches only Core's computer | A.skills-commands-review | Remove and add again; the app refetches commands itself (P08) |
 | A `skills.edit` review proposal fails to apply (`apply_failed`) | A.skills-commands-review | Only Not now is offered for it (P08) |
+| `phone.http` forwards any path with the phone server's admin token, and turns audio into text | C.phone-calls, M.call-voice-profiles | The app allows only four paths; no voice samples (P09) |
+| No `phone.policy.changed`, setup or config events | C.phone-calls, P.phone-calls | Read again after each change, on `onboarding.changed`, and every 5 s while setting up (P09) |
+| Quiet hours and call limits are constants (`PhoneCallGate.h`) | A.phone-calls | Shown as read-only words (P09) |
+| No SIM or SMS permission state | M.sms-agent-device-sms | A06 reads it on the phone (P09) |
+| `phone.setup` reads the `mistral` key slot; `voice.config` writes `mistral_speech`; its step text says "Settings › API keys" | P.phone-calls | The key box writes `api_keys.mistral`; the app words each step by id (P09) |
+| Recent calls are kept only in memory; `/relay/media` is not proxied and checks no token | A.phone-calls, M.relay-puck-mode | L06 / A06 (P09) |
+| A paired client (not the phone) can read and change `phone.config` | C.phone-calls | The app offers it on Core's computer only (P09) |
 | A face personality id. Core's `face` is only `{body, colour, state}`, and `identity.personality` is free text (up to 240 characters, e.g. "Focused engineer who ships with tests"), not one of face-spec `personalities` (calm, zippy, curious, dramatic, shy, bouncy, steady) | P.bot-faces, P.bot-studio, C.bot-face-widget | The face falls back to `curious` for any name it does not know (`personality()` in `src/face/personality.ts`), so every Core bot moves alike until Core reports the id. Tricks, blinks and glances need nothing from Core: they are the face's own motion, never a state. |

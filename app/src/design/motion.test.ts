@@ -57,8 +57,9 @@ describe("timing (non-motion timers: debounces, pushes, the hidden clock)", () =
     const timing = (tokens as unknown as { timing?: Record<string, number> }).timing;
     // ARCHITECTURE §5.1: the debounced native push (1 s), the hidden-window clock (1 s), "Still working" after 30 s;
     // DESIGN §6.4: prefetch after a 120 ms hover; the subagent list re-read every 5 s while shown (S03);
-    // S10: Ask's remote searches wait 120 ms after the last keystroke.
-    expect(timing).toEqual({ debounce: 250, searchWait: 120, nativePush: 1000, clockHidden: 1000, stillWorking: 30000, prefetchHover: 120, agentsPoll: 5000 });
+    // S10: Ask's remote searches wait 120 ms after the last keystroke;
+    // P09: Set up calling reads its checklist again every 5 s for up to a minute (Core sends no setup event).
+    expect(timing).toEqual({ debounce: 250, searchWait: 120, nativePush: 1000, clockHidden: 1000, stillWorking: 30000, prefetchHover: 120, agentsPoll: 5000, setupPoll: 5000, setupWatch: 60000 });
   });
 
   it("wait(name) gives the delay in ms, for setTimeout", () => {

@@ -37,6 +37,8 @@ const DECIDED: Record<Root, boolean> = {
   desktop: true,
   onboarding: true,
   phone: true,
+  // P09: caller ids are personal and addresses may hold credentials.
+  phoneSet: false,
   manifest: true,
   tui: true,
   // The / menu's lists (S05): fine to show from the last visit while Core answers.

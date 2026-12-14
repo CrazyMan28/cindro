@@ -1292,6 +1292,10 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
   - **Not in P09, with owners:** Call me / call a bot / live and recent calls / Take over → L06; the phone's SIM permission and device SMS, the Bluetooth relay puck → A06; the per-line model (`/api/extensions/:ext/model`) → V01 Detailed extras; quiet hours and limits as settings, voice samples, a `phone.policy.changed` event, a phone.http allowlist → Core follow-ups.
   - **Live test (as written).** e2e `@live`: turn "Bots answer calls" off on the Phone calls section → reload → still off (`phone.calls.settings` round trip); the Phone permissions list shows Core's seven rows.
   - **Contract test.** Shapes of `phone.setup {status}`, `phone.calls.settings` get/set (+ the event), `phone.config {get}` (no secret values), `phone.policy.list/set/reset`, `phone.twilio_caller_ids_list` and `phone.http` refusing with `phone_not_configured` on a fresh jarvisd.
+- **Outcome (2026-12-14, green).** Red 364768bb (50 failing tests; contract and live specs).
+  - **Files.** `screens/settings/phone/{PhoneSection,CallsSetup,WhoAnswers,PhoneNumber,Screening,Texts,CallVoice,PhonePermissions}.tsx` + `phone.css.ts`; `cards/SetupCard/CallsCard.tsx` (rendered by `SetupCardSlot` for kind `calls`); `services/phone.ts`; `methods/phone.ts`. Call voice got its own file (`CallVoice.tsx`).
+  - **Shared changes.** `useChange` takes `opts.words` so a phone refusal is worded by code; timing tokens `setupPoll` (5 s) and `setupWatch` (60 s); query root `phoneSet` never persisted; `onboarding.changed` also refreshes `phoneSetup`. The Connected panel renders `PhoneSection` after Remote machines; the old ask row is gone.
+  - **Gates.** lint, `tokens:check`, `tsc -b` (only P05's known `machines.ts` errors); unit + component green; contract `phone` 6/6 against jarvisd; e2e + visual 78/78; live `phone.live` passes.
 
 ### M3 Stage, live and comms
 

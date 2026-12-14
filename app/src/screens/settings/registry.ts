@@ -45,7 +45,7 @@ export const SETTINGS_ROWS: readonly SettingsRow[] = [
   { id: "pair", tile: "connected", card: "pair", section: true, in: "devices" },
   { id: "extension", tile: "connected", card: "device", section: true, in: "devices", hostOnly: true },
   { id: "coding", tile: "connected", card: null, section: true },
-  { id: "calls", tile: "connected", card: "calls" },
+  { id: "calls", tile: "connected", card: "calls", section: true },
   { id: "folders", tile: "connected", card: "workspace", section: true },
   { id: "machines", tile: "connected", card: null, section: true },
   { id: "vms", tile: "connected", card: null, section: true, in: "machines" },

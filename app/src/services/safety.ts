@@ -147,6 +147,8 @@ export function outcomeWords(o: Outcome): string | undefined {
 export interface ChangeOpts {
   /** The params hold a secret (P07): sent as a secure call and never kept for Ask again. */
   secure?: boolean;
+  /** Words for a refusal by its code, where Core's own message must not show (P09). */
+  words?: (e: unknown) => string;
 }
 
 export interface Change<M extends MethodName> {
@@ -175,6 +177,7 @@ const heldId = (method: MethodName, r: unknown): string | undefined => {
  */
 export function useChange<M extends MethodName>(method: M, reread: readonly Key[], holdMs = HOLD_MS, opts: ChangeOpts = {}): Change<M> {
   const secure = opts.secure === true;
+  const words = opts.words ?? refusal;
   const { link, app } = useServices();
   const client = useQueryClient();
   const [outcome, setOutcome] = useState<Outcome>({ kind: "idle" });
@@ -250,11 +253,11 @@ export function useChange<M extends MethodName>(method: M, reread: readonly Key[
         readAgain();
         return r;
       } catch (e) {
-        setOutcome({ kind: "failed", why: refusal(e), code: e instanceof CoreError ? e.code : "" });
+        setOutcome({ kind: "failed", why: words(e), code: e instanceof CoreError ? e.code : "" });
         return undefined;
       }
     },
-    [link, app, method, readAgain, secure],
+    [link, app, method, readAgain, secure, words],
   );
   const again = useCallback(() => {
     if (last.current !== undefined) void run(last.current);

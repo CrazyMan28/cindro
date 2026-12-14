@@ -32,7 +32,7 @@ export const INVALIDATION: Readonly<Record<string, readonly QueryKeyName[]>> = {
   "workspace.conflict.detected": ["workspace"],
   "coding.changed": ["coding"],
   "desktop.changed": ["desktop"],
-  "onboarding.changed": ["onboarding"],
+  "onboarding.changed": ["onboarding", "phoneSetup"],
   "security.configuration_applied": ["coreSettings", "connected", "policy", "safety", "vault", "models", "hooks"],
   "auth.health": ["auth"],
   "auth.chatgpt.login": ["auth"],

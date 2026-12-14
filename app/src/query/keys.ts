@@ -152,6 +152,14 @@ export const qk = {
   phoneSettings: () => ["phone", "settings"] as const,
   /** Recent calls (`phone.calls.list`, S09); `phone.call.changed` reads them again. */
   calls: () => ["phone", "calls"] as const,
+  /** Phone calls settings (P09): never persisted (caller ids are personal, addresses may hold credentials). */
+  phoneSet: () => ["phoneSet"] as const,
+  phoneSetup: () => ["phoneSet", "setup"] as const,
+  phoneConfig: () => ["phoneSet", "config"] as const,
+  callerIds: () => ["phoneSet", "callerIds"] as const,
+  phonePolicy: () => ["phoneSet", "policy"] as const,
+  /** One phone server setting read through `phone.http` (only the paths `services/phone.ts` allows). */
+  phoneApi: (path: string) => ["phoneSet", "api", path] as const,
   /** Briefs and alerts (`notify.list`, S09); `notify.event` reads them again. */
   notify: () => ["notify"] as const,
   /** What Cindro told you about (`proactive.items.list`, S09); under `proactive`. */

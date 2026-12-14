@@ -5,6 +5,7 @@
  */
 import type { ReactNode } from "react";
 import { ConnectorCard } from "../../cards/ConnectorCard";
+import { CallsCard } from "../../cards/SetupCard/CallsCard";
 import { SetupCard } from "../../cards/SetupCard/SetupCard";
 import { useBotRows } from "../../services/bots";
 import { useLiveSetupCard, useOnboarding, useOpenSetupPlace } from "../../services/onboarding";
@@ -30,6 +31,20 @@ export function LiveSetupCard({ card, botName }: { card: SetupCardState; botName
         busy={live.busy}
         {...(live.error ? { error: live.error } : {})}
         onConnect={() => { openPlace("connections"); }}
+        onLater={live.later}
+      />
+    );
+  }
+  if (card.kind === "calls" && card.status === "pending") {
+    return (
+      <CallsCard
+        botName={botName}
+        botColor={exec?.color}
+        botBody={exec?.body}
+        waiting={live.waiting}
+        busy={live.busy}
+        error={live.error}
+        onDone={() => { live.apply({}); }}
         onLater={live.later}
       />
     );
