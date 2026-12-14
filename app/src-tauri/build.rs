@@ -20,6 +20,8 @@ fn main() {
             "device_connect",
             "device_call",
             "device_close",
+            "device_saved",
+            "device_forget",
             "launch_flags",
             "instance_ready",
         ])),

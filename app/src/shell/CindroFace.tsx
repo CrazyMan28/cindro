@@ -10,6 +10,7 @@ import { growFrom as GROW, motion } from "../design/motion";
 import { tokens } from "../design/tokens";
 import { Face } from "../face/Face";
 import { SHEETS, type Sheet } from "../routes/search";
+import { useWakeLanding } from "../services/wake";
 import { useDialog } from "./dialog";
 import { LayerPortal } from "./LayerPortal";
 import * as s from "./shell.css";
@@ -70,11 +71,22 @@ function CindroSheet({ active, compact, from, onClose, onPick }: SheetProps) {
 export function CindroFace({ compact }: { compact: boolean }) {
   const sheet = useUrlLayer("sheet");
   const opener = useRef<HTMLButtonElement>(null);
+  const landing = useWakeLanding();
 
   return (
     <>
       <button ref={opener} type="button" className={s.faceButton} aria-label={shell.cindro} aria-haspopup="dialog" onClick={() => { sheet.open("you"); }}>
-        <Face name={shell.cindro} color={CINDRO_COLOR} state="idle" size={32} />
+        {/* The wake's landing spot (S01): hidden while the wake's face flies onto it, then shown. */}
+        <m.span
+          className={s.faceLanding}
+          data-wake-target=""
+          data-landing={String(landing)}
+          initial={false}
+          animate={{ opacity: landing ? 0 : 1 }}
+          transition={motion.fade}
+        >
+          <Face name={shell.cindro} color={CINDRO_COLOR} state="idle" size={32} />
+        </m.span>
       </button>
       <LayerPortal>
         <AnimatePresence>

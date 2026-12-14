@@ -166,26 +166,3 @@ export function SetupPage() {
 }
 
 /** Pairing itself is S01's; until then this page retries a link that's down and leads back. */
-function ConnectActions() {
-  const readiness = useReadiness();
-  const retry = useRetry();
-  const back = useBackToToday();
-  return (
-    <div className={s.actions}>
-      {readiness === "offline" && (
-        <Button variant="primary" onClick={retry}>
-          {errors.offline.fix}
-        </Button>
-      )}
-      <Button onClick={back.onClick}>{back.label}</Button>
-    </div>
-  );
-}
-
-export function ConnectPage() {
-  return (
-    <Page title={pages.connect.title} lede={pages.connect.lede}>
-      <ConnectActions />
-    </Page>
-  );
-}

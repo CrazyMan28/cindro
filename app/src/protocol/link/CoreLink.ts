@@ -66,6 +66,8 @@ export interface CoreLink {
   readonly nextRetryAt: number | undefined;
   /** Reconnects scheduled since the link was last connected (0 while connected or idle). */
   readonly attempt: number;
+  /** Why a device link is `blocked` (`fp_mismatch`, `revoked`, `not_paired`, …); undefined otherwise. */
+  readonly blockedReason: string | undefined;
   /** Resolves once connected; rejects with a CoreError (`offline`, `no_token`, `no_admin_key`…). */
   connect(): Promise<void>;
   /** The user pressed Retry: reconnect now and start the backoff over. */
@@ -179,6 +181,10 @@ export abstract class BaseLink implements CoreLink {
   }
   get capabilities(): Capabilities | null {
     return null;
+  }
+  /** Only a device link is blocked for a reason (S01: the pill opens Connect with it). */
+  get blockedReason(): string | undefined {
+    return undefined;
   }
   /** The TierGate a device link runs before every call; an admin link has none. */
   protected get gate(): TierGate | null {

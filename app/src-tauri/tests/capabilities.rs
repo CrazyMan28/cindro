@@ -10,7 +10,7 @@ use std::path::Path;
 use cindro_sidebar_lib::APP_COMMANDS;
 use serde_json::Value;
 
-const COMMANDS: [&str; 16] = [
+const COMMANDS: [&str; 18] = [
     "link_connect",
     "link_call",
     "link_close",
@@ -25,6 +25,8 @@ const COMMANDS: [&str; 16] = [
     "device_connect",
     "device_call",
     "device_close",
+    "device_saved",
+    "device_forget",
     "launch_flags",
     "instance_ready",
 ];

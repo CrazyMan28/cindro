@@ -1,6 +1,6 @@
 /** F12 canvas portal components (see canvasPortal.ts). */
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { CanvasPortalContext, createCanvasPortals, useCanvasPortals, type ClaimHandle } from "./canvasPortal";
+import { CanvasPortalContext, createCanvasPortals, useCanvasPortals, type ClaimHandle } from "./canvasPortalStore";
 import * as s from "./canvasPortal.css";
 
 export function CanvasPortalProvider({ children }: { children: ReactNode }) {

@@ -26,6 +26,90 @@ export const ui = {
   askCindroPrefill: (panel: string) => `Help me with ${panel}: `,
 } as const;
 
+/** Connect (S01): pairing this app with Cindro Core. Every problem names its fix. */
+export const connect = {
+  looking: "Looking for Cindro Core…",
+  finding: "Looking on your tailnet…",
+  pairing: (name: string) => `Pairing with ${name}…`,
+  where: "Where does Cindro Core run?",
+  here: { title: "On this PC", hint: "Cindro Core runs on this computer." },
+  remote: { title: "Another computer", hint: "Pair with Cindro Core over Tailscale." },
+  found: "Pick your Cindro Core",
+  unreachable: "Not answering",
+  offlineChip: "Offline",
+  addressTitle: "Type its address",
+  address: "Address",
+  addressPlaceholder: "cindro-core:8796",
+  addressHint: "Its Tailscale name or IP. The port is 8796 unless you changed it.",
+  next: "Next",
+  back: "Back",
+  codeTitle: (name: string) => `Pair with ${name}`,
+  codeHint: "On that computer, open Cindro and choose Add a device. Type the 6-digit code it shows.",
+  code: "Pairing code",
+  pair: "Pair",
+  lendTitle: "What can bots use on this computer?",
+  lendHint: "You can change this any time in the Cindro sheet, under Connected.",
+  lend: {
+    files: { label: "Files", will: "This will: let bots read and write the files you share from this computer." },
+    desktop: { label: "An isolated desktop", will: "This will: give bots a separate desktop here, never your own screen." },
+    claude: { label: "Claude Code", will: "This will: let bots run coding tasks with Claude Code on this computer." },
+  },
+  real: "Your real screen",
+  realAsk: "Ask me first",
+  realNever: "Never",
+  realWill: { ask: "This will: ask you every time before a bot uses your real screen.", never: "This will: never let a bot use your real screen." },
+  save: "Save",
+  saveFailedWhat: "Not saved",
+  saveFailed: "Your choices weren't saved. Check the connection, then save again.",
+  notes: {
+    tailscale: "This version can't open Tailscale yet. Open or install it yourself, then choose Retry.",
+    install: "This version can't set Cindro Core up here yet. Install Cindro Core on this PC, then choose Retry.",
+  },
+  actions: {
+    retry: "Retry",
+    open_tailscale: "Open Tailscale",
+    get_tailscale: "Get Tailscale",
+    type_address: "Type the address",
+    pair_again: "Pair again",
+    use_local: "Use this PC",
+    another: "Another computer",
+    set_up_here: "Set up this PC",
+  },
+  errors: {
+    none: { what: "No Cindro Core on your tailnet", why: "Check that cindro-core is on and signed in to the same Tailscale." },
+    tailscale_missing: { what: "Tailscale isn't installed", why: "This app finds Cindro Core over Tailscale. Install it, sign in, then retry." },
+    tailscale_signed_out: { what: "Tailscale is signed out", why: "Sign in to Tailscale, then retry." },
+    no_local: { what: "No Cindro Core on this PC", why: "It isn't running here, or isn't installed yet. Start it and retry, or pair with another computer." },
+    key_refused: { what: "Cindro Core didn't accept this app", why: "Its key on this PC changed or can't be read. Restart Cindro Core, then retry." },
+    bad_address: { what: "That address doesn't look right", why: "Type a name or IP, like" },
+    bad_code: { what: "The code is 6 digits", why: "Type the 6 digits Cindro Core shows." },
+    unreachable: (name: string) => ({ what: `Couldn't reach ${name}`, why: "Your code is kept. Check it's on, then retry." }),
+    refused: (name: string) => ({ what: "That code didn't work", why: `It may have expired. Get a new code on ${name} and type it here.` }),
+    identity: (name: string) => ({
+      what: `This isn't the ${name} you paired with`,
+      why: "Its identity changed, so this app won't connect until you pair again.",
+    }),
+    local: {
+      what: "This app couldn't pair",
+      unsupported: "Pairing needs the Cindro app for Windows, Linux or Android.",
+      keychain: "It couldn't reach this computer's key store. Unlock it, then retry.",
+      other: "Something went wrong on this computer. Try again.",
+    },
+    failed: { what: "Pairing didn't finish", why: "Cindro Core didn't take this pairing. Try again with a new code." },
+  },
+} as const;
+
+/** The wake (BRIEF §6.1): only what Core reported at boot, in plain words. */
+export const wake = {
+  botsAwake: (n: number) => `${String(n)} ${n === 1 ? "bot" : "bots"} awake`,
+  devicesOnline: (n: number) => `${String(n)} ${n === 1 ? "device" : "devices"} online`,
+  needsYou: (n: number) => (n === 1 ? "1 thing needs you" : `${String(n)} things need you`),
+  skipHint: "Press any key to skip",
+  skipHintTouch: "Tap to skip",
+  noCore: "No Cindro Core on this computer yet",
+  label: "Cindro is waking up",
+} as const;
+
 /** The bot's one-line activity (FEATURES P.activity-status-line). */
 export const activity = {
   thinking: "Thinking",
@@ -41,6 +125,26 @@ export const activity = {
 
 /** The frame (PLAN F09, BRIEF §3): the bars, the ask bar, STOP, the Cindro face and the pill. */
 export const shell = {
+  modeMinutesLeft: (label: string, n: number) => `${label} · ${String(n)} min left`,
+  modeUntil: (label: string, time: string) => `${label} · until ${time}`,
+  /** The chip's short form (medium widths, the phone strip). */
+  modeMinutesShort: (label: string, n: number) => `${label} · ${String(n)}m`,
+  modeUntilShort: (label: string, time: string) => `${label} · ${time}`,
+  modeChip: (text: string) => `Mode: ${text}`,
+  /** The popover's first line. */
+  modeUntilTitle: (label: string, time: string) => `${label} until ${time}`,
+  /** A mode a rule or a signal turned on, with no reason given: it isn't yours to end. */
+  modeAuto: "Cindro Core turned this on. It ends by itself.",
+  modeEndNow: "End now",
+  modeEnded: (label: string) => `${label} ended`,
+  undo: "Undo",
+  devices: "Devices",
+  devicesOpen: (online: number, total: number) => `Devices: ${String(online)} of ${String(total)} online`,
+  deviceDot: (name: string, online: boolean) => `${name} · ${online ? "online" : "offline"}`,
+  /** Before the paired Core's name in the pill, for screen readers. */
+  connectedTo: "Connected to ",
+  latencyUnder1: "<1 ms",
+  latencyMs: (n: number) => `${String(n)} ms`,
   mainNav: "Main",
   home: "Home",
   team: "Team",
