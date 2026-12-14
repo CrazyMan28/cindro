@@ -2,7 +2,7 @@
  * The phone's state, reduced from inbound frames (ARCHITECTURE 4.6). Pure: every change makes
  * new objects and a frame that changes nothing returns the same state.
  */
-import { CALL_STATES, type CallRecord, type CallState, type InFrame, type PhoneMessage } from "./frames";
+import { CALL_STATES, knownCallState, type CallRecord, type CallState, type InFrame, type PhoneMessage } from "./frames";
 
 export { CALL_STATES, type CallState, type PhoneMessage };
 
@@ -71,7 +71,9 @@ const ENDS: Partial<Record<InFrame["type"], CallState>> = {
 
 function fromRecord(r: CallRecord, me: string): PhoneCall {
   const direction = r.to_extension === me ? "in" : "out";
-  const call: PhoneCall = { id: r.id, state: r.state, direction, peer: direction === "in" ? r.from_extension : r.to_extension, lines: [] };
+  // A state added to the server after this app is some live in-call state.
+  const state = knownCallState(r.state) ?? "active";
+  const call: PhoneCall = { id: r.id, state, direction, peer: direction === "in" ? r.from_extension : r.to_extension, lines: [] };
   if (typeof r.reason === "string") call.reason = r.reason;
   if (typeof r.urgency === "string") call.urgency = r.urgency;
   return call;
@@ -104,8 +106,8 @@ function callFrame(s: PhoneState, f: InFrame & { callId: string; call?: CallReco
   let state: CallState;
   const ends = ENDS[f.type];
   if (ends) state = ends;
-  else if (f.type === "call_state") state = f.state;
-  else if (record) state = record.state;
+  else if (f.type === "call_state") state = knownCallState(f.state) ?? base.state;
+  else if (record) state = knownCallState(record.state) ?? base.state;
   else if (f.type === "call_accept") state = "accepted";
   else return s;
   const next: PhoneCall = { ...base, state };
@@ -139,8 +141,10 @@ export function reducePhone(s: PhoneState, f: InFrame, me: string): PhoneState {
     case "call_end":
     case "call_state":
     case "call_timeout":
-    case "call_failed":
       return callFrame(s, f, me);
+    case "call_failed":
+      // A dial the hub refused before any call existed names no call.
+      return f.callId === undefined ? s : callFrame(s, { ...f, callId: f.callId }, me);
     case "call_message":
       return addLine(s, f.callId, { from: f.fromExtension, text: f.content, mine: f.fromExtension === me }, f.source === "stt");
     case "transcript_final":
