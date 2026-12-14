@@ -365,6 +365,77 @@ describe("the Now pill and sheet (S07)", () => {
   });
 });
 
+describe("the side column's fold (S07)", () => {
+  const busy = (c: FakeCore) => {
+    act(() => { c.emit("job.changed", { id: "j1", session_id: "s_exec", title: "Fix CI", state: "running", status: "Reading CI logs", active: true }); });
+  };
+  const idle = (c: FakeCore) => {
+    act(() => { c.emit("job.changed", { id: "j1", session_id: "s_exec", title: "Fix CI", state: "done", status: "", active: false }); });
+  };
+  const connected = () => waitFor(() => { expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Connected"); });
+  const side = () => waitFor(() => document.querySelector<HTMLElement>('[data-region="side"]') ?? Promise.reject(new Error("no side")));
+  afterEach(() => { localStorage.clear(); });
+
+  it("folded, it is a face column: each busy bot's face opens its page, and a control expands it", async () => {
+    const { c, history } = renderApp("/home", 1600);
+    await connected();
+    busy(c);
+    fireEvent.click(await screen.findByRole("button", { name: /^Now/ }));
+    const strip = await side();
+    await waitFor(() => { expect(strip.style.width).toBe("56px"); });
+    const face = await within(strip).findByRole("link", { name: /Cindro/ });
+    expect(within(face).getByRole("img")).toBeInTheDocument();
+    fireEvent.click(face);
+    await waitFor(() => { expect(history.location.pathname).toBe("/team/exec"); });
+  });
+
+  it("stays reachable after the work ends and the pill goes away", async () => {
+    const { c } = renderApp("/home", 1600);
+    await connected();
+    busy(c);
+    fireEvent.click(await screen.findByRole("button", { name: /^Now/ }));
+    const strip = await side();
+    await waitFor(() => { expect(strip.style.width).toBe("56px"); });
+    idle(c);
+    await waitFor(() => { expect(screen.queryByRole("button", { name: /^Now/ })).toBeNull(); }, { timeout: 8000 });
+    const expand = within(strip).getByRole("button", { name: "Show the side column" });
+    expect(expand).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(expand);
+    await waitFor(() => { expect(within(strip).getByRole("heading", { name: "Now" })).toBeInTheDocument(); });
+  }, 15_000);
+
+  it("] folds and unfolds it (never while typing); on a medium window it opens the Now sheet", async () => {
+    const { view } = renderApp("/home", 1600);
+    await connected();
+    const strip = await side();
+    act(() => { fireEvent.keyDown(window, { key: "]" }); });
+    await waitFor(() => { expect(strip.style.width).toBe("56px"); });
+    act(() => { fireEvent.keyDown(window, { key: "]" }); });
+    await waitFor(() => { expect(strip.style.width).not.toBe("56px"); });
+    const box = document.createElement("textarea");
+    document.body.append(box);
+    act(() => { fireEvent.keyDown(box, { key: "]" }); });
+    expect(strip.style.width).not.toBe("56px");
+    box.remove();
+    view.unmount();
+    renderApp("/home", 900);
+    await connected();
+    act(() => { fireEvent.keyDown(window, { key: "]" }); });
+    expect(await screen.findByRole("dialog", { name: "Now" })).toBeInTheDocument();
+  });
+
+  it("is remembered on this device", async () => {
+    const first = renderApp("/home", 1600);
+    await connected();
+    act(() => { fireEvent.keyDown(window, { key: "]" }); });
+    await waitFor(async () => { expect((await side()).style.width).toBe("56px"); });
+    first.view.unmount();
+    renderApp("/home", 1600);
+    await connected();
+    await waitFor(async () => { expect((await side()).style.width).toBe("56px"); });
+  });
+});
+
 describe("the Now pill's words (S07)", () => {
   const two = () => {
     const c = core();
