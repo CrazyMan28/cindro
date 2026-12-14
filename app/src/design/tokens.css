@@ -128,9 +128,14 @@
   --size-face-pin: 56px;
   --size-face-pin-dock: 44px;
   --size-face-row: 32px;
-  --size-face-sub: 20px;
+  --size-spark: 12px;
+  --size-icon-stroke: 1.5px;
+  --size-drag-slop: 4px;
+  --size-fade-edge: 24px;
+  --size-glow-ring: 2px;
   --opacity-disabled: 0.5;
   --opacity-track: 0.22;
+  --opacity-breathe-low: 0.55;
   --weight-regular: 400;
   --weight-medium: 500;
   --weight-semibold: 600;
@@ -258,6 +263,7 @@
   --soft: cubic-bezier(0.4, 0, 0.2, 1);
   --dur-tap: 120ms;
   --dur-fade: 120ms;
+  --dur-exit: 150ms;
   --dur-card: 220ms;
   --dur-big: 420ms;
   --dur-stagger: 40ms;

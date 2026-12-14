@@ -199,11 +199,16 @@ export const tokens = {
   "facePin": 56,
   "facePinDock": 44,
   "faceRow": 32,
-  "faceSub": 20
+  "spark": 12,
+  "iconStroke": 1.5,
+  "dragSlop": 4,
+  "fadeEdge": 24,
+  "glowRing": 2
  },
  "opacity": {
   "disabled": 0.5,
-  "track": 0.22
+  "track": 0.22,
+  "breatheLow": 0.55
  },
  "weight": {
   "regular": 400,
@@ -354,6 +359,7 @@ export const tokens = {
   ],
   "tap": 120,
   "fade": 120,
+  "exit": 150,
   "card": 220,
   "big": 420,
   "stagger": 40,
@@ -387,6 +393,7 @@ export const tokens = {
  "durations": [
   "tap",
   "fade",
+  "exit",
   "card",
   "big",
   "stagger",
@@ -434,7 +441,8 @@ export const tokens = {
   "clockHidden": 1000,
   "stillWorking": 30000,
   "prefetchHover": 120,
-  "agentsPoll": 5000
+  "agentsPoll": 5000,
+  "dragPress": 350
  },
  "tint": {
   "scrim": 0.55,
