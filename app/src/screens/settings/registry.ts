@@ -36,7 +36,7 @@ export const SETTINGS_ROWS: readonly SettingsRow[] = [
   { id: "brain", tile: "you", card: "model" },
   { id: "team", tile: "you", card: "bot" },
   { id: "remember", tile: "you", card: "memory" },
-  { id: "memories", tile: "you", card: "memory_review" },
+  { id: "memories", tile: "you", card: "memory_review", section: true },
   { id: "briefing", tile: "you", card: "briefing" },
   { id: "routines", tile: "you", card: "automation" },
   { id: "accounts", tile: "connected", card: "connections", section: true },

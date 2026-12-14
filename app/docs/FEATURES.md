@@ -83,11 +83,11 @@ Totals: A 31 · C 35 · N 51 · P 48 · M 13 = **178 items**.
   - Native: the local install goes through Core (desktop provider). Android is read-only.
 - [ ] **A.notes: shared notes** · W L A · Units S08 · Surface C.Panel › Library › Notes
   - RPC: `notes.list`, `notes.put`, `notes.remove` · Events: `notes.changed`.
-- [ ] **A.memory: memory** · W L A · Units P08 S08 · Surface C.Panel › Library › Memory, SET › Bots › Memory
+- [ ] **A.memory: memory** · W L A · Units P08 S08 · Surface C.Panel › Library › Memory, SET › You › What Cindro knows about you **Core gap (P08):** no memory import, no dreaming settings, no per-message "memories used" (the newest turn's usage rows stand in).
   - Browse and search; add, edit, supersede, delete; revisions; pin and share; life profile; timeline and compactions; session context and project instructions; settings; export; per-bot memory; legacy graph.
   - RPC: `memory.list/search/add/edit/remove/get/supersede/revisions/pin/share/timeline/usage/compactions/expand/capture/session_context/project_instructions/life/life.set/settings.get/settings.set/export/bots/entities.list/entity.get/link/graph` · Events: `memory.changed`.
   - Native: desktop save dialog for the export.
-- [ ] **A.skills-commands-review: skills, custom commands, proposed-write review** · W L A · Units P08 S05 S09 · Surface SET › Bots › Skills, `/` menu, I › Updates › Reviews
+- [ ] **A.skills-commands-review: skills, custom commands, proposed-write review** · W L A · Units P08 S05 S09 · Surface C.Panel › Library › Skills and / commands, `/` menu, I › Updates › Reviews **Core gap (P08):** `skills.create` overwrites and is the only save; no `skills.archive`/`skills.edit`, history, per-bot skills or skill events; no `command.get`/edit; a `skills.edit` review can't be applied.
   - RPC: `skills.list/get/create/invoke/remove/today/pin/list_archived/unarchive`, `command.list/create/remove/invoke`, `review.list/approve/reject`.
 - [ ] **A.mcp-plugins: Tool connections, Add-ons, gateway** · W L A · Units P03 · Surface SET › Connections › Tools & add-ons
   - Add, remove, enable and test Tool connections; toggle CLI-native ones; Add-on catalog, install, enable, remove; approve pinned tool definitions; gateway status and tokens; tool studio (Detailed). Legacy OAuth connectors under More.
@@ -294,8 +294,8 @@ Totals: A 31 · C 35 · N 51 · P 48 · M 13 = **178 items**.
 - [ ] **P.settings-grok** · W L A · Units S12 · Six sections (You, Bots, Connections, Permissions, Vault, Usage & updates) inside the main window. Each panel has "Ask Cindro instead". Every chat card has a Settings row, and vice versa.
 - [ ] **P.security-permissions** · W L A · Units P06 · The overview first, with each problem paired with a fix. Mode picker, plain-language rules, Safety reviewer setup, per-bot effective mode, activity, bot stages (observe / supervised / trusted; raising needs a fingerprint). `bots.stage.set`; `bots.stage` exists in Core.
 - [ ] **P.emergency-stop** · W L A · Units L07 · No fingerprint to stop, and resume needs one. Stop cancels turns, pauses Routines and denies pending approvals. It survives a restart. A visible 600 ms hold ring.
-- [ ] **P.memory-ui** · W L A · Units P08 · Shared and private memories, search, edit, pin, delete, sources, "Memories used" chip (Detailed), context usage and compaction history, dreaming settings, sharing controls.
-- [ ] **P.skill-studio** · W L A · Units P08 · Search and filter, assign per bot, origin/version/sync, Markdown preview and edit, history and rollback, activate. "Create/improve this skill" from chat.
+- [ ] **P.memory-ui** · W L A · Units P08 · Shared and private memories, search, edit, pin, delete, sources, "Memories used" chip (Detailed), context usage and compaction history, dreaming settings, sharing controls. **Core gap (P08):** dreaming settings have no Core call.
+- [ ] **P.skill-studio** · W L A · Units P08 · Search and filter, assign per bot, origin/version/sync, Markdown preview and edit, history and rollback, activate. "Create/improve this skill" from chat. **Core gap (P08):** no per-bot assignment, origin/version/sync or history; Undo after a save stands in for rollback.
 - [ ] **P.bot-apps** · W L A · Units L03 · Apps gallery on Home, "Its app" in the panel, ST.App in a sandboxed iframe (isolated origin, no Cindro cookies or tokens). `apps.*` is only partly present in Core; an honest "hasn't built its app yet" state is shown.
 - [ ] **P.watch-takeover** · W L A · Units L01 N08 · Execution location is always labelled. Real-screen use needs approval and shows a banner and glowing cursor, with Esc to cancel.
 - [ ] **P.files-sync** · W L A · Units N06 P05 · See N.bot-folder-sync. Android browses authorized files.
@@ -359,4 +359,9 @@ Totals: A 31 · C 35 · N 51 · P 48 · M 13 = **178 items**.
 | `grants.revoke {agent, group}` leaves the grant row (adds to `revoked`) | P.security-permissions | Hide a group grant that is in `revoked` |
 | Rules for the phone (`policy.rules.*`, `grants.add`, `policy.dry_run` are `unknown_method`) | C.security-policy | P06b hides them on the phone |
 | `policy.mode.get.modes` omits Plan and custom modes that `set` accepts | A.policy-autonomy | P06 offers the four; custom modes are P06b |
+| `memory.import`; dreaming settings | A.memory, P.memory-ui | Save a copy only; no dreaming controls (P08) |
+| A per-message "memories used" field | A.memory, P.memory-ui | The chip shows the newest (epoch, turn) `memory.usage` rows with text, read again on `context.meter` and on open (P08) |
+| `skills.archive`, `skills.edit`, skill history/rollback, per-bot skills, skill events; `skills.create` overwrites | A.skills-commands-review, P.skill-studio | Saves send the current group, description and tags; a taken name is refused in the app; Undo saves the previous body back; every change reads again (P08) |
+| `command.get` / edit; `ui.manifest.changed` reaches only Core's computer | A.skills-commands-review | Remove and add again; the app refetches commands itself (P08) |
+| A `skills.edit` review proposal fails to apply (`apply_failed`) | A.skills-commands-review | Only Not now is offered for it (P08) |
 | A face personality id. Core's `face` is only `{body, colour, state}`, and `identity.personality` is free text (up to 240 characters, e.g. "Focused engineer who ships with tests"), not one of face-spec `personalities` (calm, zippy, curious, dramatic, shy, bouncy, steady) | P.bot-faces, P.bot-studio, C.bot-face-widget | The face falls back to `curious` for any name it does not know (`personality()` in `src/face/personality.ts`), so every Core bot moves alike until Core reports the id. Tricks, blinks and glances need nothing from Core: they are the face's own motion, never a state. |

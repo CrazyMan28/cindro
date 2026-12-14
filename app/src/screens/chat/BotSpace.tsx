@@ -33,6 +33,7 @@ import * as s from "./chat.css";
 import { Composer } from "./Composer";
 import { StatusLine } from "./StatusLine";
 import { useJobBindings } from "../../services/jobs";
+import { MemoryChip } from "./MemoryChip";
 import { ModelChip } from "./ModelChip";
 import { Thread } from "./Thread";
 import { runningModel, threadItems } from "./thread";
@@ -99,6 +100,7 @@ export function ChatSpace({ botId, sessionId }: { botId: string; sessionId: stri
         </div>
         <div className={s.tools}>
           <ModelChip model={model.model} instead={model.instead} />
+          {detail === "detailed" && <MemoryChip sid={sid} />}
           <button
             type="button"
             role="switch"

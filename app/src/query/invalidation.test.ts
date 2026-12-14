@@ -14,11 +14,13 @@ describe("event → query keys", () => {
     ["devices.changed", [qk.devices()]],
     ["policy.changed", [qk.policy(), qk.safety()]],
     ["models.changed", [qk.models()]],
-    ["memory.changed", [qk.memory()]],
+    ["memory.changed", [qk.memory(), qk.memoryMore(), qk.memoryChatAll()]],
+    ["context.meter", [qk.memoryChatAll()]],
+    ["context.compacted", [qk.memoryChatAll()]],
     ["bots.changed", [qk.bots()]],
     ["ui.prefs.changed", [qk.prefs()]],
     ["workspace.roots.changed", [qk.workspace()]],
-    ["ui.manifest.changed", [qk.manifest()]],
+    ["ui.manifest.changed", [qk.manifest(), qk.commands()]],
     ["tui.layout.changed", [qk.tuiLayout()]],
   ] as const)("%s", (event, keys) => {
     expect(invalidationFor(event)).toEqual(keys);

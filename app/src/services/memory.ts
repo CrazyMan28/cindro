@@ -1,13 +1,297 @@
-/** P08: memory on the bot page, the life profile, memory settings and a chat's memory. */
+/**
+ * P08: memory on the bot page, the life profile, memory settings and a chat's memory (PLAN P08
+ * build notes). Core sends no event for a pin, a share, a replaced life line or settings, so those
+ * update the app's own cache. Core's error messages hold paths: each code is worded here instead.
+ */
+import { useQueryClient } from "@tanstack/react-query";
+import { useCallback, useMemo, useState } from "react";
+import { memoryWords as t } from "../copy/strings";
+import type { MemorySettings } from "../protocol/contractA/methods/memory";
+import type { MemoryRow } from "../protocol/contractA/methods/panel";
+import { CoreError } from "../protocol/contractA/errors";
+import { qk } from "../query/keys";
+import { useCoreQuery } from "./coreQuery";
+import { useServices, useToasts } from "./services";
+import { saveText } from "./vault";
+
 export interface UsageRow {
   turn: number;
   epoch: number;
   id: string;
   reason: string;
-  text?: string;
+  text?: string | undefined;
 }
 
-/** The memories the newest (epoch, turn) of a chat used. */
+/** Usage rows that are not memories: the chat's goal, its mode, skills, episodes and work notes. */
+const NOT_MEMORY = /^(goal|mode)$|^(skill|ep|work):/;
+
+/**
+ * The memories the newest (epoch, turn) of a chat used. Core counts turns from its own start and
+ * starts a new epoch on a brain switch or a squeeze, so the turn alone never says which is newest.
+ */
 export function usedThisTurn(rows: readonly UsageRow[]): UsageRow[] {
-  throw new Error(`P08 red: not built (${String(rows.length)})`);
+  const top = rows.reduce<UsageRow | undefined>((a, r) => (!a || r.epoch > a.epoch || (r.epoch === a.epoch && r.turn > a.turn) ? r : a), undefined);
+  if (!top) return [];
+  return rows.filter((r) => r.epoch === top.epoch && r.turn === top.turn && !!r.text && !NOT_MEMORY.test(r.id));
+}
+
+/** A refusal in the app's own words (Core's message may hold a path). */
+export function memoryRefusal(e: unknown): string {
+  return (e instanceof CoreError ? t.refused[e.code] : undefined) ?? t.failed;
+}
+
+// ------------------------------------------------------------------ the bot page
+
+/** The bot's memories, filtered by the Library search, plus Core's matches beyond the list. */
+export function useMemoryRows(botId: string, query: string): { rows: MemoryRow[]; all: number; loaded: boolean } {
+  const list = useCoreQuery(qk.botMemory(botId), (link) => link.call("memory.list", { owner: botId, limit: 200 }));
+  const q = query.trim().toLowerCase();
+  const find = useCoreQuery(qk.memoryFind(botId, q), (link) => link.call("memory.search", { q, limit: 50 }), { when: q.length >= 2 });
+  const rows = useMemo(() => {
+    const own = list.data?.memories ?? [];
+    if (!q) return own;
+    const shown = own.filter((m) => m.text.toLowerCase().includes(q));
+    const seen = new Set(shown.map((m) => m.id));
+    const more = (find.data?.memories ?? []).filter((m) => m.owner === botId && !seen.has(m.id));
+    return [...shown, ...more.map((m) => ({ id: m.id, text: m.text, kind: m.kind ?? "", tags: [], owner: m.owner, shared: true, pinned: m.pinned ?? false, updated: 0, provenance: "" }))];
+  }, [list.data, find.data, q, botId]);
+  return { rows, all: list.data?.memories.length ?? 0, loaded: list.data !== undefined };
+}
+
+export interface Outcome {
+  busy: boolean;
+  error: string | undefined;
+}
+
+/** One memory change that waits for Core and says why it was refused. */
+function useMemoryCall() {
+  const [state, setState] = useState<Outcome>({ busy: false, error: undefined });
+  const begin = useCallback(() => { setState({ busy: true, error: undefined }); }, []);
+  const done = useCallback((error?: string) => { setState({ busy: false, error }); }, []);
+  return { state, begin, done };
+}
+
+export function useAddMemory(botId: string) {
+  const { link } = useServices();
+  const client = useQueryClient();
+  const { state, begin, done } = useMemoryCall();
+  const add = useCallback(async (text: string): Promise<boolean> => {
+    if (!link || !text.trim()) return false;
+    begin();
+    try {
+      await link.call("memory.add", { text: text.trim(), owner: botId });
+      void client.invalidateQueries({ queryKey: qk.memory() });
+      done();
+      return true;
+    } catch (e) {
+      done(memoryRefusal(e));
+      return false;
+    }
+  }, [link, botId, client, begin, done]);
+  return { ...state, add };
+}
+
+/** Fix wording (memory.edit) or It's changed (memory.supersede). */
+export function useRewordMemory(kind: "edit" | "supersede") {
+  const { link } = useServices();
+  const client = useQueryClient();
+  const { state, begin, done } = useMemoryCall();
+  const save = useCallback(async (id: string, text: string): Promise<boolean> => {
+    if (!link || !text.trim()) return false;
+    begin();
+    try {
+      await (kind === "edit" ? link.call("memory.edit", { id, text: text.trim() }) : link.call("memory.supersede", { id, text: text.trim() }));
+      void client.invalidateQueries({ queryKey: qk.memory() });
+      void client.invalidateQueries({ queryKey: qk.memoryMore() });
+      done();
+      return true;
+    } catch (e) {
+      done(memoryRefusal(e));
+      return false;
+    }
+  }, [link, kind, client, begin, done]);
+  return { ...state, save };
+}
+
+export function useForgetMemory() {
+  const { link } = useServices();
+  const client = useQueryClient();
+  const { state, begin, done } = useMemoryCall();
+  const forget = useCallback(async (id: string): Promise<boolean> => {
+    if (!link) return false;
+    begin();
+    try {
+      await link.call("memory.remove", { id });
+      void client.invalidateQueries({ queryKey: qk.memory() });
+      done();
+      return true;
+    } catch (e) {
+      done(memoryRefusal(e));
+      return false;
+    }
+  }, [link, client, begin, done]);
+  return { ...state, forget };
+}
+
+/**
+ * Pin and share at once (BRIEF: safe changes are optimistic with an honest rollback). Core sends
+ * no event for either, so the app's cache is the record: it is never read back over the change.
+ */
+export function useMemoryFlags(botId: string) {
+  const { link } = useServices();
+  const client = useQueryClient();
+  const { show } = useToasts();
+  const key = qk.botMemory(botId);
+  const patch = useCallback((id: string, next: Partial<MemoryRow>) => {
+    client.setQueryData<{ memories: MemoryRow[] }>(key, (d) => (d ? { ...d, memories: d.memories.map((m) => (m.id === id ? { ...m, ...next } : m)) } : d));
+  }, [client, key]);
+  const set = useCallback((m: MemoryRow, flag: "pinned" | "shared", on: boolean, undo: () => void) => {
+    if (!link) return;
+    patch(m.id, { [flag]: on });
+    const call = flag === "pinned" ? link.call("memory.pin", { id: m.id, pinned: on }) : link.call("memory.share", { id: m.id, shared: on });
+    call.catch(() => {
+      patch(m.id, { [flag]: !on });
+      undo();
+      show(t.pinFailed);
+    });
+  }, [link, patch, show]);
+  return set;
+}
+
+export function useRevisions(id: string, open: boolean) {
+  const q = useCoreQuery(qk.memoryVersions(id), (link) => link.call("memory.revisions", { id }), { when: open });
+  return { rows: q.data?.revisions ?? [], loaded: q.data !== undefined };
+}
+
+/** One memory as Core has it now (a review's "was"); undefined until read, or when it is gone. */
+export function useMemoryOne(id: string | undefined): MemoryRow | undefined {
+  return useCoreQuery(qk.memoryOne(id ?? ""), (link) => link.call("memory.get", { id: id ?? "" }), { when: !!id }).data;
+}
+
+/** What a review would do, read from its payload: never the method name or the session. */
+export type ReviewShape =
+  | { kind: "change"; id: string; now: string }
+  | { kind: "forget"; id: string }
+  | { kind: "newSkill"; name: string; what: string }
+  | { kind: "skillChange"; name: string }
+  | { kind: "other" };
+
+export function reviewShape(payload: Readonly<Record<string, unknown>>): ReviewShape {
+  const str = (k: string) => (typeof payload[k] === "string" ? payload[k] : "");
+  switch (str("_method")) {
+    case "memory.edit":
+    case "memory.supersede":
+      return str("id") ? { kind: "change", id: str("id"), now: str("text") } : { kind: "other" };
+    case "memory.remove":
+      return str("id") ? { kind: "forget", id: str("id") } : { kind: "other" };
+    case "skills.create":
+      return { kind: "newSkill", name: str("name"), what: str("description") };
+    case "skills.edit":
+      return { kind: "skillChange", name: str("name") };
+    default:
+      return { kind: "other" };
+  }
+}
+
+/** Core can't apply a skill change yet (no `skills.edit`): such a review offers only Reject. */
+export const reviewCanApply = (payload: Readonly<Record<string, unknown>>): boolean => reviewShape(payload).kind !== "skillChange";
+
+// ------------------------------------------------------------------ what Cindro knows about you
+
+export function useLife(): { groups: Record<string, MemoryRow[]>; loaded: boolean } {
+  const q = useCoreQuery(qk.memoryLife(), (link) => link.call("memory.life", {}));
+  return { groups: q.data?.life ?? {}, loaded: q.data !== undefined };
+}
+
+export function useSetLife() {
+  const { link } = useServices();
+  const client = useQueryClient();
+  const { state, begin, done } = useMemoryCall();
+  const save = useCallback(async (text: string, kind: string, replaces?: string): Promise<boolean> => {
+    if (!link || !text.trim()) return false;
+    begin();
+    try {
+      await link.call("memory.life.set", { text: text.trim(), kind, ...(replaces ? { replaces } : {}) });
+      // A replaced line sends no event.
+      void client.invalidateQueries({ queryKey: qk.memoryMore() });
+      void client.invalidateQueries({ queryKey: qk.memory() });
+      done();
+      return true;
+    } catch (e) {
+      done(memoryRefusal(e));
+      return false;
+    }
+  }, [link, client, begin, done]);
+  return { ...state, save };
+}
+
+export function useMemorySettings() {
+  const { link } = useServices();
+  const client = useQueryClient();
+  const q = useCoreQuery(qk.memorySettings(), (l) => l.call("memory.settings.get", {}));
+  const { state, begin, done } = useMemoryCall();
+  const set = useCallback(async (patch: Partial<MemorySettings>): Promise<boolean> => {
+    if (!link) return false;
+    begin();
+    try {
+      // The answer holds worker paths: it is dropped, and the two settings are read again.
+      await link.call("memory.settings.set", patch);
+      client.setQueryData<MemorySettings>(qk.memorySettings(), (d) => (d ? { ...d, ...patch } : d));
+      void client.invalidateQueries({ queryKey: qk.memorySettings() });
+      done();
+      return true;
+    } catch {
+      done(t.settingsFailed);
+      return false;
+    }
+  }, [link, client, begin, done]);
+  return { settings: q.data, ...state, set };
+}
+
+export type ExportState = "idle" | "saving" | "saved" | "error";
+
+/** Every memory, straight from Core's answer to a file: never cached, never sent with a request id. */
+export function useMemoryExport() {
+  const { link } = useServices();
+  const [state, setState] = useState<ExportState>("idle");
+  const save = useCallback(async () => {
+    if (!link) return;
+    setState("saving");
+    try {
+      const r = await link.call("memory.export", {});
+      saveText(`cindro-memories-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(r, null, 2), "application/json");
+      setState("saved");
+    } catch {
+      setState("error");
+    }
+  }, [link]);
+  return { state, save };
+}
+
+// ------------------------------------------------------------------ a chat's memory
+
+export interface ChatMemory {
+  used: UsageRow[];
+  percent: number | undefined;
+  squeezes: { id: string; ts: number; summary: string }[];
+  episodes: { id: number; title: string; ts: number }[];
+}
+
+/** What the newest turn used (read again on `context.meter`, and when the chip opens). */
+export function useChatMemoryUsed(sid: string | undefined): UsageRow[] {
+  const q = useCoreQuery([...qk.memoryChat(sid ?? ""), "usage"], (link) => link.call("memory.usage", { session: sid ?? "" }), { when: !!sid });
+  return useMemo(() => usedThisTurn(q.data?.usage ?? []), [q.data]);
+}
+
+export function useChatMemory(sid: string | undefined, open: boolean): Omit<ChatMemory, "used"> {
+  const when = !!sid && open;
+  const s = sid ?? "";
+  const budget = useCoreQuery([...qk.memoryChat(s), "budget"], (link) => link.call("context.budget", { session: s }), { when });
+  const squeezes = useCoreQuery([...qk.memoryChat(s), "compactions"], (link) => link.call("memory.compactions", { session: s }), { when });
+  const timeline = useCoreQuery([...qk.memoryChat(s), "timeline"], (link) => link.call("memory.timeline", { session: s, limit: 20 }), { when });
+  return {
+    percent: budget.data?.percent,
+    squeezes: (squeezes.data?.compactions ?? []).map((c) => ({ id: String(c.id), ts: c.ts, summary: c.summary })),
+    episodes: (timeline.data?.episodes ?? []).map((e) => ({ id: e.id, title: e.title, ts: e.ts })),
+  };
 }

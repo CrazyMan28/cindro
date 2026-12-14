@@ -548,3 +548,46 @@ export const statusLine = style({
 
 /** S11: a setup card the chat shows itself (the pair card), just above the composer. */
 export const cardDock = style({ flex: "none", display: "flex", justifyContent: "center", padding: `${vars.space.s2} ${vars.space.s5}` });
+
+// ------------------------------------------------------------------ P08: the Memory chip (Detailed)
+
+export const memoryWrap = style({ position: "relative", flex: "none" });
+export const memoryChip = style([
+  press,
+  {
+    ...quiet,
+    display: "inline-flex",
+    alignItems: "center",
+    minHeight: vars.size.badge,
+    padding: `0 ${vars.space.s3}`,
+    borderRadius: vars.radius.pill,
+    background: vars.color.s2,
+    fontSize: vars.type.tiny.size,
+    whiteSpace: "nowrap",
+    selectors: { "&:hover": { color: vars.color.fg }, "&:focus-visible": focus, '&[aria-expanded="true"]': { color: vars.color.fg, background: vars.color.s3 } },
+  },
+]);
+export const memoryPop = style({
+  position: "absolute",
+  top: `calc(100% + ${vars.space.s2})`,
+  right: 0,
+  zIndex: Z.overlay,
+  display: "flex",
+  flexDirection: "column",
+  gap: vars.space.s4,
+  width: vars.size.nowPillMax,
+  maxWidth: "90vw",
+  maxHeight: "70vh",
+  overflow: "auto",
+  padding: vars.space.s5,
+  borderRadius: vars.radius.card,
+  background: vars.color.s2,
+  boxShadow: vars.elevation.e2.shadow,
+});
+export const memoryTitle = style({ margin: 0, fontSize: vars.type.small.size, fontWeight: vars.type.chip.weight, color: vars.color.fg });
+export const memoryPart = style({ display: "flex", flexDirection: "column", gap: vars.space.s2 });
+export const memoryHead = style({ margin: 0, fontSize: vars.type.chip.size, color: vars.color.mut, letterSpacing: vars.type.chip.tracking });
+export const memoryList = style({ margin: 0, padding: 0, listStyle: "none", display: "flex", flexDirection: "column", gap: vars.space.s1, fontSize: vars.type.small.size, color: vars.color.softFg });
+export const memoryNone = style({ margin: 0, fontSize: vars.type.small.size, color: vars.color.mut });
+export const meter = style({ position: "relative", height: vars.size.hairline, borderRadius: vars.radius.pill, background: vars.color.line2, overflow: "hidden" });
+export const meterFill = style({ position: "absolute", inset: 0, transformOrigin: "left", background: vars.color.blue });

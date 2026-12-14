@@ -17,7 +17,9 @@ export const INVALIDATION: Readonly<Record<string, readonly QueryKeyName[]>> = {
   "devices.changed": ["devices"],
   "policy.changed": ["policy", "safety"],
   "models.changed": ["models"],
-  "memory.changed": ["memory"],
+  "memory.changed": ["memory", "memoryMore", "memoryChatAll"],
+  "context.meter": ["memoryChatAll"],
+  "context.compacted": ["memoryChatAll"],
   "notes.changed": ["notes"],
   "ui.prefs.changed": ["prefs"],
   "profile.changed": ["profile"],
@@ -41,7 +43,7 @@ export const INVALIDATION: Readonly<Record<string, readonly QueryKeyName[]>> = {
   "notify.event": ["notify"],
   "inbox.message": ["inbox"],
   "inbox.delivered": ["inbox"],
-  "ui.manifest.changed": ["manifest"],
+  "ui.manifest.changed": ["manifest", "commands"],
   "tui.layout.changed": ["tuiLayout"],
 };
 

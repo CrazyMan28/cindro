@@ -8,7 +8,7 @@ import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-quer
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { panel as t } from "../copy/strings";
 import { ms } from "../design/motion";
-import type { ActionRow, HoldRow, MemoryRow, Note, Panel, TaskRow } from "../protocol/contractA/methods/panel";
+import type { ActionRow, HoldRow, Note, Panel, TaskRow } from "../protocol/contractA/methods/panel";
 import { CoreError } from "../protocol/contractA/errors";
 import { qk } from "../query/keys";
 import type { Job } from "../store/ingest";
@@ -175,30 +175,6 @@ export function laterTimes(now: number): { hour: number; evening?: number; morni
   morning.setDate(morning.getDate() + 1);
   morning.setHours(9, 0, 0, 0);
   return { hour: now + 3_600_000, ...(evening.getTime() > now ? { evening: evening.getTime() } : {}), morning: morning.getTime() };
-}
-
-// ------------------------------------------------------------------ memory and skills
-
-export function useBotMemory(botId: string): { rows: MemoryRow[]; loaded: boolean } {
-  const q = useCoreQuery(qk.botMemory(botId), (link) => link.call("memory.list", { owner: botId, limit: 200 }));
-  return { rows: q.data?.memories ?? [], loaded: q.data !== undefined };
-}
-
-export interface SkillRow {
-  name: string;
-  description: string;
-}
-
-export function useSkillRows(): { rows: SkillRow[]; loaded: boolean } {
-  const q = useCoreQuery(qk.skills(), (link) => link.call("skills.list", {}));
-  const rows = useMemo(
-    () => (q.data?.skills ?? []).map((s) => {
-      const o = s as Record<string, unknown>;
-      return { name: typeof o.name === "string" ? o.name : "", description: typeof o.description === "string" ? o.description : "" };
-    }).filter((s) => s.name),
-    [q.data],
-  );
-  return { rows, loaded: q.data !== undefined };
 }
 
 // ------------------------------------------------------------------ notes

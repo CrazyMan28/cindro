@@ -1,6 +1,7 @@
 /** Settings › You (P01): the sections with real controls, in BRIEF §3's order. */
 import { LockSection } from "./LockSection";
 import { LookSection } from "./LookSection";
+import { MemoriesSection } from "./MemoriesSection";
 import { NamesSection } from "./NamesSection";
 import { NotifySection } from "./NotifySection";
 import { QuietSection } from "./QuietSection";
@@ -16,6 +17,7 @@ export function YouPanel() {
       <QuietSection />
       <NotifySection />
       <LockSection />
+      <MemoriesSection />
     </div>
   );
 }

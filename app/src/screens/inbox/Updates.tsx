@@ -7,11 +7,13 @@ import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { inbox as t, pages } from "../../copy/strings";
 import { ITEM_ACTIONS, type Notification, type ProactiveItem, type Proposal } from "../../protocol/contractA/methods/inbox";
-import { agoWords, reviewText, senderName, useAckNotification, useBotName, useBotsById, useItemAct, useItems, useNotifications, useReviewAct, useReviews } from "../../services/inbox";
+import { agoWords, senderName, useAckNotification, useBotName, useBotsById, useItemAct, useItems, useNotifications, useReviewAct, useReviews } from "../../services/inbox";
 import { useShownAt } from "../../services/panel";
+import { reviewCanApply } from "../../services/memory";
 import { EXEC_BOT } from "../../store/selectors/activity";
 import { EmptyState } from "../../ui/EmptyState";
 import { Filters } from "./Filters";
+import { ReviewWords } from "./ReviewWords";
 import { Row } from "./Row";
 import * as s from "./inbox.css";
 
@@ -92,12 +94,12 @@ function ReviewRow({ p, now, answer, index }: { p: Proposal; now: number; answer
       dot="waits"
       after={
         <div className={s.actions}>
-          <button type="button" className={s.primary} onClick={() => { answer(p, true); }}>{t.approve}</button>
+          {reviewCanApply(p.payload) && <button type="button" className={s.primary} onClick={() => { answer(p, true); }}>{t.approve}</button>}
           <button type="button" className={s.chip} onClick={() => { answer(p, false); }}>{t.reject}</button>
         </div>
       }
     >
-      <p className={s.plainTitle}>{reviewText(p)}</p>
+      <ReviewWords p={p} />
     </Row>
   );
 }

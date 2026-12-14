@@ -1233,6 +1233,19 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
   - "Create/improve this skill from chat" is asking Cindro (chat already does it).
 - **Live test (adjusted).** e2e `@live`: add a memory on the bot page → the Library search finds it → Fix wording → its Earlier versions shows 1, so 2 versions with the current one. Core's `memory.revisions` excludes the current version.
 - **Contract test.** Shapes of `memory.add/list/search/edit/revisions/pin/share/remove/life/settings.get/export/timeline/usage/compactions`, `context.budget`, `skills.list/get/create/pin/list_archived/remove`, `command.list/create/remove` and `review.list` against a fresh jarvisd.
+- **Outcome (2026-12-14, green).** Red 3cb731c9 (39 failing tests; contract and live specs).
+  - **Files.**
+    - `screens/panel/library/{MemorySection,SkillsSection,CommandsSection}.tsx` + `library.css.ts`; `LibraryTab` renders Files, Memory, Skills, / commands, Notes. The open memory and the skill view live inside their section files (no separate `MemoryRow`/`SkillView` files).
+    - `screens/settings/you/MemoriesSection.tsx`, rendered by You after Lock (the `memories` row is `section: true`).
+    - `screens/chat/MemoryChip.tsx` (Detailed only, after the model chip); `screens/inbox/ReviewWords.tsx` (Updates › Reviews).
+    - `ui/Markdown.tsx` over `services/markdown.ts` (headings, paragraphs, lists, fenced code; frontmatter dropped; HTML stays text).
+    - `services/{memory,skills}.ts`; `protocol/contractA/methods/memory.ts` (24 methods). `memory.export` is not `mutating` and gets a 120 s timeout.
+  - **Shared changes.**
+    - `memoryRow`, `skillRow` and `commandRow` are strict: `skills.list`'s `path` and `command.list`'s `action_target` are stripped by the schema, so they never reach the cache.
+    - Query roots `memoryMore`, `memoryChat` and `skillPage` are never persisted. `memory.changed` also refreshes them; `context.meter`/`context.compacted` refresh the chat's memory; `ui.manifest.changed` refreshes `commands`.
+    - The S08 `useBotMemory`/`useSkillRows` in `services/panel.ts` are replaced by `services/memory.ts` and `services/skills.ts`.
+    - A review is approved only when Core can apply it (`reviewCanApply`: not a `skills.edit` proposal).
+  - **Gates.** lint, `tokens:check`, `tsc -b` (only P05's known `machines.ts` errors); unit + component 2148/2148; contract `memory` 6/6 against jarvisd; e2e + visual 78/78; live `memory.live` passes.
 
 **P09 Phone calls settings**
 - Features: A.phone-calls (settings), P.phone-calls (setup card), M.call-screening-live (settings), M.sms-agent-device-sms (settings), M.relay-puck-mode (settings), M.call-voice-profiles, C.phone-calls (policy).

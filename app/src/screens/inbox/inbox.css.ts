@@ -185,3 +185,10 @@ export const status = style({
   selectors: { '&[data-tone="needs"]': { background: vars.color.amberDim, color: vars.color.amberText } },
 });
 export const sendTo = style({ display: "flex", flexWrap: "wrap", gap: vars.space.s2 });
+
+// ------------------------------------------------------------------ P08: a review in words
+
+export const wasNow = style({ margin: 0, display: "flex", gap: vars.space.s3, alignItems: "baseline", fontSize: vars.type.small.size, overflowWrap: "anywhere" });
+export const wasNowLabel = style({ flex: "none", minWidth: "3.5em", color: vars.color.mut, fontSize: vars.type.chip.size, letterSpacing: vars.type.chip.tracking });
+export const was = style({ color: vars.color.mut, textDecoration: "line-through" });
+export const cantApply = style({ margin: 0, color: vars.color.amberText, fontSize: vars.type.small.size });

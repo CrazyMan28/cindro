@@ -108,6 +108,19 @@ export const qk = {
   holds: (bot: string) => ["bots", bot, "holds"] as const,
   /** A bot's own memories (`memory.list {owner}`, S08); under `memory`. */
   botMemory: (bot: string) => ["memory", "bot", bot] as const,
+  /** P08: memory reads never saved to disk: searches, earlier versions, the life profile, settings. */
+  memoryMore: () => ["memoryMore"] as const,
+  memoryFind: (bot: string, q: string) => ["memoryMore", "find", bot, q] as const,
+  memoryVersions: (id: string) => ["memoryMore", "versions", id] as const,
+  memoryOne: (id: string) => ["memoryMore", "one", id] as const,
+  memoryLife: () => ["memoryMore", "life"] as const,
+  memorySettings: () => ["memoryMore", "settings"] as const,
+  /** P08: a chat's memory (what a turn used, how full, squeezes, episodes); `context.meter` reads it again. */
+  memoryChatAll: () => ["memoryChat"] as const,
+  memoryChat: (sid: string) => ["memoryChat", sid] as const,
+  /** P08: one skill's page (`skills.get`) and the tidied-away skills. */
+  skillPage: (name: string) => ["skillPage", name] as const,
+  skillsArchived: () => ["skills", "archived"] as const,
   jobs: () => ["jobs"] as const,
   /** One job as `jobs.get` gives it (S07): a job the store no longer holds, and its steps. */
   job: (id: string) => ["job", id] as const,

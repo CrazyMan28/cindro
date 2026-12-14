@@ -1,0 +1,231 @@
+/**
+ * P08: skills in a bot's Library. Every bot shares them (Core has no per-bot skills). A skill
+ * opens as a page drawn from its Markdown; Edit shows the changes line by line before it is saved,
+ * and Undo saves the old wording back (Core keeps no history). Keep stops Cindro tidying it away;
+ * Tidied away lists the ones it did, with Bring back. Delete can't be undone, so it says so.
+ */
+import { useNavigate } from "@tanstack/react-router";
+import { AnimatePresence, motion as m } from "motion/react";
+import { useId, useState } from "react";
+import { memoryWords as w, panel as p } from "../../../copy/strings";
+import { motion } from "../../../design/motion";
+import type { SkillRow } from "../../../protocol/contractA/methods/composer";
+import { useChatSession } from "../../../services/chat";
+import { setDraft, useSendMessage } from "../../../services/composer";
+import { lineDiff, useArchivedSkills, useSkillActions, useSkillNow, useSkillPage, useSkills } from "../../../services/skills";
+import { EXEC_BOT } from "../../../store/selectors/activity";
+import { Markdown } from "../../../ui/Markdown";
+import * as ui from "../../../ui/ui.css";
+import * as s from "../panel.css";
+import * as l from "./library.css";
+
+function Changes({ before, after }: { before: string; after: string }) {
+  const diff = lineDiff(before, after);
+  if (diff.every((d) => d.op === "same")) return <p className={l.meta}>{w.noChanges}</p>;
+  return (
+    <ul className={l.diff} aria-label={w.changes}>
+      {diff.map((d, i) => (
+        <li key={`${String(i)}-${d.op}`} className={l.diffLine} data-change={d.op}>
+          <span className={l.sign} aria-hidden="true">{d.op === "add" ? "+" : d.op === "del" ? "−" : " "}</span>
+          <span>{d.text}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function EditSkill({ skill, body, description, tags, group, onDone }: { skill: string; body: string; description: string; tags: string[]; group: string; onDone: () => void }) {
+  const [text, setText] = useState(body);
+  const [what, setWhat] = useState(description);
+  const [showing, setShowing] = useState(false);
+  const act = useSkillActions();
+  return (
+    <form
+      className={l.openCard}
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (act.busy) return;
+        void act.save({ name: skill, group, description: what, tags, body: text }, body).then((ok) => { if (ok) onDone(); });
+      }}
+    >
+      <input className={s.field} aria-label={w.whatItDoes} placeholder={w.whatItDoes} value={what} onChange={(e) => { setWhat(e.target.value); }} />
+      <textarea className={`${s.area} ${l.mono}`} aria-label={w.skillField} rows={8} value={text} onChange={(e) => { setText(e.target.value); setShowing(false); }} />
+      {showing && <Changes before={body} after={text} />}
+      {act.error && <p className={l.refusal} role="alert">{act.error}</p>}
+      <div className={s.formRow}>
+        <button type="button" className={s.small} onClick={onDone}>{w.cancel}</button>
+        <button type="button" className={s.small} aria-pressed={showing} onClick={() => { setShowing((v) => !v); }}>{w.seeChanges}</button>
+        <button type="submit" className={s.primary} aria-disabled={act.busy}>{w.save}</button>
+      </div>
+    </form>
+  );
+}
+
+function OpenSkill({ k, botId }: { k: SkillRow; botId: string }) {
+  const page = useSkillPage(k.name, true);
+  const [mode, setMode] = useState<"view" | "edit" | "delete">("view");
+  const act = useSkillActions();
+  const sid = useChatSession(botId, undefined);
+  const send = useSendMessage(sid, -1, false);
+  const runNow = useSkillNow(send);
+  const keepId = useId();
+  if (!page) return <div className={l.openCard}><p className={l.meta}>{w.loading}</p></div>;
+  if (mode === "edit") {
+    return <EditSkill skill={k.name} body={page.body} description={page.frontmatter.description} tags={page.frontmatter.tags} group={page.frontmatter.group} onDone={() => { setMode("view"); }} />;
+  }
+  return (
+    <div className={l.openCard}>
+      <Markdown source={page.body} className={l.page} label={k.name} />
+      <span className={ui.toggleRow}>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={k.pinned}
+          aria-labelledby={keepId}
+          aria-describedby={`${keepId}-hint`}
+          className={ui.toggle}
+          data-state={k.pinned ? "on" : "off"}
+          onClick={() => { void act.keep(k.name, !k.pinned); }}
+        />
+        <span id={keepId} className={ui.toggleLabel}>{w.keep}</span>
+      </span>
+      <p id={`${keepId}-hint`} className={l.hint}>{w.keepHint}</p>
+      <div className={l.actions}>
+        <button type="button" className={s.primary} onClick={() => { runNow(k.name); }}>{w.useNow}</button>
+        <button type="button" className={s.small} onClick={() => { setMode("edit"); }}>{w.edit}</button>
+        <button type="button" className={s.small} onClick={() => { setMode("delete"); }}>{w.delete}</button>
+      </div>
+      {mode === "delete" && (
+        <div className={l.confirm} role="group" aria-label={w.delete}>
+          <p className={l.confirmText}>{w.deleteConfirm(k.name)}</p>
+          <div className={s.formRow}>
+            <button type="button" className={s.small} onClick={() => { setMode("view"); }}>{w.cancel}</button>
+            <button type="button" className={l.danger} aria-disabled={act.busy} onClick={() => { if (!act.busy) void act.remove(k.name); }}>{w.deleteDo}</button>
+          </div>
+        </div>
+      )}
+      {act.error && <p className={l.refusal} role="alert">{act.error}</p>}
+    </div>
+  );
+}
+
+function NewSkill({ taken, onDone }: { taken: readonly string[]; onDone: () => void }) {
+  const [name, setName] = useState("");
+  const [what, setWhat] = useState("");
+  const [body, setBody] = useState("");
+  const act = useSkillActions();
+  return (
+    <form
+      className={l.openCard}
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (act.busy || !name.trim()) return;
+        void act.create({ name, description: what.trim(), body }, taken).then((ok) => { if (ok) onDone(); });
+      }}
+    >
+      <input className={s.field} aria-label={w.name} placeholder={w.name} value={name} ref={(el) => { el?.focus(); }} onChange={(e) => { setName(e.target.value); act.clear(); }} />
+      <input className={s.field} aria-label={w.whatItDoes} placeholder={w.whatItDoes} value={what} onChange={(e) => { setWhat(e.target.value); }} />
+      <textarea className={`${s.area} ${l.mono}`} aria-label={w.skillField} placeholder={w.skillField} rows={6} value={body} onChange={(e) => { setBody(e.target.value); }} />
+      {act.error && <p className={l.refusal} role="alert">{act.error}</p>}
+      <div className={s.formRow}>
+        <button type="button" className={s.small} onClick={onDone}>{w.cancel}</button>
+        <button type="submit" className={s.primary} aria-disabled={act.busy || !name.trim()}>{w.create}</button>
+      </div>
+    </form>
+  );
+}
+
+function Tidied() {
+  const [open, setOpen] = useState(false);
+  const { rows, loaded } = useArchivedSkills(open);
+  const act = useSkillActions();
+  return (
+    <div className={s.group}>
+      <div className={l.actions}>
+        <button type="button" className={s.small} aria-expanded={open} onClick={() => { setOpen((o) => !o); }}>{w.tidied}</button>
+      </div>
+      {open && loaded && (rows.length === 0 ? <p className={l.meta}>{w.tidiedEmpty}</p> : (
+        <ul className={s.list} aria-label={w.tidied}>
+          {rows.map((k) => (
+            <li key={k.name} className={s.row}>
+              <span className={s.rowMain}>
+                <span>{k.name}</span>
+                {k.description && <span className={s.rowSub}>{k.description}</span>}
+              </span>
+              <button type="button" className={s.small} aria-label={w.bringBack(k.name)} onClick={() => { void act.bringBack(k.name); }}>{w.bringBackShort}</button>
+            </li>
+          ))}
+        </ul>
+      ))}
+      {act.error && <p className={l.refusal} role="alert">{act.error}</p>}
+    </div>
+  );
+}
+
+export function SkillsSection({ botId, query, onClear }: { botId: string; query: string; onClear: () => void }) {
+  const { rows, loaded } = useSkills();
+  const [open, setOpen] = useState<string | undefined>(undefined);
+  const [adding, setAdding] = useState(false);
+  const exec = useChatSession(EXEC_BOT, undefined);
+  const navigate = useNavigate();
+  const headId = useId();
+  const q = query.trim().toLowerCase();
+  const shown = q ? rows.filter((k) => `${k.name}\n${k.description}`.toLowerCase().includes(q)) : rows;
+  const newButton = <button type="button" className={s.small} onClick={() => { setAdding(true); }}>{w.newSkill}</button>;
+  return (
+    <section className={s.group} aria-labelledby={headId}>
+      <h3 id={headId} className={s.groupTitle}>{p.library.skills}</h3>
+      {loaded && rows.length > 0 && <p className={l.hint}>{w.shared}</p>}
+      {adding && <NewSkill taken={rows.map((k) => k.name)} onDone={() => { setAdding(false); }} />}
+      {loaded && rows.length === 0 ? (
+        <div className={s.empty}>
+          <p className={s.emptyTitle}>{p.library.skillsEmpty}</p>
+          <div className={l.actions}>
+            {!adding && newButton}
+            <button
+              type="button"
+              className={s.small}
+              onClick={() => {
+                if (exec) setDraft(exec, p.library.skillsAsk);
+                void navigate({ to: "/team/$botId", params: { botId: EXEC_BOT } });
+              }}
+            >
+              {p.library.skillsAction}
+            </button>
+          </div>
+        </div>
+      ) : rows.length > 0 && shown.length === 0 ? (
+        <div className={s.empty}>
+          <p className={s.emptyTitle}>{p.library.noMatch(query)}</p>
+          <button type="button" className={s.small} onClick={onClear}>{p.library.clear}</button>
+        </div>
+      ) : (
+        <ul className={s.list} aria-label={p.library.skills}>
+          {shown.map((k) => (
+            <li key={k.name}>
+              <div className={s.row}>
+                <button type="button" className={s.rowButton} aria-expanded={open === k.name} onClick={() => { setOpen(open === k.name ? undefined : k.name); }}>
+                  <span className={s.rowMain}>
+                    <span>{k.name}</span>
+                    {k.description && <span className={s.rowSub}>{k.description}</span>}
+                  </span>
+                  {k.pinned && <span className={l.marker}>{w.keep}</span>}
+                </button>
+                <span className={s.rowSub}>{k.use_count > 0 ? w.used(k.use_count) : w.neverUsed}</span>
+              </div>
+              <AnimatePresence initial={false}>
+                {open === k.name && (
+                  <m.div key="open" className={l.reveal} initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={motion.card}>
+                    <OpenSkill k={k} botId={botId} />
+                  </m.div>
+                )}
+              </AnimatePresence>
+            </li>
+          ))}
+        </ul>
+      )}
+      {loaded && rows.length > 0 && !adding && <div className={l.actions}>{newButton}</div>}
+      {loaded && <Tidied />}
+    </section>
+  );
+}

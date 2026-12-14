@@ -44,6 +44,11 @@ const DECIDED: Record<Root, boolean> = {
   skills: true,
   agentDefs: true,
   auth: false,
+  // P08: searches, earlier versions and the life profile are read fresh; memory settings are
+  // Core's to say; a chat's memory changes every turn; a skill's page is read when opened.
+  memoryMore: false,
+  memoryChat: false,
+  skillPage: false,
   // The Connected tile (P03): who may use an account and which tools are on must be what Core
   // says now, never a saved guess.
   connected: false,
