@@ -58,6 +58,20 @@ impl Cursor {
         moved
     }
 
+    /// A caller holds exactly up to these seqs (a page it loaded): each cursor is set there,
+    /// back or forward, so the next subscribe asks Core to replay what came after (S04). True
+    /// when something moved.
+    pub fn replay_from(&mut self, seen: &BTreeMap<String, i64>) -> bool {
+        let mut moved = false;
+        for (sid, &seq) in seen {
+            if self.seqs.get(sid) != Some(&seq) {
+                self.seqs.insert(sid.clone(), seq);
+                moved = true;
+            }
+        }
+        moved
+    }
+
     pub fn last_seq(&self) -> &BTreeMap<String, i64> {
         &self.seqs
     }

@@ -1,7 +1,7 @@
 /**
  * Jobs (S07). Shapes as a live jarvisd answers them (ControlServerJobs jobs.get, jobs.cancel,
- * jobs.respond). `jobs.respond` answers a coding agent's permission only; with nothing waiting
- * Core refuses it `stale`.
+ * jobs.respond). `jobs.respond` answers a coding agent's permission only: a plain job is refused
+ * `not_found` ("No such coding job."); a coding job with nothing waiting `stale`.
  */
 import { z } from "zod";
 import { defineMethod } from "../registry";

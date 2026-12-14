@@ -16,13 +16,24 @@ describe("event → query keys", () => {
     ["models.changed", [qk.models()]],
     // S10: Ask's search answers are read again when memories change.
     ["memory.changed", [qk.memory(), qk.search()]],
-    // S10: a new bot or chat is in Ask's chat list (and routes under its bot) at once.
-    ["bots.changed", [qk.bots(), qk.sessions()]],
+    // S10: a new bot or chat is in Ask's chat list (and routes under its bot) at once; S08: the panels.
+    ["bots.changed", [qk.bots(), qk.panels(), qk.sessions()]],
     ["session.opened", [qk.sessions()]],
     ["ui.prefs.changed", [qk.prefs()]],
-    ["workspace.roots.changed", [qk.workspace()]],
-    ["ui.manifest.changed", [qk.manifest()]],
+    // The bot panel's Files read under their own root, so a changed tree refetches them too (S08).
+    ["workspace.roots.changed", [qk.workspace(), qk.files()]],
+    ["workspace.folders.changed", [qk.workspace(), qk.files()]],
+    ["workspace.changed", [qk.workspace(), qk.files()]],
+    ["ui.manifest.changed", [qk.manifest(), qk.commands()]],
     ["tui.layout.changed", [qk.tuiLayout()]],
+    // S09: items and reviews have their own roots (never saved), and Core's proactive.changed covers both.
+    ["proactive.changed", [qk.proactive(), qk.items(), qk.reviews()]],
+    ["phone.call.changed", [qk.calls()]],
+    ["notify.event", [qk.notify()]],
+    ["inbox.message", [qk.inbox()]],
+    ["inbox.delivered", [qk.inbox()]],
+    // A teammate message whose delivery Core gave up retrying: it still sits in that bot's inbox.
+    ["inbox.delivery.held", [qk.inbox()]],
   ] as const)("%s", (event, keys) => {
     expect(invalidationFor(event)).toEqual(keys);
   });

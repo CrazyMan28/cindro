@@ -9,18 +9,18 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { HistoryState } from "@tanstack/history";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { type AskCoverage, type AskSource, ask as t, pages, shell } from "../copy/strings";
+import { type AskCoverage, type AskSource, ask as t, shell } from "../copy/strings";
 import { wait } from "../design/motion";
 import type { CoreLink } from "../protocol/link/CoreLink";
 import { qk } from "../query/keys";
-import { manifestAction, type ManifestCommand, type Named } from "../screens/chat/slash";
+import { manifestAction, type ManifestCommand, type Named } from "./slash";
 import { EXEC_BOT } from "../store/selectors/activity";
 import { useBotRows } from "./bots";
 import { useChatSession } from "./chat";
-import { draftOf, focusComposer, mergeDraft, queueSend, setDraft } from "./composer";
+import { draftOf, focusComposer, mergeDraft, setDraft, useSendMessage } from "./composer";
 import { useCoreQuery } from "./coreQuery";
 import { openPanelTab, type PanelTab } from "./panel";
-import { useAppData, useConnection, useServices, useToasts } from "./services";
+import { useConnection, useServices, useToasts } from "./services";
 
 type SearchKey = "chats" | "bots" | "memories" | "skills" | "tasks" | "notes" | "pages" | "commands" | "settings";
 export type GroupKey = SearchKey | "recent" | "goTo";
@@ -352,7 +352,7 @@ export function useAskSearch(query: string): { groups: Group[]; coverage: string
   const manifest = useCoreQuery(qk.manifest(), (l) => l.call("ui.manifest.get", {}));
   const commands = useCoreQuery(qk.commands(), (l) => l.call("command.list", {}));
   const botList = useCoreQuery(qk.bots(), (l) => l.call("bots.list", {}));
-  const bots = useBotRows();
+  const bots = useBotRows().rows;
   // Search answers are per query and stale at once: read again on every open, and on memory.changed.
   const fresh = { when: asking, staleTime: 0, gcTime: 0 };
   const hits = useCoreQuery<Answer<HitRow>>(
@@ -416,9 +416,11 @@ const dropAsk = (prev: Record<string, unknown>) => Object.fromEntries(Object.ent
 export function useAskPick(): (pick: Pick) => boolean {
   const navigate = useNavigate();
   const own = useRouterState({ select: (st) => st.location.state.layer === "ask" });
-  const execSid = useChatSession(EXEC_BOT, undefined);
-  const exec = useAppData((d) => (execSid ? d.sessions[execSid] : undefined));
-  const { link } = useServices();
+  const execSid = useChatSession(EXEC_BOT, undefined).sid;
+  // "Ask Cindro" sends the way Cindro's composer does (S05's sender): its bubble shows in that
+  // chat on its way, and a refused one stays there with Try again.
+  const send = useSendMessage(execSid);
+  const client = useQueryClient();
   const { show } = useToasts();
   return useCallback(
     (pick: Pick) => {
@@ -435,7 +437,7 @@ export function useAskPick(): (pick: Pick) => boolean {
           go(() => navigate({ to: "/team/$botId", params: { botId: pick.botId }, replace: own, state }));
           return true;
         case "panel":
-          openPanelTab(pick.botId, pick.tab);
+          openPanelTab(client, pick.botId, pick.tab);
           go(() => navigate({ to: "/team/$botId", params: { botId: pick.botId }, search: { panel: pick.botId }, replace: own, state }));
           return true;
         case "place":
@@ -465,9 +467,8 @@ export function useAskPick(): (pick: Pick) => boolean {
           }
           // A /word asked of Cindro goes in the composer, where the / rules run it.
           if (pick.kind === "draft" || pick.text.startsWith("/")) setDraft(execSid, mergeDraft(draftOf(execSid), pick.text), { focus: true });
-          else if (link) {
-            const rows = exec?.rows ?? [];
-            queueSend(link, { sid: execSid, text: pick.text, lastSeq: rows.at(-1)?.seq ?? -1, working: exec?.working === true }, () => { show(pages.chat.sendFailed); });
+          else {
+            send(pick.text);
             focusComposer(execSid);
           }
           go(toExec);
@@ -475,6 +476,6 @@ export function useAskPick(): (pick: Pick) => boolean {
         }
       }
     },
-    [navigate, own, execSid, exec, link, show],
+    [navigate, own, execSid, send, client, show],
   );
 }

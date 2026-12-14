@@ -18,6 +18,7 @@ import {
   unb64,
   verifyServer,
 } from "../../src/protocol/contractC/handshake";
+import "../../src/protocol/contractA/methods";
 import { verifyLauncherGrant } from "../../src/protocol/contractC/launcherGrant";
 import { CoreError, errorCopy } from "../../src/protocol/contractA/errors";
 import { WsLink } from "../../src/protocol/link/WsLink";
@@ -234,6 +235,34 @@ describe("WsLink device mode against a live jarvisd", () => {
       const err = (await link.callRaw(biometric ?? "", {}, { reason: "Confirm it" }).catch((e: unknown) => e)) as CoreError;
       expect(err.code).toBe("not_confirmed");
       expect(reasons).toEqual(["Confirm it"]);
+    } finally {
+      link.close();
+    }
+  }, 30_000);
+});
+
+describe("Team (S03) from a paired phone", () => {
+  it("reads bots.list and agents.running, and a pin saved from the phone reaches the desktop", async () => {
+    const { admin } = live();
+    const { signer, pin, info } = await pairFresh("phone");
+    const link = new WsLink({ url: deviceUrl(), device: { signer, pin, info, role: "phone", confirm: () => Promise.resolve(false) } });
+    try {
+      await link.connect();
+      const bots = await link.call("bots.list", {});
+      expect(bots.bots.some((b) => b.id === "exec")).toBe(true);
+      const running = await link.call("agents.running", {});
+      expect(Array.isArray(running.agents)).toBe(true);
+      const heard = new Promise<unknown>((ok) => {
+        const off = admin.onEvent((e) => {
+          if (e.event === "ui.prefs.changed") {
+            off();
+            ok(e.data);
+          }
+        });
+      });
+      const saved = await link.call("ui.prefs.set", { pins: ["exec"] });
+      expect(saved.pins).toEqual(["exec"]);
+      await expect(heard).resolves.toMatchObject({ pins: ["exec"] });
     } finally {
       link.close();
     }

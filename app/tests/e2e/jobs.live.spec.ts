@@ -45,11 +45,24 @@ test("@live start_job → a ghost card → the real job → Stop → The task wa
   await page.goto(`/team/exec#${frag(d)}`);
   await expect(page.getByRole("log", { name: "Chat with Cindro" })).toBeVisible({ timeout: 20_000 });
 
+  // Every state the card shows, from its first frame: the ghost comes before the real job.
+  await page.evaluate(() => {
+    const seen: string[] = [];
+    (window as unknown as { jobStates: string[] }).jobStates = seen;
+    const note = () => {
+      for (const a of document.querySelectorAll("article[data-state]")) {
+        const st = a.getAttribute("data-state") ?? "";
+        if (seen.at(-1) !== st) seen.push(st);
+      }
+    };
+    new MutationObserver(note).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-state"] });
+  });
   await admin.callRaw("session.send", { session_id: sid, text: "JOB_LIVE: tidy my downloads" });
   const card = page.getByRole("article", { name: "Tidy the downloads" });
   await expect(card).toBeVisible({ timeout: 30_000 });
   // Real once Core's job.changed arrived: a Stop for that job.
   await expect(card).toHaveAttribute("aria-busy", "false", { timeout: 30_000 });
+  expect((await page.evaluate(() => (window as unknown as { jobStates: string[] }).jobStates))[0]).toBe("starting");
   const stop = card.getByRole("button", { name: "Stop" });
   await expect(stop).toBeVisible();
   await stop.click();
