@@ -239,7 +239,7 @@ export function Composer({ sid, botId, name, working, model, lastSeq, stop, yesN
   const blind = images.length > 0 && sees === false;
   const busyLabel = working ? t.queue : t.send;
   return (
-    <div className={s.dock}>
+    <div className={s.dock} data-dock="composer">
       {menu && <SlashMenu id={menuId} groups={groups} active={active?.key} filter={filter} onPick={pick} />}
       {intent && <IntentChip label={intent.label} onOpen={() => { openIntent(intent); }} />}
       <div className={s.composer}>
