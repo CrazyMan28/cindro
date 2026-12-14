@@ -789,6 +789,41 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Tests first: theme, detail and motion prefs sync through `ui.prefs.set` and `ui.prefs.changed`; the modes editor; voice library CRUD with preview; notification switch → `settings.set{notifications}`.
 - Live test: e2e `@live`: change Detail on client A → client B updates; create and rename a voice clone (when a voice provider is configured; otherwise assert the honest "Set up voice" card).
 - DoD: every row has its chat card counterpart.
+- Build notes (2026-12-14). Sources: `daemon/src/ControlServerUi.cpp` (ui.prefs), `ControlServerModes.cpp` and `core/src/Modes.cpp` (mode.*), `ControlServer.cpp` (`voice.*`, `settings.get/set`), and `ControlServerOnboarding.cpp` (card kinds). BRIEF §3 puts in You: name, voice, theme, quiet hours, notifications.
+  - **The You panel** (`screens/settings/you/YouPanel.tsx`) replaces S12's ask rows for the rows P01 owns. Each section carries `data-row`, so a search hit still focuses it. The rows other units own stay ask rows: Brain (P05), Team (P02), memories (P03), briefing and Routines (P08).
+  - **Names** (card `identity`): "Your name" (`user_name`) and "My name" (`assistant_name`), saved with `settings.set {patch}` on Enter or blur. Each shows "Saved", or Core's words when Core says no.
+  - **Look** (no card: Core has no look card, and only a person may call `ui.prefs.set`): Theme (Dark · Light · System), Detail (Simple · Detailed) and Motion (Full · Reduced). Each is a segmented radio group on `ui.prefs.set`, applied optimistically and rolled back on error.
+    - `shell/PrefsSync.tsx` applies Core's `theme` and `motion` to `<html>` (`data-theme`, `data-motion`).
+    - Another client follows through `ui.prefs.changed`, which already invalidates `prefs`.
+    - A `?theme=` at launch wins for that page; it is the dev and test hook. The `--reduced-motion` launch flag keeps motion reduced whatever Core says.
+  - **Voice** (card `voice`):
+    - Core's voices: your own first, then the stock voices from `voice.list_voices`. "Cindro speaks with" is a radio group calling `voice.set_default`.
+    - Each voice has Listen (`voice.preview_clone` → play `audio_b64`).
+    - Your own voices also have Rename (in place, `voice.rename_clone`) and Remove (confirmed in place, `voice.delete_clone`).
+    - "Add a voice from a file" reads an audio file into `voice.create_clone {name, audio_b64, format, source:"upload", clean:false}`. Recording waits for N05: no Record button until then.
+    - When Core answers `no_voice_key` or `voice_unavailable`, Listen shows the honest "Set up voice" card, whose action asks Cindro.
+  - **Quiet hours** (no card; Core's `mode.*` take only a person's calls), from `mode.list`, `mode.get_active` and `mode.changed`:
+    - "Right now" shows the active mode, with Back to normal (`mode.clear_override`). Each mode offers "For an hour" or "Until I change it" (`mode.set_override {mode, minutes}`).
+    - Times: the rules, read as "Quiet · Mon–Fri · 22:00–07:00" or "Driving · when your phone says driving", each with Remove (`mode.rules.remove`).
+    - "Add a time": mode, days, start and end → `mode.rules.set {rule:{mode, kind:"schedule", days, start, end}}`. A rule can instead follow a phone signal (`kind:"signal"`).
+    - "New mode": label and who can reach you (`allow_from` high · all · none) → `mode.define`.
+  - **Notifications** (no card):
+    - "When Cindro finishes something in the background": Stay quiet · Ping me · Always tell me (`settings.set {wake_notify}`).
+    - "Show notifications on this computer" is a device switch kept on this device (`localStorage`). N01/N02 wire the toasts to it.
+    - Deviation: FEATURES' `settings.set{notifications}` does not exist in Core, and the switch belongs to each device anyway.
+  - **Lock** (no card): "Ask for my phone and fingerprint to open Cindro" (`auth_lock_enabled`). Turning it on applies at once. Turning it off weakens security, so Core asks for an independent OK. It reuses S12's toggle, generalized as `useSecurityToggle(key)`: Waiting for your fingerprint, Set a recovery PIN first, refused. The unlock itself stays with L07/A08.
+  - **Deferred, with owners:** Start with the computer (N09, a native toggle), voice recording (N05), and the unlock flow (L07, A08).
+  - **Registry:** new rows `look`, `quiet`, `notifications` and `lock` have no card. The registry test requires every row without a card to be in `NO_CARD` with its reason, so the DoD holds where Core has a card and is written down where it doesn't.
+  - **Tests first:**
+    - prefs: theme, detail and motion call `ui.prefs.set` and apply to `<html>`; a `ui.prefs.changed` from another client re-applies.
+    - names save.
+    - voices: list, default, preview plays, rename, remove, add from a file, and the "Set up voice" card.
+    - modes: override, clear, add and remove a time, define a mode.
+    - `wake_notify`.
+    - the lock toggle: off goes to awaiting, on applies.
+    - registry `NO_CARD`.
+    - search focuses a P01 section.
+    - Live: detail changed on client A shows on client B; create and rename a voice clone, or the honest card.
 
 **P02 Settings › Bots**
 - Features: P.bot-studio, P.per-bot-models, A.models-signin (profiles), A.schedules-checkins, M.workflows, A.proactive (Chief of staff), A.jobs-workers (Queue board), A.bots-team (Teammates, custom agents, architecture, stage), C.tasks-queue-schedules, C.team-proactive-modes-connectors, C.models-auth-usage (profiles).
