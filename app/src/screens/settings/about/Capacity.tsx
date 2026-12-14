@@ -149,10 +149,8 @@ function Stepper({ name, label, value, min, max, changed, busy, onChange }: {
     f();
   };
   return (
-    <li className={v.row}>
-      <span className={v.rowText}>
-        <span className={c.line}>{name}</span>
-      </span>
+    <li className={v.stepRow}>
+      <span className={c.line}>{name}</span>
       <span className={v.stepper}>
         <button type="button" className={v.stepButton} tabIndex={-1} aria-label={copy.capacity.fewer(label)} aria-disabled={atBottom || busy || undefined} onClick={fewer}>
           <Minus className={v.glyph} aria-hidden="true" />

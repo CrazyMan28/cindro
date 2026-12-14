@@ -14,6 +14,12 @@ const focus = {
 /** Wraps a Vault or About body: a button that can't act yet looks it. */
 export const scope = style({ display: "flex", flexDirection: "column", gap: vars.space.s3, minWidth: 0 });
 globalStyle(`${scope} button[aria-disabled="true"]`, { opacity: vars.opacity.disabled, cursor: "not-allowed", boxShadow: "none" });
+// Secret fields fill like the plain ones beside them (not greyed out).
+globalStyle(`${scope} input[type="password"]`, { background: vars.color.s1 });
+// A legend reads as a form's title, not a notch in its border.
+globalStyle(`${scope} legend`, { float: "left", width: "100%", marginBottom: vars.space.s1 });
+// A link styled as a pill is a pill: no underline.
+globalStyle(`${scope} a`, { textDecoration: "none", width: "fit-content" });
 
 /** A row: words first, actions after; the actions drop below the words when there's no room. */
 export const row = style({ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", columnGap: vars.space.s3, rowGap: vars.space.s2, minWidth: 0 });
@@ -143,6 +149,7 @@ export const selectIcon = style({ position: "absolute", right: vars.space.s4, to
 export const mono = style({ fontFamily: vars.font.mono, fontSize: vars.type.mono.size, overflowWrap: "anywhere", wordBreak: "break-word" });
 
 /** A stepper: − value + (the value is the spinbutton; the buttons are for the pointer). */
+export const stepRow = style({ display: "grid", gridTemplateColumns: "minmax(0, 1fr) auto", alignItems: "center", gap: vars.space.s3, minWidth: 0 });
 export const stepper = style({ display: "inline-flex", alignItems: "center", gap: vars.space.s1, flex: "none" });
 export const stepButton = style({
   display: "inline-grid",
@@ -161,7 +168,7 @@ export const stepButton = style({
 export const stepValue = style({
   display: "inline-grid",
   placeItems: "center",
-  minWidth: `calc(${vars.size.control} * 1.5)`,
+  minWidth: vars.size.control,
   minHeight: vars.size.control,
   padding: `0 ${vars.space.s2}`,
   borderRadius: vars.radius.r2,
@@ -192,3 +199,6 @@ export const hiddenInput = style([ui.srOnly]);
 /** A bar that fills to how much of a limit is used. */
 export const meter = style({ position: "relative", height: vars.size.dot, borderRadius: vars.radius.pill, background: vars.color.s4, overflow: "hidden", minWidth: 0 });
 export const meterFill = style({ position: "absolute", inset: 0, right: "auto", borderRadius: vars.radius.pill, background: vars.color.fg });
+
+/** A state in words with its glyph (Saved ✓), never a pill that looks like a button. */
+export const state = style({ display: "inline-flex", alignItems: "center", gap: vars.space.s1 });

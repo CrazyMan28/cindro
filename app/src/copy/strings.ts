@@ -1887,7 +1887,7 @@ export const about = {
     ran: "It ran. Nothing was stopped.",
     blocked: (why: string) => (why ? `It stopped the step: ${why}` : "It stopped the step."),
     didntRun: "Nothing ran: no hook matches.",
-    testHeld: "OK'd: Cindro Core ran the test.",
+    testHeld: "OK'd. Test it again to see what it does.",
     add: "Add a hook",
     when: "When",
     matches: "Matches",

@@ -5,7 +5,7 @@
  * Try again (the field comes back empty: the key was never kept).
  */
 import { useQueryClient } from "@tanstack/react-query";
-import { Trash2 } from "lucide-react";
+import { Check, Trash2 } from "lucide-react";
 import { useId, useRef, useState } from "react";
 import { vault as copy } from "../../../copy/strings";
 import { qk } from "../../../query/keys";
@@ -64,7 +64,14 @@ export function KeysFold({ open, onToggle }: { open: boolean; onToggle: () => vo
               <div className={v.row}>
                 <div className={v.rowText}>
                   <span className={c.itemName}>{name}</span>
-                  <span className={isSaved ? c.badgeGood : c.badge}>{isSaved ? copy.keys.saved : copy.keys.notSaved}</span>
+                  {isSaved ? (
+                    <span className={`${c.good} ${v.state}`}>
+                      <Check className={v.glyph} aria-hidden="true" />
+                      {copy.keys.saved}
+                    </span>
+                  ) : (
+                    <span className={c.itemSub}>{copy.keys.notSaved}</span>
+                  )}
                 </div>
                 {isSaved && (
                   <div className={v.rowEnd}>
