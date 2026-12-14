@@ -140,7 +140,7 @@ export function Thread(p: ThreadProps) {
       case "offer":
         return <FileOfferCard name={e.offer.name} size={e.offer.size} onSave={() => { p.onSave(e.offer); }} />;
       case "card":
-        return <CardSlot card={e.card} botName={p.botName} detail={p.detail} />;
+        return <CardSlot card={e.card} botName={p.botName} detail={p.detail} sid={p.sessionId} />;
       case "pending":
         return <PendingBubble bubble={e.bubble} />;
       case "streaming":

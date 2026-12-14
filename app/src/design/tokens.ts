@@ -385,6 +385,8 @@ export const tokens = {
   "approveSquish": 0.96,
   "hoverLift": 1,
   "nudge": 2,
+  "enterY": 12,
+  "enterScale": 0.98,
   "growFrom": 0.6
  },
  "durations": [

@@ -42,7 +42,8 @@ export const qk = {
   jobs: () => ["jobs"] as const,
   /** One job as `jobs.get` gives it (S07): a job the store no longer holds, and its steps. */
   job: (id: string) => ["job", id] as const,
-  jobSteps: (id: string, count: number) => ["job", id, "steps", count] as const,
+  /** One key per job: read again (in place) as the job moves, so the list never blinks. */
+  jobSteps: (id: string) => ["job", id, "steps"] as const,
   coding: () => ["coding"] as const,
   desktop: () => ["desktop"] as const,
   onboarding: () => ["onboarding"] as const,

@@ -71,7 +71,8 @@ function Space({ botId, sessionId }: { botId: string; sessionId: string | undefi
   const reply = useSendMessage(sid, lastSeq, working);
   const faceState = clientFaceState(working ? "working" : (row?.faceState ?? "idle"), { offline: state !== "connected" });
   const isExec = row?.kind === "executive";
-  const chatCards = useChatCards({ sid, botId, isExec });
+  const carded = useMemo(() => new Set(jobIds.values()), [jobIds]);
+  const chatCards = useChatCards({ sid, botId, isExec, carded });
   const approvalSheet = useUrlLayer("approval");
   const yesNo = useYesNo(chatCards, approvalSheet.open);
   const t = pages.chat;

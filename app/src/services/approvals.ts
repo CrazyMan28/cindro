@@ -254,6 +254,8 @@ export type ChatCard =
   | { kind: "rules-receipt"; key: string; at: number; action: Action }
   | { kind: "question"; key: string; at: number; question: Question }
   | { kind: "ghost-question"; key: string; at: number; job: Job }
+  /** A coding agent's permission whose job has no card in the loaded thread (S07). */
+  | { kind: "job"; key: string; at: number; job: Job }
   | { kind: "question-receipt"; key: string; at: number; answered: Answered | undefined; answer: string | undefined };
 
 const str = (v: unknown): string | undefined => (typeof v === "string" && v ? v : undefined);
@@ -264,6 +266,8 @@ export interface ChatScope {
   botId: string;
   /** The executive's chat also holds asks with no chat (standing orders, security, installs). */
   isExec: boolean;
+  /** The jobs that have a card in the loaded thread (S07 `bindJobs`). */
+  carded?: ReadonlySet<string>;
 }
 
 interface CardInputs {
@@ -326,8 +330,13 @@ export function chatCards(scope: ChatScope, d: CardInputs): ChatCard[] {
     out.push({ kind: "question-receipt", key: qKey(done.question_id, done.job_id), at: done.seenAt, answered: done, answer });
   }
   for (const j of Object.values(d.jobs)) {
-    // A coding agent's permission is answered on its job card (S07), not as a question.
-    if (j.state !== "needs_input" || !jobsHere.has(j.id) || asked.has(j.id) || j.permission !== undefined) continue;
+    if (j.state !== "needs_input" || !jobsHere.has(j.id) || asked.has(j.id)) continue;
+    // A coding agent's permission is answered on its job card (S07), not as a question; with no
+    // card in the loaded thread (its call is older than the page), it gets one here.
+    if (j.permission !== undefined) {
+      if (!scope.carded?.has(j.id)) out.push({ kind: "job", key: `job:${j.id}`, at: j.since, job: j });
+      continue;
+    }
     out.push({ kind: "ghost-question", key: qKey("", j.id), at: j.since, job: j });
   }
   return out.sort((x, y) => x.at - y.at);
@@ -346,10 +355,10 @@ export function useChatCards(scope: ChatScope): ChatCard[] {
   const answers = useStore(store, (s) => s.answers);
   const lost = useStore(store, (s) => s.lost);
   const now = useMinuteNow();
-  const { sid, botId, isExec } = scope;
+  const { sid, botId, isExec, carded } = scope;
   return useMemo(
-    () => chatCards({ sid, botId, isExec }, { approvals, resolved, questions, answered, actions, jobs, mine, answers, lost, now }),
-    [sid, botId, isExec, approvals, resolved, questions, answered, actions, jobs, mine, answers, lost, now],
+    () => chatCards({ sid, botId, isExec, ...(carded ? { carded } : {}) }, { approvals, resolved, questions, answered, actions, jobs, mine, answers, lost, now }),
+    [sid, botId, isExec, carded, approvals, resolved, questions, answered, actions, jobs, mine, answers, lost, now],
   );
 }
 

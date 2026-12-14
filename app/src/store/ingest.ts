@@ -87,6 +87,8 @@ export interface Job extends Obj {
   seenAt: number;
   /** When this app heard the job enter its current state (its own clock): the work's start. */
   since: number;
+  /** This app saw the job end (live), so its card holds Done before it becomes a receipt. */
+  endedHere?: boolean;
 }
 
 /** PolicyEngine's card on an approval (S06). Its `title` is machine words, never shown. */
@@ -485,11 +487,13 @@ function botsList(st: AppState, result: unknown): AppState {
 
 const JOB_STATES: ReadonlySet<string> = new Set(["queued", "running", "needs_input", "done", "failed", "cancelled"]);
 
-function toJob(d: unknown, at: number, prev?: Job): Job | undefined {
+/** `live`: Core announced this change now (job.changed), so an end it carries was seen happening. */
+function toJob(d: unknown, at: number, prev?: Job, live = false): Job | undefined {
   if (!isObj(d)) return undefined;
   const id = str(d.id);
   const state = str(d.state);
   if (!id || !state || !JOB_STATES.has(state)) return undefined;
+  const active = typeof d.active === "boolean" ? d.active : state === "queued" || state === "running" || state === "needs_input";
   return {
     ...d,
     id,
@@ -497,9 +501,10 @@ function toJob(d: unknown, at: number, prev?: Job): Job | undefined {
     title: str(d.title) ?? "",
     state: state as JobState,
     status: str(d.status) ?? "",
-    active: typeof d.active === "boolean" ? d.active : state === "queued" || state === "running" || state === "needs_input",
+    active,
     seenAt: at,
     since: prev?.state === state ? prev.since : at,
+    endedHere: prev?.endedHere === true || (!active && (prev ? prev.active : live)),
   };
 }
 
@@ -726,7 +731,7 @@ function onEvent(st: AppState, e: CoreEvent, at: number): AppState {
     case "session.event":
       return sessionEvent(st, d, at);
     case "job.changed": {
-      const job = toJob(d, at, st.jobs[str(d.id) ?? ""]);
+      const job = toJob(d, at, st.jobs[str(d.id) ?? ""], true);
       return job ? slice(st, "jobs", put(st.jobs, job.id, job)) : st;
     }
     case "approval.requested": {

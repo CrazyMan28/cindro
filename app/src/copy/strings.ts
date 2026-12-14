@@ -551,6 +551,11 @@ export const cards = {
     stopFailed: "Couldn't stop that task. Try again.",
     steps: "Steps",
     noSteps: "No steps yet.",
+    noStepsEnded: "No steps.",
+    /** The page that flips as a job moves on (Core counts steps; it has no total). */
+    stepN: (n: number) => `Step ${String(n)}`,
+    /** The receipt a finished card collapses into; a tap shows it all again. */
+    showAll: "Show what came of it",
     live: "Live",
     laptopOffline: "Laptop offline",
     onDevice: (agent: string, device: string) => (device ? `${agent} on ${device}` : agent),

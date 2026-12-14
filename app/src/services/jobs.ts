@@ -83,9 +83,20 @@ export function useJob(id: string | undefined): Obj | undefined {
   return held ?? (missing ? q.data?.job : undefined);
 }
 
-/** The job's steps (Detailed only), read again whenever Core's step count moves. */
-export function useJobSteps(id: string | undefined, count: number, enabled: boolean) {
-  const q = useCoreQuery(qk.jobSteps(id ?? "", count), (link) => link.call("jobs.get", { id: id ?? "" }), { when: enabled && id !== undefined });
+/**
+ * The job's steps (Detailed only): one query per job, read again in place whenever `rev` moves
+ * (Core's step count, the job's state or its status time), so the list never blinks and a step
+ * that ends without the count moving is still read.
+ */
+export function useJobSteps(id: string | undefined, rev: string, enabled: boolean) {
+  const client = useQueryClient();
+  const q = useCoreQuery(qk.jobSteps(id ?? ""), (link) => link.call("jobs.get", { id: id ?? "" }), { when: enabled && id !== undefined });
+  const seen = useRef(rev);
+  useEffect(() => {
+    if (seen.current === rev) return;
+    seen.current = rev;
+    if (enabled && id !== undefined) void client.invalidateQueries({ queryKey: qk.jobSteps(id), exact: true });
+  }, [client, rev, enabled, id]);
   return { steps: q.data?.job.steps, loading: q.isPending && enabled };
 }
 
@@ -254,4 +265,17 @@ export function useLiveCards(items: readonly Item[], bound: ReadonlyMap<string, 
     }
     return { newest, waiting };
   }, [items, bound, jobs]);
+}
+
+/** Cards this app has drawn: a card the virtual list draws again (scrolled back) doesn't arrive again. */
+const drawn = new Set<string>();
+
+/** True the first time this app draws the card `key` (DESIGN 7.3's enter plays then only). */
+export function useFirstDraw(key: string): boolean {
+  const [first] = useState(() => {
+    const fresh = !drawn.has(key);
+    drawn.add(key);
+    return fresh;
+  });
+  return first;
 }

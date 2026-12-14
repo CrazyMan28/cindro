@@ -48,6 +48,9 @@ export const motion = {
   land: springs.land,
 } as const satisfies Record<string, Transition>;
 
+/** DESIGN 7.3's enter: an element arrives from a little below and a little small (y +12, scale .98). */
+export const enter = { opacity: 0, y: tokens.motion.enterY, scale: tokens.motion.enterScale } as const;
+
 /** A layer that grows from the control that opened it starts at this scale (MOTION §3.6). */
 export const growFrom = { opacity: 0, scale: tokens.motion.growFrom } as const;
 
