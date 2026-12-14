@@ -36,9 +36,23 @@ export const app = style({
 const at = (cls: string) => `${app}[data-size='${cls}'] &`;
 const wide = `${at("expanded")}, ${at("large")}`;
 
+/** Compact: what floats over the page's foot (the Now pill over the ask bar, with their padding). */
+const floatClearance = `calc(${vars.space.s7} + ${vars.size.chip} + ${vars.space.s3} + ${vars.size.control} + ${vars.space.s5} + env(safe-area-inset-bottom))`;
+
 export const column = styleVariants({
   chatList: { flex: "none", borderRight: `${vars.size.hairline} solid ${vars.color.line}`, overflow: "auto" },
-  center: { flex: "none", minWidth: 0, overflow: "auto", display: "flex", justifyContent: "center" },
+  center: {
+    flex: "none",
+    minWidth: 0,
+    overflow: "auto",
+    display: "flex",
+    justifyContent: "center",
+    selectors: {
+      // The page's last row (Team's Hire a bot) can always scroll clear of the floating bars, and
+      // a focused row is never left under them.
+      [at("compact")]: { paddingBottom: floatClearance, scrollPaddingBottom: floatClearance },
+    },
+  },
   side: {
     flex: "none",
     overflow: "auto",
@@ -54,10 +68,8 @@ export const page = style({
   flexDirection: "column",
   gap: vars.space.s3,
   selectors: {
-    // Room under the last section for the floating ask bar (compact).
-    [at("compact")]: {
-      padding: `${vars.space.s5} ${vars.space.s6} calc(${vars.size.control} + ${vars.space.s5} * 3)`,
-    },
+    // Compact: the room for the floating ask bar is the scroll column's (column.center).
+    [at("compact")]: { padding: `${vars.space.s5} ${vars.space.s6}` },
   },
 });
 
@@ -90,6 +102,20 @@ export const lede = style({
 });
 
 /** The page's sections, a clear step below the heading. */
+/** Offline over a kept view: its age and Retry, quiet (Ready `kept`). */
+export const staleNote = style({ display: "flex", alignItems: "center", gap: vars.space.s4, margin: 0, fontSize: vars.type.small.size, color: vars.color.mut });
+
+export const staleRetry = style({
+  border: "none",
+  padding: 0,
+  background: "transparent",
+  color: vars.color.fg,
+  font: "inherit",
+  textDecoration: "underline",
+  cursor: "pointer",
+  selectors: { "&:focus-visible": { outline: `${vars.size.focus} solid ${vars.color.focus}`, outlineOffset: vars.size.focusGap } },
+});
+
 export const sections = style({ display: "flex", flexDirection: "column", gap: vars.space.s5, marginTop: vars.space.s7 });
 
 // ── bars ─────────────────────────────────────────────────────────────────────

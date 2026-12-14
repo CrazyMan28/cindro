@@ -154,6 +154,8 @@ export const freshness = {
   minutes: (n: number) => `From ${String(n)} min ago`,
   hours: (n: number) => `From ${String(n)} h ago`,
   days: (n: number) => (n === 1 ? "From 1 day ago" : `From ${String(n)} days ago`),
+  /** Offline over a view loaded before (Ready `kept`): what it is and how old. */
+  offline: (age: string) => `Offline · ${age}`,
 } as const;
 
 /**
@@ -181,26 +183,43 @@ export const pages = {
   team: {
     title: "Team",
     lede: "Your bots, what each one is doing, and their chats.",
-    empty: { title: "Meet your team", body: "Ask Cindro to add a bot or change what one does." },
     pinned: "Pinned bots",
     chats: "Chats",
     subagents: "Subagents",
-    /** The ✦ badge: subagents working under this bot. */
-    helpers: (n: number) => `✦ ${String(n)}`,
+    /** Subagents whose bot this app doesn't know (their own group, after the bots). */
+    otherHelpers: "Other helpers",
+    /** The ✦ badge's number (the sparkle is drawn, not typed). */
+    helpers: (n: number) => String(n),
     helpersLabel: (n: number) => `${String(n)} ${n === 1 ? "helper" : "helpers"} working`,
     open: (name: string) => `Open ${name}`,
-    openDoing: (name: string, doing: string) => `Open ${name} · ${doing}`,
+    /** A row's link: the name, its line, its helpers and whether it needs you, in that order. */
+    rowLabel: (parts: readonly string[]) => parts.filter((p) => p !== "").join(", "),
     pin: (name: string) => `Pin ${name}`,
+    pinFull: "You can pin up to 24 bots.",
+    moveKeys: "Alt+ArrowLeft Alt+ArrowRight",
+    moved: (name: string, at: number, of: number) => `${name} moved to ${String(at)} of ${String(of)}`,
     needsYou: "Needs you",
-    idle: "Idle",
     hire: "Hire a bot",
-    hireFailed: "Couldn't open Cindro's chat. Try again.",
+    hireHint: "Cindro will suggest one",
+    hireFailed: (exec: string) => `Couldn't open ${exec}'s chat. Press Hire a bot to try again.`,
     onlyExec: "Only your executive so far",
     onlyExecBody: "Hire a bot to take on a kind of work: research, email, coding, your phone.",
     pinsFailed: "Couldn't save your pins",
+    /** The plain reason after it, from Core's error. */
+    because: (why: string) => ` · ${why}`,
+    loadFailed: "Couldn't load your team",
+    loadFailedWhy: "Cindro Core didn't answer with your bots.",
+    pinsLoadFailed: "Couldn't load your pins",
     tryAgain: "Try again",
     pinHint: "Pin a bot to keep its face up here.",
     noOne: "No bots yet.",
+    /** A row's time, short. */
+    ago: {
+      now: "now",
+      minutes: (n: number) => `${String(n)} min`,
+      hours: (n: number) => `${String(n)} h`,
+      days: (n: number) => `${String(n)} d`,
+    },
   },
   bot: { title: "Bot", lede: "This bot's chat, its work and its settings." },
   chat: { title: "Chat", lede: "A side chat with this bot." },

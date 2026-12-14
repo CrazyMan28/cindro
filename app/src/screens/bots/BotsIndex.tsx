@@ -1,64 +1,154 @@
 /**
  * Team (S03, DESIGN §6.4): the pinned faces row (one tab stop, arrows move, Alt+arrows reorder,
- * drag reorders), then one chat row per bot with its live line, the amber dot when it needs
- * you, its pin and the ✦ count of subagents working under it, nested below it. Hire a bot ends
- * the list. Claims nothing before Core has spoken (X9): it sits behind the same Ready gate.
+ * drag reorders: at once with a mouse, after a long-press on touch so a swipe scrolls), then one
+ * chat row per bot with its live line and time, the needs-you glow and dot, its pin and the ✦
+ * count of subagents working under it (nested below it in Detailed). The executive comes first,
+ * then any bot that needs you. Hire a bot ends the list. Claims nothing before Core has spoken
+ * (X9); offline it keeps what Core last said, marked with its age.
  */
 import { Link, useNavigate } from "@tanstack/react-router";
-import { AnimatePresence, motion as m, Reorder } from "motion/react";
-import { type KeyboardEvent, type ReactNode, useId, useRef, useState } from "react";
-import { pages } from "../../copy/strings";
-import { motion, reduced } from "../../design/motion";
+import { Pin, Sparkle } from "lucide-react";
+import { AnimatePresence, LayoutGroup, motion as m, Reorder, useDragControls } from "motion/react";
+import {
+  type KeyboardEvent,
+  memo,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { pages, shell } from "../../copy/strings";
+import { motion, reduced, stagger, wait } from "../../design/motion";
 import { tokens } from "../../design/tokens";
 import { Face } from "../../face/Face";
+import { clientFaceState, toFaceState } from "../../face/faceState";
 import { Page, Ready } from "../../routes/pages";
 import {
+  type BotsQuery,
+  type PinFailure,
+  type PinOp,
   useBotActivity,
   useBotRows,
   useHireBot,
+  useNeedsYouBots,
+  useNudge,
+  usePinnedRows,
   usePins,
-  usePinSaver,
   usePrefetchBot,
+  useSecondNow,
   useSubagentTree,
-  type PinSaver,
+  useTeamDetail,
+  useWatchBots,
 } from "../../services/bots";
+import { useMinuteNow } from "../../services/home";
+import { useReadiness } from "../../services/services";
 import { useReducedMotion } from "../../shell/useReducedMotion";
+import { EXEC_BOT, elapsed } from "../../store/selectors/activity";
+import { EmptyState } from "../../ui/EmptyState";
+import { ErrorState } from "../../ui/ErrorState";
+import { NeedsYouGlow } from "../../ui/NeedsYouGlow";
+import { Skeleton } from "../../ui/Skeleton";
 import * as s from "./bots.css";
-import { type BotRow, movePin, pinnedFaces, type SubagentNode, togglePin } from "./model";
+import { ago, type BotRow, higherState, moveBy, PIN_CAP, samePins, sortRows, type SubagentNode, togglePin } from "./model";
 
 const copy = pages.team;
 
+/** Core's face state, "working" while the bot's chat or work runs here, offline when Core is gone. */
+const liveState = (row: BotRow, working: boolean, offline: boolean) =>
+  clientFaceState(working ? higherState(toFaceState(row.faceState), "working") : row.faceState, { offline });
+
+const NO_ROWS: BotRow[] = [];
+const NO_SUBS: SubagentNode[] = [];
+
 export function BotsIndex() {
+  const bots = useBotRows();
   return (
     <Page title={copy.title} lede={copy.lede}>
-      <Ready>
-        <Team />
+      <Ready kept={bots.rows ? { updatedAt: bots.updatedAt } : undefined}>
+        <Team bots={bots} />
       </Ready>
     </Page>
   );
 }
 
-function Team() {
-  const rows = useBotRows();
-  const pins = usePins();
-  const saver = usePinSaver();
-  const tree = useSubagentTree(rows ?? []);
-  if (!rows) return null;
-  const pinned = pinnedFaces(rows, pins);
-  const onlyExec = rows.length > 0 && rows.every((r) => r.kind === "executive");
+function Team({ bots }: { bots: BotsQuery }) {
+  const { rows, failed, retry } = bots;
+  const ready = useReadiness() === "ready";
+  const pins = usePins(rows);
+  const detail = useTeamDetail();
+  const needs = useNeedsYouBots(rows);
+  const tree = useSubagentTree(rows ?? NO_ROWS);
+  useWatchBots(rows);
+  const sorted = useMemo(() => (rows ? sortRows(rows, needs) : undefined), [rows, needs]);
+  const pinned = usePinnedRows(rows ?? NO_ROWS, pins.pins);
+  if (!sorted) {
+    if (failed) return <ErrorState what={copy.loadFailed} why={copy.loadFailedWhy} action={{ label: copy.tryAgain, onClick: retry }} />;
+    return <Skeleton loading onRetry={retry}>{null}</Skeleton>;
+  }
+  const onlyExec = sorted.length > 0 && sorted.every((r) => r.kind === "executive");
+  const canPin = ready && pins.pins !== undefined;
+  const facesFailure = pins.failure?.origin === "faces" ? pins.failure : undefined;
   return (
-    <>
-      {pinned.length > 0 ? <FacesRow pinned={pinned} pins={pins} saver={saver} /> : <p className={s.hint}>{copy.pinHint}</p>}
-      {saver.failed && (
-        <p role="alert" className={s.alert}>
-          <span>{copy.pinsFailed}</span>
-          <button type="button" className={s.retry} onClick={saver.retry}>{copy.tryAgain}</button>
-        </p>
-      )}
-      {onlyExec && <p className={s.hint}>{copy.onlyExec}</p>}
-      {rows.length === 0 && <p className={s.hint}>{copy.noOne}</p>}
-      <ChatList rows={rows} pins={pins} saver={saver} byBot={tree.byBot} count={tree.count} orphans={tree.orphans} />
-    </>
+    <LayoutGroup>
+      <AnimatePresence mode="popLayout" initial={false}>
+        {pins.loadFailed ? (
+          <Shift key="pins-failed">
+            <p role="alert" className={s.alert}>
+              <span>{copy.pinsLoadFailed}</span>
+              <button type="button" className={s.retry} onClick={pins.reload}>{copy.tryAgain}</button>
+            </p>
+          </Shift>
+        ) : pinned.length > 0 ? (
+          <Shift key="faces">
+            <FacesRow pinned={pinned} save={pins.save} disabled={!canPin} failure={facesFailure} retry={pins.retry} />
+          </Shift>
+        ) : pins.pins !== undefined && sorted.length > 1 ? (
+          <Shift key="hint">
+            <div className={s.slotRow}>
+              <span className={s.slot} aria-hidden="true">
+                <Pin size={tokens.size.glyph} strokeWidth={tokens.size.iconStroke} />
+              </span>
+              <p className={s.hint}>{copy.pinHint}</p>
+            </div>
+          </Shift>
+        ) : null}
+      </AnimatePresence>
+      {sorted.length === 0 && <p className={s.hint}>{copy.noOne}</p>}
+      <ChatList
+        rows={sorted}
+        pins={pins.pins}
+        save={pins.save}
+        canPin={canPin}
+        failure={pins.failure}
+        retry={pins.retry}
+        detailed={detail === "detailed"}
+        byBot={tree.byBot}
+        count={tree.count}
+        orphans={tree.orphans}
+        onlyExec={onlyExec}
+      />
+    </LayoutGroup>
+  );
+}
+
+/** A block of Team that moves when what is above it changes (pins appearing, a message). */
+function Shift({ children }: { children: ReactNode }) {
+  const reducedMotion = useReducedMotion();
+  return (
+    <m.div
+      layout={reducedMotion ? false : "position"}
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0, transition: reduced(motion.exit, reducedMotion) }}
+      transition={reduced(motion.card, reducedMotion)}
+    >
+      {children}
+    </m.div>
   );
 }
 
@@ -78,165 +168,480 @@ function rove(e: KeyboardEvent, items: HTMLElement[], prev: string, next: string
   return to;
 }
 
-function FacesRow({ pinned, pins, saver }: { pinned: BotRow[]; pins: string[]; saver: PinSaver }) {
-  const ref = useRef<HTMLUListElement>(null);
+/** `order`'s ids first, in that order, then the rest of `pins` as they were. */
+const reorderTo = (order: readonly string[]): PinOp => (pins) => [...order.filter((id) => pins.includes(id)), ...pins.filter((id) => !order.includes(id))];
+
+interface Drag {
+  id: string;
+  /** The order when the drag began (a refused or unchanged drag goes back to it). */
+  from: string[];
+  x: number;
+  y: number;
+  touch: boolean;
+  started: boolean;
+  timer: ReturnType<typeof setTimeout> | undefined;
+  start: (e: PointerEvent | ReactPointerEvent) => void;
+}
+
+interface FacesProps {
+  pinned: BotRow[];
+  save: (op: PinOp, origin: string) => void;
+  disabled: boolean;
+  failure: PinFailure | undefined;
+  retry: () => void;
+}
+
+function FacesRow({ pinned, save, disabled, failure, retry }: FacesProps) {
+  const ref = useRef<HTMLDivElement>(null);
+  const wrap = useRef<HTMLDivElement>(null);
+  const reducedMotion = useReducedMotion();
+  useNudge(wrap, failure?.at, reducedMotion);
   const [focused, setFocused] = useState(0);
-  const order = pinned.map((r) => r.id);
-  const current = Math.min(focused, pinned.length - 1);
+  const [preview, setPreview] = useState<string[] | null>(null);
+  const [said, setSaid] = useState("");
+  const [edges, setEdges] = useState({ start: false, end: false });
+  const drag = useRef<Drag | null>(null);
+  const swallowClick = useRef(false);
+  const ids = pinned.map((r) => r.id);
+  const byId = new Map(pinned.map((r) => [r.id, r]));
+  const order = preview ?? ids;
+  const shown = order.flatMap((id) => byId.get(id) ?? []);
+  const current = Math.min(focused, shown.length - 1);
   const buttons = () => [...(ref.current?.querySelectorAll<HTMLElement>("button[data-face]") ?? [])];
+  const focusFace = (id: string) => {
+    // React may move the focused node to reorder; put focus back on the face that moved.
+    requestAnimationFrame(() => { ref.current?.querySelector<HTMLElement>(`button[data-face="${CSS.escape(id)}"]`)?.focus(); });
+  };
+
   const onKeyDown = (e: KeyboardEvent) => {
     const id = (document.activeElement as HTMLElement | null)?.dataset.face;
     if (e.altKey && id && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
       e.preventDefault();
-      const next = movePin(pins, id, pins.indexOf(id) + (e.key === "ArrowRight" ? 1 : -1));
-      saver.save(next);
-      setFocused(pinnedFaces(pinned, next).findIndex((r) => r.id === id));
-      // React may move the focused node to reorder; put focus back on the face that moved.
-      requestAnimationFrame(() => { ref.current?.querySelector<HTMLElement>(`button[data-face="${CSS.escape(id)}"]`)?.focus(); });
+      if (disabled) return;
+      const delta = e.key === "ArrowRight" ? 1 : -1;
+      const next = moveBy(ids, id, delta);
+      if (samePins(next, ids)) return;
+      save((p) => moveBy(p, id, delta), "faces");
+      const at = next.indexOf(id);
+      setFocused(at);
+      setSaid(copy.moved(byId.get(id)?.name ?? id, at + 1, next.length));
+      focusFace(id);
       return;
     }
     const to = rove(e, buttons(), "ArrowLeft", "ArrowRight");
     if (to !== undefined) setFocused(to);
   };
+
+  // The edge fades say there is more to scroll to; a vertical wheel scrolls the row sideways.
+  const measure = useCallback(() => {
+    const el = ref.current;
+    if (!el) return;
+    const start = el.scrollLeft > 0;
+    const end = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+    setEdges((e) => (e.start === start && e.end === end ? e : { start, end }));
+  }, []);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return undefined;
+    measure();
+    const onWheel = (e: WheelEvent) => {
+      if (e.deltaX !== 0 || e.deltaY === 0 || el.scrollWidth <= el.clientWidth) return;
+      e.preventDefault();
+      el.scrollLeft += e.deltaY;
+    };
+    // Once a long-press has started a drag, the finger moves the face, not the row.
+    const onTouchMove = (e: TouchEvent) => {
+      if (drag.current?.started) e.preventDefault();
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    el.addEventListener("touchmove", onTouchMove, { passive: false });
+    window.addEventListener("resize", measure);
+    return () => {
+      el.removeEventListener("wheel", onWheel);
+      el.removeEventListener("touchmove", onTouchMove);
+      window.removeEventListener("resize", measure);
+    };
+  }, [measure]);
+  useEffect(measure, [measure, pinned.length]);
+
+  // A drag: begins after a few pixels with a mouse, or after a long-press on touch; ends on
+  // pointerup. Only a changed order is saved, and the click that ends it never opens the bot.
+  const end = useCallback(() => {
+    const d = drag.current;
+    drag.current = null;
+    if (!d) return;
+    clearTimeout(d.timer);
+    if (!d.started) return;
+    swallowClick.current = true;
+    setPreview((p) => {
+      if (p && !samePins(p, d.from)) save(reorderTo(p), "faces");
+      return null;
+    });
+  }, [save]);
+  useEffect(() => {
+    const move = (e: PointerEvent) => {
+      const d = drag.current;
+      if (!d || d.started) return;
+      const far = Math.hypot(e.clientX - d.x, e.clientY - d.y) > tokens.size.dragSlop;
+      if (!far) return;
+      if (d.touch) {
+        // Moved before the long-press: a scroll, not a drag.
+        clearTimeout(d.timer);
+        drag.current = null;
+        return;
+      }
+      d.started = true;
+      d.start(e);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", end);
+    window.addEventListener("pointercancel", end);
+    return () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", end);
+      window.removeEventListener("pointercancel", end);
+    };
+  }, [end]);
+  const begin = (id: string, e: ReactPointerEvent, start: Drag["start"]) => {
+    swallowClick.current = false;
+    if (disabled || e.button !== 0) return;
+    const touch = e.pointerType !== "mouse";
+    const d: Drag = { id, from: ids, x: e.clientX, y: e.clientY, touch, started: false, timer: undefined, start };
+    if (touch) {
+      const native = e.nativeEvent;
+      d.timer = setTimeout(() => {
+        if (drag.current !== d) return;
+        d.started = true;
+        start(native);
+      }, wait("dragPress"));
+    }
+    drag.current = d;
+  };
+  const onClickCapture = (e: ReactMouseEvent) => {
+    if (!swallowClick.current) return;
+    swallowClick.current = false;
+    e.preventDefault();
+    e.stopPropagation();
+  };
+
   return (
-    <Reorder.Group
-      as="ul"
-      axis="x"
-      ref={ref}
-      role="toolbar"
-      aria-label={copy.pinned}
-      aria-orientation="horizontal"
-      className={s.faces}
-      values={order}
-      onReorder={(next: string[]) => { saver.preview([...next, ...pins.filter((p) => !next.includes(p))]); }}
-      onKeyDown={onKeyDown}
-    >
-      {pinned.map((r, i) => (
-        <PinnedFace key={r.id} row={r} tabbable={i === current} onFocus={() => { setFocused(i); }} onDrop={saver.commit} />
-      ))}
-    </Reorder.Group>
+    <div ref={wrap} className={s.facesWrap}>
+      <Reorder.Group
+        as="div"
+        axis="x"
+        ref={ref}
+        role="toolbar"
+        aria-label={copy.pinned}
+        aria-orientation="horizontal"
+        className={s.faces}
+        data-fade-start={edges.start ? "" : undefined}
+        data-fade-end={edges.end ? "" : undefined}
+        values={order}
+        layoutScroll
+        onReorder={(next: string[]) => { setPreview(next); }}
+        onKeyDown={onKeyDown}
+        onScroll={measure}
+        onClickCapture={onClickCapture}
+        onContextMenu={(e: ReactMouseEvent) => { if (drag.current?.started) e.preventDefault(); }}
+      >
+        <AnimatePresence initial={false}>
+          {shown.map((r, i) => (
+            <PinnedFace
+              key={r.id}
+              row={r}
+              tabbable={i === current}
+              keys={disabled ? undefined : copy.moveKeys}
+              reducedMotion={reducedMotion}
+              onFocus={(el) => {
+                setFocused(i);
+                el.scrollIntoView({ inline: "nearest", block: "nearest", behavior: reducedMotion ? "auto" : "smooth" });
+              }}
+              onPress={begin}
+            />
+          ))}
+        </AnimatePresence>
+      </Reorder.Group>
+      <p className={s.srOnly} aria-live="polite">{said}</p>
+      {failure && <PinAlert failure={failure} retry={retry} />}
+    </div>
   );
 }
 
-function PinnedFace({ row, tabbable, onFocus, onDrop }: { row: BotRow; tabbable: boolean; onFocus: () => void; onDrop: () => void }) {
+interface FaceProps {
+  row: BotRow;
+  tabbable: boolean;
+  keys: string | undefined;
+  reducedMotion: boolean;
+  onFocus: (el: HTMLElement) => void;
+  onPress: (id: string, e: ReactPointerEvent, start: Drag["start"]) => void;
+}
+
+function PinnedFace({ row, tabbable, keys, reducedMotion, onFocus, onPress }: FaceProps) {
   const prefetch = usePrefetchBot(row);
   const navigate = useNavigate();
-  const { text } = useBotActivity(row.id, row.sessionId);
+  const controls = useDragControls();
+  const act = useBotActivity(row.id, row.sessionId);
+  const offline = useReadiness() === "offline";
   const doing = useId();
+  const state = liveState(row, act.working, offline);
+  const from = reducedMotion ? { opacity: 0 } : { opacity: 0, scale: tokens.motion.pressScale };
   return (
-    <Reorder.Item as="li" value={row.id} className={s.faceItem} onDragEnd={onDrop}>
+    <Reorder.Item
+      as="div"
+      value={row.id}
+      className={s.faceItem}
+      tabIndex={-1}
+      dragListener={false}
+      dragControls={controls}
+      initial={from}
+      animate={{ opacity: 1, scale: 1 }}
+      exit={{ opacity: 0, transition: reduced(motion.exit, reducedMotion) }}
+      transition={reduced(motion.card, reducedMotion)}
+    >
       <button
         type="button"
         data-face={row.id}
         tabIndex={tabbable ? 0 : -1}
         aria-label={copy.open(row.name)}
-        aria-describedby={text ? doing : undefined}
+        aria-describedby={act.text ? doing : undefined}
+        aria-keyshortcuts={keys}
         className={s.face}
-        onFocus={onFocus}
+        onFocus={(e) => { onFocus(e.currentTarget); prefetch.onFocus(); }}
+        onBlur={prefetch.onBlur}
         onClick={() => { void navigate({ to: "/team/$botId", params: { botId: row.id } }); }}
-        {...prefetch}
+        onPointerEnter={prefetch.onPointerEnter}
+        onPointerLeave={prefetch.onPointerLeave}
+        onPointerDown={(e) => {
+          prefetch.onPointerDown();
+          onPress(row.id, e, (ev) => { controls.start(ev); });
+        }}
       >
-        <Face name={row.name} body={row.body} color={row.color || tokens.botPalette[0]} state="idle" size={tokens.size.facePin} botId={row.id} />
-        <span aria-hidden="true">{row.name}</span>
-        {text && <span id={doing} hidden>{text}</span>}
+        <NeedsYouGlow on={act.needsYou}>
+          <span aria-hidden="true" className={s.faceArt}>
+            <Face name={row.name} body={row.body} color={row.color || tokens.botPalette[0]} state={state} activity={act.text} size={tokens.size.facePin} botId={row.id} />
+          </span>
+        </NeedsYouGlow>
+        <span aria-hidden="true" className={s.faceName}>{row.name}</span>
+        {act.text && <span id={doing} hidden>{act.text}</span>}
       </button>
     </Reorder.Item>
   );
 }
 
+/** A refused pin change, said next to the control it came from, with the reason and Try again. */
+function PinAlert({ failure, retry, onRetry }: { failure: PinFailure; retry: () => void; onRetry?: () => void }) {
+  const reducedMotion = useReducedMotion();
+  return (
+    <m.p role="alert" className={s.alert} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={reduced(motion.card, reducedMotion)}>
+      <span>
+        {copy.pinsFailed}
+        {failure.reason && copy.because(failure.reason)}
+      </span>
+      <button
+        type="button"
+        className={s.retry}
+        onClick={() => {
+          retry();
+          onRetry?.();
+        }}
+      >
+        {copy.tryAgain}
+      </button>
+    </m.p>
+  );
+}
+
 interface ListProps {
   rows: BotRow[];
-  pins: string[];
-  saver: PinSaver;
+  pins: string[] | undefined;
+  save: (op: PinOp, origin: string) => void;
+  canPin: boolean;
+  failure: PinFailure | undefined;
+  retry: () => void;
+  detailed: boolean;
   byBot: Record<string, SubagentNode[]>;
   count: Record<string, number>;
   orphans: SubagentNode[];
+  onlyExec: boolean;
 }
 
-function ChatList({ rows, pins, saver, byBot, count, orphans }: ListProps) {
-  const hire = useHireBot();
+function ChatList({ rows, pins, save, canPin, failure, retry, detailed, byBot, count, orphans, onlyExec }: ListProps) {
+  const exec = rows.find((r) => r.kind === "executive");
+  const { hire, busy } = useHireBot(exec?.name ?? shell.cindro);
+  const reducedMotion = useReducedMotion();
   const ref = useRef<HTMLUListElement>(null);
+  const hintId = useId();
+  const full = (pins?.length ?? 0) >= PIN_CAP;
+  // Rows stagger in when the list first appears; later arrivals come at once.
+  const [entered, setEntered] = useState(false);
+  useEffect(() => {
+    const t = setTimeout(() => { setEntered(true); });
+    return () => { clearTimeout(t); };
+  }, []);
   const onKeyDown = (e: KeyboardEvent) => {
     rove(e, [...(ref.current?.querySelectorAll<HTMLElement>("a[data-row]") ?? [])], "ArrowUp", "ArrowDown");
   };
   return (
-    <ul ref={ref} className={s.list} aria-label={copy.chats} onKeyDown={onKeyDown}>
-      <AnimatePresence initial={false}>
-        {rows.map((r) => (
-          <ChatRow
-            key={r.id}
-            row={r}
-            pinned={pins.includes(r.id)}
-            onPin={() => { saver.save(togglePin(pins, r.id)); }}
-            subs={byBot[r.id] ?? []}
-            count={count[r.id]}
-          />
-        ))}
-        {orphans.length > 0 && (
-          <Appear key="orphans" label={copy.subagents}>
-            <Subagents nodes={orphans} />
-          </Appear>
-        )}
-      </AnimatePresence>
-      <li className={s.item}>
-        <button type="button" className={s.hire} onClick={hire}>
-          <span className={s.plus} aria-hidden="true">+</span>
-          {copy.hire}
-        </button>
-      </li>
-    </ul>
+    <>
+      <ul ref={ref} className={s.list} aria-label={copy.chats} onKeyDown={onKeyDown}>
+        <AnimatePresence>
+          {rows.map((r, i) => (
+            <ChatRow
+              key={r.id}
+              row={r}
+              index={entered ? -1 : i}
+              pinned={pins?.includes(r.id) ?? false}
+              pinDisabled={!canPin || (full && !(pins?.includes(r.id) ?? false))}
+              pinFull={full}
+              save={save}
+              failure={failure?.origin === r.id ? failure : undefined}
+              retry={retry}
+              subs={detailed ? (byBot[r.id] ?? NO_SUBS) : NO_SUBS}
+              count={count[r.id] ?? 0}
+            />
+          ))}
+          {detailed && orphans.length > 0 && (
+            <Appear key="orphans" index={entered ? -1 : rows.length}>
+              <div className={s.groupHead}>
+                <h3 id={hintId} className={s.groupTitle}>{copy.otherHelpers}</h3>
+              </div>
+              <Subagents nodes={orphans} labelledBy={hintId} />
+            </Appear>
+          )}
+          {!onlyExec && (
+            <m.li key="hire" layout={reducedMotion ? false : "position"} className={s.item} transition={reduced(motion.card, reducedMotion)}>
+              <HireTile hire={hire} busy={busy} />
+            </m.li>
+          )}
+        </AnimatePresence>
+      </ul>
+      {onlyExec && <EmptyState title={copy.onlyExec} body={copy.onlyExecBody} action={{ label: copy.hire, onClick: hire }} />}
+    </>
   );
 }
 
-/** A list item that fades in and out as Core's lists change (never on first paint). */
-function Appear({ label, children }: { label: string; children: ReactNode }) {
-  const reducedMotion = useReducedMotion();
-  const from = reducedMotion ? { opacity: 0 } : { opacity: 0, y: -4 };
+function HireTile({ hire, busy }: { hire: () => void; busy: boolean }) {
+  const hint = useId();
   return (
-    <m.li layout={!reducedMotion} className={s.item} aria-label={label} initial={from} animate={{ opacity: 1, y: 0 }} exit={from} transition={reduced(motion.card, reducedMotion)}>
+    <button type="button" className={s.hire} onClick={hire} aria-label={copy.hire} aria-describedby={hint} aria-busy={busy || undefined} disabled={busy}>
+      <span className={s.ghost} aria-hidden="true" />
+      <span className={s.who}>
+        <span className={s.hireName}>{copy.hire}</span>
+        <span id={hint} className={s.line}>{copy.hireHint}</span>
+      </span>
+    </button>
+  );
+}
+
+/**
+ * A list item that fades in and moves (never scales: `layout="position"`) as Core's lists
+ * change. `index` staggers a first appearance (-1: at once). Exits fade in 150 ms (DESIGN §7.3).
+ * Reduced motion: fades only, nothing moves.
+ */
+function Appear({ label, index, children }: { label?: string; index: number; children: ReactNode }) {
+  const reducedMotion = useReducedMotion();
+  const from = reducedMotion ? { opacity: 0 } : { opacity: 0, y: -tokens.space.s2 };
+  const enter = reducedMotion ? motion.fade : { ...motion.card, delay: index >= 0 ? stagger(index) : 0 };
+  return (
+    <m.li
+      layout={reducedMotion ? false : "position"}
+      className={s.item}
+      aria-label={label}
+      initial={from}
+      animate={{ opacity: 1, y: 0, transition: enter }}
+      exit={{ opacity: 0, transition: reduced(motion.exit, reducedMotion) }}
+      transition={reduced(motion.card, reducedMotion)}
+    >
       {children}
     </m.li>
   );
 }
 
-function ChatRow({ row, pinned, onPin, subs, count }: { row: BotRow; pinned: boolean; onPin: () => void; subs: SubagentNode[]; count: number | undefined }) {
-  const prefetch = usePrefetchBot(row);
-  const { text, needsYou, last } = useBotActivity(row.id, row.sessionId);
-  const said = text || last || copy.idle;
-  return (
-    <Appear label={row.name}>
-      <div className={s.row}>
-        <Link to="/team/$botId" params={{ botId: row.id }} data-row="" className={s.open} {...prefetch}>
-          <Face name={row.name} body={row.body} color={row.color || tokens.botPalette[0]} state="idle" activity={text} size={tokens.size.faceRow} botId={row.id} />
-          <span className={s.who}>
-            <span className={s.name}>{row.name}</span>
-            <span className={s.line} data-needs={needsYou ? "true" : undefined}>{said}</span>
-          </span>
-          <span className={s.tail}>
-            {count !== undefined && count > 0 && <span className={s.badge} title={copy.helpersLabel(count)}>{copy.helpers(count)}</span>}
-            {needsYou && <span className={s.needs} role="img" aria-label={copy.needsYou} />}
-          </span>
-        </Link>
-        <button type="button" className={s.pin} aria-label={copy.pin(row.name)} aria-pressed={pinned} onClick={onPin}>
-          <PinGlyph filled={pinned} />
-        </button>
-      </div>
-      {subs.length > 0 && <Subagents nodes={subs} />}
-    </Appear>
-  );
+interface RowProps {
+  row: BotRow;
+  index: number;
+  pinned: boolean;
+  pinDisabled: boolean;
+  pinFull: boolean;
+  save: (op: PinOp, origin: string) => void;
+  failure: PinFailure | undefined;
+  retry: () => void;
+  subs: SubagentNode[];
+  count: number;
 }
 
-function Subagents({ nodes }: { nodes: SubagentNode[] }) {
+const ChatRow = memo(function ChatRow({ row, index, pinned, pinDisabled, pinFull, save, failure, retry, subs, count }: RowProps) {
+  const prefetch = usePrefetchBot(row);
+  const act = useBotActivity(row.id, row.sessionId);
+  const offline = useReadiness() === "offline";
+  const reducedMotion = useReducedMotion();
+  const pinRef = useRef<HTMLButtonElement>(null);
+  useNudge(pinRef, failure?.at, reducedMotion);
+  const fullId = useId();
+  const minuteNow = useMinuteNow(act.lastAt !== undefined);
+  const said = act.text || act.last;
+  const when = !act.text && act.lastAt !== undefined ? ago(act.lastAt, minuteNow) : "";
+  const state = liveState(row, act.working, offline);
+  const name = copy.rowLabel([row.name, said, count > 0 ? copy.helpersLabel(count) : "", act.needsYou ? copy.needsYou : ""]);
   return (
-    <ul className={s.subs} aria-label={copy.subagents}>
+    <Appear label={row.name} index={index}>
+      <div className={s.row} data-row-sid={row.sessionId}>
+        <Link to="/team/$botId" params={{ botId: row.id }} data-row="" aria-label={name} className={s.open} {...prefetch}>
+          <NeedsYouGlow on={act.needsYou}>
+            <span aria-hidden="true" className={s.faceArt}>
+              <Face name={row.name} body={row.body} color={row.color || tokens.botPalette[0]} state={state} activity={act.text} size={tokens.size.faceRow} botId={row.id} />
+            </span>
+          </NeedsYouGlow>
+          <span className={s.who} aria-hidden="true">
+            <span className={s.name}>{row.name}</span>
+            <span className={s.line} data-needs={act.needsYou ? "true" : undefined}>{said}</span>
+          </span>
+          <span className={s.tail} aria-hidden="true">
+            {when && <span className={s.time}>{when}</span>}
+            {count > 0 && (
+              <span className={s.badge}>
+                <Sparkle size={tokens.size.spark} strokeWidth={tokens.size.iconStroke} fill="currentColor" />
+                {copy.helpers(count)}
+              </span>
+            )}
+            {act.needsYou && <span className={s.needs} />}
+          </span>
+          {count > 0 && <span className={s.srOnly}>{copy.helpersLabel(count)}</span>}
+        </Link>
+        <button
+          ref={pinRef}
+          type="button"
+          className={s.pin}
+          aria-label={copy.pin(row.name)}
+          aria-pressed={pinned}
+          aria-describedby={pinFull && pinDisabled && !pinned ? fullId : undefined}
+          disabled={pinDisabled}
+          data-pinned={pinned ? "" : undefined}
+          onClick={() => { save((p) => togglePin(p, row.id), row.id); }}
+        >
+          <Pin size={tokens.size.glyph} strokeWidth={tokens.size.iconStroke} fill={pinned ? "currentColor" : "none"} aria-hidden="true" />
+        </button>
+        {pinFull && !pinned && <span id={fullId} className={s.srOnly}>{copy.pinFull}</span>}
+      </div>
+      {failure && <PinAlert failure={failure} retry={retry} onRetry={() => { pinRef.current?.focus(); }} />}
+      <Subagents nodes={subs} />
+    </Appear>
+  );
+});
+
+/**
+ * Always rendered (empty when there are none), so its presence outlives its items: the first
+ * subagent fades in and the last fades out instead of snapping. Named only while it has some.
+ */
+function Subagents({ nodes, labelledBy }: { nodes: SubagentNode[]; labelledBy?: string }) {
+  const named = nodes.length > 0;
+  return (
+    <ul className={s.subs} aria-label={named && !labelledBy ? copy.subagents : undefined} aria-labelledby={named ? labelledBy : undefined}>
       <AnimatePresence initial={false}>
         {nodes.map((n) => (
-          <Appear key={n.id} label={n.title}>
-            <div className={s.sub}>
-              <span className={s.spark} aria-hidden="true">✦</span>
-              <span>{n.title}</span>
-            </div>
-            {n.children.length > 0 && <Subagents nodes={n.children} />}
+          <Appear key={n.id} label={n.title} index={-1}>
+            <SubagentRow node={n} />
+            <Subagents nodes={n.children} />
           </Appear>
         ))}
       </AnimatePresence>
@@ -244,10 +649,16 @@ function Subagents({ nodes }: { nodes: SubagentNode[] }) {
   );
 }
 
-function PinGlyph({ filled }: { filled: boolean }) {
+function SubagentRow({ node }: { node: SubagentNode }) {
+  const now = useSecondNow(node.created !== undefined);
+  const time = node.created !== undefined ? elapsed(now - node.created) : "";
   return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill={filled ? "currentColor" : "none"} stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true">
-      <path d="M9 3h6l-1 6 4 4H6l4-4-1-6ZM12 13v8" />
-    </svg>
+    <Link to="/team/$botId/s/$sessionId" params={{ botId: node.botId ?? EXEC_BOT, sessionId: node.id }} className={s.sub}>
+      <span className={s.spark} aria-hidden="true">
+        <Sparkle size={tokens.size.spark} strokeWidth={tokens.size.iconStroke} fill="currentColor" />
+      </span>
+      <span className={s.subTitle}>{node.title}</span>
+      {time && <span className={s.time}>{time}</span>}
+    </Link>
   );
 }

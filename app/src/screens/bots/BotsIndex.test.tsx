@@ -514,7 +514,7 @@ describe("Team (S03): prefetch and Hire", () => {
   });
 
   it("when Cindro's chat can't be opened, says so with the executive's own name", async () => {
-    const c = core({ bots: [{ ...BOTS[0], name: "Ada" } as Bot, BOTS[1] as Bot] });
+    const c = core({ bots: [{ ...BOTS[0], name: "Ada" }, BOTS[1] as Bot] });
     c.handle("bots.standing", () => ({ error: { code: "unavailable", message: "no" } }));
     renderTeam(c);
     fireEvent.click(await screen.findByRole("button", { name: "Hire a bot" }));
