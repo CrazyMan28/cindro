@@ -357,3 +357,18 @@ export const link = style({
   textUnderlineOffset: vars.size.underline,
   selectors: { "&:focus-visible": focusRing },
 });
+
+/** A secret field (SecureField): masked, spaced digits, a pill like the other inputs. */
+export const secure = style({
+  width: "100%",
+  minHeight: vars.size.control,
+  padding: `0 ${vars.space.s4}`,
+  borderRadius: vars.radius.pill,
+  border: `${vars.size.hairline} solid ${vars.color.controlLine}`,
+  background: vars.color.bg,
+  color: vars.color.fg,
+  fontFamily: vars.font.mono,
+  fontSize: vars.type.body.size,
+  letterSpacing: vars.type.label.tracking,
+  selectors: { "&:focus-visible": focusRing, "&:disabled": { opacity: vars.opacity.disabled } },
+});

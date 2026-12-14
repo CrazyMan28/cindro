@@ -139,7 +139,7 @@ describe("approval cards in the chat (S06)", () => {
     const sheet = await screen.findByRole("dialog", { name: "Confirm on your phone" });
     expect(sheet).toHaveTextContent("fingerprint");
     expect(within(sheet).queryByLabelText("Recovery PIN")).toBeNull();
-    expect(history.location.search).toMatchObject({ approval: "ap_1" });
+    expect(history.location.search).toContain("approval=ap_1");
   });
 
   it("no_approver with a PIN set opens the sheet on the recovery PIN, sends it once and clears the field", async () => {
@@ -219,7 +219,8 @@ describe("approval cards in the chat (S06)", () => {
     act(() => {
       c.emit("approval.requested", { ...APPROVAL, approval_id: "ap_3", question: "Install the tool?" });
     });
-    await screen.findByText("Install the tool?");
+    // The header's activity line says it too: look in the card.
+    await screen.findByText("Install the tool?", { selector: "p" });
     act(() => { c.emit("approval.resolved", { approval_id: "ap_3", session_id: "s_forge", decision: "cancelled", by_device: "policy" }); });
     expect(await screen.findByText("Withdrawn · your rules changed")).toBeInTheDocument();
   });

@@ -200,6 +200,7 @@ export const tokens = {
   "facePinDock": 44,
   "faceRow": 32,
   "faceSub": 20,
+  "approvalSheet": 480,
   "threadRow": 88
  },
  "opacity": {

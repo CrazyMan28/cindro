@@ -6,10 +6,12 @@ import { FileOfferCard } from "../../cards/FileOfferCard";
 import { pages } from "../../copy/strings";
 import { useVirtualList } from "../../services/virtualList";
 import { tokens } from "../../design/tokens";
+import type { ChatCard } from "../../services/approvals";
 import type { Bubble } from "../../services/composer";
 import type { FileOffer } from "../../store/ingest";
 import * as s from "./chat.css";
 import { Message, PendingBubble, StreamingBubble } from "./Message";
+import { CardSlot } from "./CardSlot";
 import { ReplyChips } from "./ReplyChips";
 import { ThinkingBlock } from "./ThinkingBlock";
 import { type Item, restoreAnchor } from "./thread";
@@ -17,6 +19,7 @@ import { type Item, restoreAnchor } from "./thread";
 type Entry =
   | { kind: "item"; key: string; item: Item }
   | { kind: "offer"; key: string; offer: FileOffer }
+  | { kind: "card"; key: string; card: ChatCard }
   | { kind: "pending"; key: string; bubble: Bubble }
   | { kind: "streaming"; key: string; text: string };
 
@@ -29,6 +32,8 @@ export interface ThreadProps {
   working: boolean;
   streaming: string;
   offers: readonly FileOffer[];
+  /** Approvals, questions, their ghosts and receipts (S06), after the rows. */
+  cards: readonly ChatCard[];
   /** What you sent that Core hasn't echoed yet (S05: from the outbox). */
   pending: readonly Bubble[];
   hasOlder: boolean;
@@ -50,10 +55,11 @@ export function Thread(p: ThreadProps) {
     const out: Entry[] = [];
     for (const item of p.items) out.push({ kind: "item", key: item.key, item });
     for (const offer of p.offers) out.push({ kind: "offer", key: `o${offer.file_id}`, offer });
+    for (const card of p.cards) out.push({ kind: "card", key: card.key, card });
     for (const b of p.pending) out.push({ kind: "pending", key: `pending:${b.key}`, bubble: b });
     if (p.streaming) out.push({ kind: "streaming", key: "streaming", text: p.streaming });
     return out;
-  }, [p.items, p.offers, p.pending, p.streaming]);
+  }, [p.items, p.offers, p.cards, p.pending, p.streaming]);
 
   const scroller = useRef<HTMLDivElement>(null);
   const atEnd = useRef(true);
@@ -109,6 +115,8 @@ export function Thread(p: ThreadProps) {
     switch (e.kind) {
       case "offer":
         return <FileOfferCard name={e.offer.name} size={e.offer.size} onSave={() => { p.onSave(e.offer); }} />;
+      case "card":
+        return <CardSlot card={e.card} botName={p.botName} detail={p.detail} />;
       case "pending":
         return <PendingBubble bubble={e.bubble} />;
       case "streaming":

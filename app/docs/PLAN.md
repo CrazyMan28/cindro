@@ -477,7 +477,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
   - **The registry** (`cards/registry.ts`) maps a kind (`approval`, `question`, a session `card` event's `card_type`, a setup kind) to a component; anything unknown renders `NoticeCard` ("<Bot> sent something this app can't show yet", Copy details in Detailed). Cards are pure: props in, handlers in, no fetching. S04's `card` rows go through it.
   - **ApprovalCard** (amber edge):
     - **Header:** the face, "<Bot> wants to", and Core's `question`.
-    - **Body:** Why (`card.why`), a risk chip (Low / Medium / High), and "If you approve…". Approving a standing order means "Cindro starts this on its own, on its schedule, until you pause it." Otherwise the line is built from `card.why` and `card.safer[0]` as "A safer way: …".
+    - **Body:** Why (`card.why`), a risk chip (Low / Medium / High), and "If you approve…". Approving a standing order means "Cindro starts this on its own, each time it's due, until you pause it." (the glossary keeps "schedule" for Routines) Otherwise the line is built from `card.why` and `card.safer[0]` as "A safer way: …".
     - **Technical details** (`what`, `target`, `rule_ids`, `detail.text`): Detailed only, never ids or JSON in Simple.
     - **Scope:** Once · For this task · Always for this, showing only `challenge.scopes`.
     - **Approve**, with the footnote "Your phone will ask for your fingerprint" when a phone has keys. **Deny…** reveals "Tell <Bot> what to change" (≤ 8000 characters, with a counter near the limit).
@@ -510,6 +510,15 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
   - Action history (P07);
   - the X5 Toggle3 waiting state on settings rows (S12/P06);
   - `onboarding.card` setup kinds beyond the registry's fallback (S11).
+- Outcome: built per the build notes.
+  - **Store** (`store/ingest.ts`): `approval.resolved` moves an approval into `resolved` (the last 50, with decision, by, at and the question), `question.resolved` into `answered` (the last 50), `action.updated` keeps `actions` for the ghosts, and `approval.status` (after a `stale`) records the answer that won. Nothing changes on `approval.respond`'s `{}`: a test asserts the card is still live until `approval.resolved`.
+  - **Methods** (`contractA/methods/approvals.ts`): `approval.respond/status/cancel`, `recovery_pin.status/set`, `question.answer`; the deny note's 8000 and the answer's 2000 limits are the app's own.
+  - **Cards** (`src/cards/`): `registry.ts` (`approval`, `question`; anything else is `NoticeCard`), `ApprovalCard` (amber edge, risk chip, Why, "If you approve", a safer way, Technical details in Detailed only, the scope radiogroup only when Core offers more than one, Deny… with a counter from 7500), `QuestionCard` (blue edge, up to 4 options, a free answer), `GhostCards` (`aria-busy`, fill in place), receipts as `ReceiptPill`s. Copy is `cards` in `copy/strings.ts`.
+  - **Flow** (`services/approvals.ts`): the per-approval flow (idle → sending → phone, pin, set_pin or failed) maps Core's refusals as the notes say; the ids this app answered make "Approved once/for this task/always · 10:42" vs "Answered on another device". `chatCards` puts a chat's live cards, ghosts and receipts after its rows (asks with no chat go to the executive's).
+  - **ApprovalSheet** (`screens/overlays/ApprovalSheet.tsx`, `?approval=`): the phone body, Use recovery PIN (wrong PIN, locked until), and Set a recovery PIN (twice, 6 to 12 digits, then approves with it). PIN fields are `ui/SecureField` (uncontrolled; the value is read once from the DOM through a private handle, sent, and cleared; never React state, the store or a log).
+  - **`/y` and `/n`**: `useYesNo` approves once or denies the newest live approval through the same flow; they show in the `/` menu's Commands only while the chat has one, and a whole `/y` or `/n` sends at once rather than picking from the menu.
+  - **Tests:** unit and component (`cards.test.tsx`, `registry.test.ts`, `approvals.flow.test.tsx` on App + FakeCore, store and method tests); contract `tests/contract/approvals.contract.test.ts` (no_approver → PIN set → bad_pin → allow → resolved, then `stale` and `approval.status`; `approval.cancel` → cancelled; a question answered once, then `stale`); live `tests/e2e/approvals.live.spec.ts` (two windows: the mock brain's order_propose → Approve → Use recovery PIN → "Approved" on one and "Answered on another device" on the other; ask_user answered on one closes as "Answered elsewhere" on the other).
+  - Core announces an approval more than once (a re-push), so a wait on `approval.requested` skips ids it already has.
 
 **S07 Jobs, status line and Now**
 - Features: A.jobs-workers (cards), P.job-cards-stop, P.activity-status-line (UI), P.coding-workers (card), A.coding-agents (card), C.jobs-questions-coding (jobs), A.schedules-checkins (Coming up).

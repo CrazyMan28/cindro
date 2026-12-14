@@ -151,6 +151,8 @@ export interface Answered {
   question: string;
   reason: string;
   at: number;
+  /** When this app first saw the question (its clock); `at` when it never saw it asked. */
+  seenAt: number;
   job_id?: string;
 }
 
@@ -162,6 +164,10 @@ export interface Action extends Obj {
   status: string;
   label?: string;
   seenAt: number;
+  /** When this app first heard of the action (its clock): where its ghost sits. */
+  firstSeen: number;
+  /** It waited on an approval at some point (so moving on without one means your rules allowed it). */
+  wasAwaiting: boolean;
 }
 
 export interface Call extends Obj {
@@ -202,7 +208,7 @@ export interface AppState {
 }
 
 /** How many ended records each slice keeps; the oldest go first. Live ones are never dropped. */
-export const KEEP = { endedCalls: 20, endedJobs: 50, settledSecurity: 20, resolvedApprovals: 50 } as const;
+export const KEEP = { endedCalls: 20, endedJobs: 50, settledSecurity: 20, resolvedApprovals: 50, answeredQuestions: 50 } as const;
 
 export type Input =
   | { type: "event"; event: CoreEvent; at: number }
@@ -521,6 +527,61 @@ function toQuestion(d: unknown, at: number, prev?: Question): Question | undefin
   return { ...d, question_id: id, session_id: str(d.session_id) ?? "", question: str(d.question) ?? "", options: strs(d.options), seenAt: prev?.seenAt ?? at };
 }
 
+/**
+ * An approval is over: it leaves the pending slice and is kept as a receipt (S06), with the
+ * question this app saw (or "" when it never saw the ask). A withdrawal is `cancelled` by `policy`.
+ */
+function resolveApproval(st: AppState, id: string, decision: string, by: string, sessionId: string | undefined, at: number): AppState {
+  const prev = st.approvals[id];
+  const receipt: Resolved = {
+    approval_id: id,
+    session_id: prev?.session_id ?? sessionId ?? "",
+    question: prev?.question ?? "",
+    decision,
+    by,
+    at,
+    seenAt: prev?.seenAt ?? at,
+  };
+  const out = slice(st, "resolved", put(st.resolved, id, receipt));
+  return securityResolved(slice(out, "approvals", drop(out.approvals, id)), id, decision, at);
+}
+
+/** A question is over (answered here or elsewhere, replaced, gone): kept so its card can say so. */
+function resolveQuestion(st: AppState, id: string, d: Obj, at: number): AppState {
+  const prev = st.questions[id];
+  const done: Answered = {
+    question_id: id,
+    session_id: prev?.session_id ?? str(d.session_id) ?? "",
+    question: prev?.question ?? "",
+    reason: str(d.reason) ?? "",
+    at,
+    seenAt: prev?.seenAt ?? at,
+  };
+  const job = prev?.job_id ?? str(d.job_id);
+  if (job) done.job_id = job;
+  const out = slice(st, "answered", put(st.answered, id, done));
+  return slice(out, "questions", drop(out.questions, id));
+}
+
+function toAction(d: Obj, at: number, prev?: Action): Action | undefined {
+  const id = str(d.action_id);
+  const status = str(d.status);
+  if (!id || !status) return undefined;
+  const a: Action = {
+    ...d,
+    action_id: id,
+    session_id: str(d.session_id) ?? "",
+    status,
+    seenAt: at,
+    firstSeen: prev?.firstSeen ?? at,
+    wasAwaiting: prev?.wasAwaiting === true || status === "awaiting_approval",
+  };
+  const ap = str(d.approval_id);
+  if (ap) a.approval_id = ap;
+  else delete a.approval_id;
+  return a;
+}
+
 function toCall(d: unknown, at: number): Call | undefined {
   if (!isObj(d)) return undefined;
   const id = str(d.call_id);
@@ -668,7 +729,7 @@ function onEvent(st: AppState, e: CoreEvent, at: number): AppState {
     }
     case "approval.resolved": {
       const id = str(d.approval_id);
-      return id ? securityResolved(slice(st, "approvals", drop(st.approvals, id)), id, str(d.decision), at) : st;
+      return id ? resolveApproval(st, id, str(d.decision) ?? "", str(d.by_device) ?? "", str(d.session_id), at) : st;
     }
     case "question.asked": {
       const q = toQuestion(d, at);
@@ -676,7 +737,11 @@ function onEvent(st: AppState, e: CoreEvent, at: number): AppState {
     }
     case "question.resolved": {
       const id = str(d.question_id);
-      return id ? slice(st, "questions", drop(st.questions, id)) : st;
+      return id ? resolveQuestion(st, id, d, at) : st;
+    }
+    case "action.updated": {
+      const a = toAction(d, at, st.actions[str(d.action_id) ?? ""]);
+      return a ? slice(st, "actions", put(st.actions, a.action_id, a)) : st;
     }
     case "phone.call.changed": {
       const c = toCall(d, at);
@@ -712,6 +777,13 @@ function onResult(st: AppState, method: string, params: unknown, result: unknown
     }
     case "question.list":
       return questionList(st, params, result, at);
+    case "approval.status": {
+      // Read after a `stale` (S06): Core says how it ended; pending changes nothing.
+      const r = isObj(result) ? result : undefined;
+      const id = str(r?.approval_id);
+      const state = str(r?.state);
+      return id && state && state !== "pending" ? resolveApproval(st, id, state, "", undefined, at) : st;
+    }
     case "phone.calls.list":
       return callsList(st, result, at);
     default: {
@@ -735,6 +807,8 @@ function capped(prev: AppState, next: AppState): AppState {
   if (next.jobs !== prev.jobs) out = slice(out, "jobs", capEnded(next.jobs, (j) => !j.active, (j) => j.seenAt, KEEP.endedJobs));
   if (next.calls !== prev.calls) out = slice(out, "calls", capEnded(next.calls, (c) => c.state === "ended", (c) => c.seenAt, KEEP.endedCalls));
   if (next.security !== prev.security) out = slice(out, "security", capEnded(next.security, (c) => c.state !== "awaiting", (c) => c.settledAt ?? 0, KEEP.settledSecurity));
+  if (next.resolved !== prev.resolved) out = slice(out, "resolved", capEnded(next.resolved, () => true, (r) => r.at, KEEP.resolvedApprovals));
+  if (next.answered !== prev.answered) out = slice(out, "answered", capEnded(next.answered, () => true, (q) => q.at, KEEP.answeredQuestions));
   return out;
 }
 

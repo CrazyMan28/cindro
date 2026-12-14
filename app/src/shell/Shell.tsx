@@ -3,6 +3,7 @@
  * the columns, and lays out the bars around the routed page. /setup hides the bars.
  */
 import { Outlet } from "@tanstack/react-router";
+import { ApprovalSheet } from "../screens/overlays/ApprovalSheet";
 import { useState } from "react";
 import { ActivityRail } from "./ActivityRail";
 import { AskBar } from "./AskBar";
@@ -43,6 +44,7 @@ export function Shell() {
         </div>
         {compact && <BottomBar />}
         <Toaster />
+        <ApprovalSheet compact={compact} />
         {/* Open sheets and dialogs render here, after every bar, so they sit above them all. */}
         <div ref={setHost} data-region="layers" />
       </div>

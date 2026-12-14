@@ -8,10 +8,10 @@ import { z } from "zod";
 import { defineMethod } from "../registry";
 
 /** The app's own limits (Core took an 8001-character note; the question tool caps answers). */
-export const NOTE_MAX = 0;
-export const ANSWER_MAX = 0;
+export const NOTE_MAX = 8000;
+export const ANSWER_MAX = 2000;
 /** Core's `recovery_pin.set` and `approval.respond` take 6 to 12 digits. */
-export const PIN_PATTERN = /$^/;
+export const PIN_PATTERN = /^\d{6,12}$/;
 
 export const approvalRespond = defineMethod(
   "approval.respond",

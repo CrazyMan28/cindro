@@ -11,6 +11,7 @@ import { tokens } from "../../design/tokens";
 import { Face } from "../../face/Face";
 import { clientFaceState } from "../../face/faceState";
 import { Ready } from "../../routes/pages";
+import { useChatCards, useYesNo } from "../../services/approvals";
 import { useBotActivity, useBotRows } from "../../services/bots";
 import {
   sessionRows,
@@ -24,6 +25,7 @@ import {
 } from "../../services/chat";
 import { useBubbles, useSendMessage } from "../../services/composer";
 import { useConnection, useReadiness } from "../../services/services";
+import { useUrlLayer } from "../../shell/urlLayer";
 import * as s from "./chat.css";
 import { Composer } from "./Composer";
 import { ModelChip } from "./ModelChip";
@@ -64,6 +66,9 @@ function Space({ botId, sessionId }: { botId: string; sessionId: string | undefi
   const reply = useSendMessage(sid, lastSeq, working);
   const faceState = clientFaceState(working ? "working" : (row?.faceState ?? "idle"), { offline: state !== "connected" });
   const isExec = row?.kind === "executive";
+  const chatCards = useChatCards({ sid, botId, isExec });
+  const approvalSheet = useUrlLayer("approval");
+  const yesNo = useYesNo(chatCards, approvalSheet.open);
   const t = pages.chat;
   return (
     <div className={s.space}>
@@ -96,6 +101,7 @@ function Space({ botId, sessionId }: { botId: string; sessionId: string | undefi
         working={working}
         streaming={session?.streaming ?? ""}
         offers={session?.offers ?? []}
+        cards={chatCards}
         pending={pending}
         hasOlder={session?.hasOlder === true}
         loadingOlder={feed.loadingOlder}
@@ -104,7 +110,7 @@ function Space({ botId, sessionId }: { botId: string; sessionId: string | undefi
         onSave={(o) => { save(o.file_id, o.name); }}
         caughtUp={caughtUp}
       />
-      <Composer sid={sid} botId={botId} name={name} working={working} model={model.model} lastSeq={lastSeq} stop={stop} />
+      <Composer sid={sid} botId={botId} name={name} working={working} model={model.model} lastSeq={lastSeq} stop={stop} yesNo={yesNo} />
     </div>
   );
 }

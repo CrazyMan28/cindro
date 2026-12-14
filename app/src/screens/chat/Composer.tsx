@@ -20,13 +20,14 @@ import {
   useSwitchBrain,
   useDraft,
 } from "../../services/composer";
+import type { YesNo } from "../../services/approvals";
 import { haptic } from "../../services/haptics";
 import { MAX_IMAGES, prepareImage, type PreparedImage } from "../../services/images";
 import { useToasts } from "../../services/services";
 import { IntentChip } from "../../ui/IntentChip";
 import { AttachmentChips } from "./AttachmentChips";
 import * as s from "./chat.css";
-import { isImeEnter, parseSlash, slashGroups, slashOptionId, type SlashItem } from "./slash";
+import { isImeEnter, parseSlash, slashGroups, slashOptionId, yesNoWord, type SlashItem } from "./slash";
 import { SlashMenu } from "./SlashMenu";
 
 interface Props {
@@ -40,6 +41,8 @@ interface Props {
   /** The chat's last seq: a send's echo is a user message after it. */
   lastSeq: number;
   stop: () => void;
+  /** `/y` and `/n` (S06): the newest live approval in this chat, when there is one. */
+  yesNo?: YesNo | undefined;
 }
 
 /** The menu: open on a bare `/word`, or from Commands / Switch; `only` shows one group. */
@@ -47,7 +50,7 @@ interface Menu { only?: "brains" }
 
 const SLASH_WORD = /^\/(\S*)$/;
 
-export function Composer({ sid, botId, name, working, model, lastSeq, stop }: Props) {
+export function Composer({ sid, botId, name, working, model, lastSeq, stop, yesNo }: Props) {
   const t = pages.chat.composer;
   const navigate = useNavigate();
   const { show } = useToasts();
@@ -81,9 +84,9 @@ export function Composer({ sid, botId, name, working, model, lastSeq, stop }: Pr
   const filter = forced ? "" : (word?.[1] ?? "");
   const groups = useMemo(() => {
     if (!open) return [];
-    const all = slashGroups(sources, filter);
+    const all = slashGroups(sources, filter, yesNo !== undefined);
     return only === "brains" ? all.filter((g) => g.name === pages.chat.slash.brains) : all;
-  }, [open, only, sources, filter]);
+  }, [open, only, sources, filter, yesNo]);
   const items = useMemo(() => groups.flatMap((g) => g.items), [groups]);
   const active = items.length > 0 ? items[Math.min(activeIndex, items.length - 1)] : undefined;
 
@@ -141,6 +144,12 @@ export function Composer({ sid, botId, name, working, model, lastSeq, stop }: Pr
   const submit = () => {
     const body = text.trim();
     if (!body && images.length === 0) return;
+    const answer = images.length === 0 && yesNo ? yesNoWord(body) : undefined;
+    if (yesNo && answer) {
+      yesNo[answer]();
+      clear();
+      return;
+    }
     const action = images.length === 0 ? parseSlash(body, sources) : { kind: "text" as const };
     if (action.kind === "text") sendMessage(body, images);
     else runSlash(action);
@@ -163,7 +172,9 @@ export function Composer({ sid, botId, name, working, model, lastSeq, stop }: Pr
       }
       if (e.key === "Enter" && !e.shiftKey && active && !isImeEnter(e.nativeEvent)) {
         e.preventDefault();
-        pick(active);
+        // A whole `/y` or `/n` answers the approval at once; anything else picks from the menu.
+        if (yesNo && yesNoWord(text.trim())) submit();
+        else pick(active);
         return;
       }
     }
