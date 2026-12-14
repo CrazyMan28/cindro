@@ -6,6 +6,7 @@
 import { globalStyle, keyframes, style } from "@vanilla-extract/css";
 import { vars } from "../../design/theme.css";
 import { tokens } from "../../design/tokens";
+import { Z } from "../../shell/layout";
 import { FLOAT_CLEARANCE } from "../../shell/shell.css";
 import * as ui from "../../ui/ui.css";
 
@@ -127,7 +128,7 @@ export const faceGlow = style({
     "&[data-glow]::before": {
       content: '""',
       position: "absolute",
-      zIndex: -1,
+      zIndex: Z.under,
       inset: `calc(-1 * ${vars.space.s1})`,
       borderRadius: vars.radius.pill,
       background: vars.color.terraDim,
