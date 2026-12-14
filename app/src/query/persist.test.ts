@@ -3,9 +3,10 @@
  * so an offline app shows "From N min ago" views; the vault, secrets, sign-ins and the Activity
  * record are never written.
  */
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
-import { fromAgo, memoryPersistStore, persistQueryCache, PERSIST_MAX_AGE_MS, restoreQueryCache, shouldPersist } from "./persist";
+import { qk } from "./keys";
+import { fromAgo, memoryPersistStore, NEVER_PERSIST, PERSIST_ROOTS, persistQueryCache, PERSIST_MAX_AGE_MS, restoreQueryCache, shouldPersist, type PersistStore } from "./persist";
 
 const client = () => new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
 
@@ -65,6 +66,109 @@ describe("persist and restore", () => {
     const b = client();
     expect(restoreQueryCache(b, memoryPersistStore(raw), { now: () => 1 }).restored).toBe(1);
     expect(b.getQueryData(["vault"])).toBeUndefined();
+  });
+});
+
+describe("every query key root is decided (persist or never)", () => {
+  it("each qk root is in exactly one of PERSIST_ROOTS and NEVER_PERSIST", () => {
+    for (const name of Object.keys(qk) as (keyof typeof qk)[]) {
+      const root = qk[name]()[0];
+      expect(PERSIST_ROOTS.has(root) !== NEVER_PERSIST.has(root), `${name} → ${root}`).toBe(true);
+    }
+  });
+
+  it("is an allowlist: a root nobody listed is never written", () => {
+    expect(shouldPersist(["somethingNew"])).toBe(false);
+    expect(shouldPersist([])).toBe(false);
+    expect(shouldPersist([42])).toBe(false);
+  });
+
+  it("names only real roots as never-persisted", () => {
+    const roots = new Set(Object.values(qk).map((k) => k()[0]));
+    for (const r of NEVER_PERSIST) expect(roots.has(r as never), r).toBe(true);
+  });
+});
+
+describe("a restored cache refreshes once Core is back", () => {
+  it("restored queries are marked stale, so the first observer refetches them", async () => {
+    const a = client();
+    a.setQueryData(["bots"], [{ id: "exec" }]);
+    const raw = JSON.stringify({ v: 1, savedAt: 0, state: { queries: a.getQueryCache().getAll().map((q) => ({ queryKey: q.queryKey, queryHash: q.queryHash, state: q.state })), mutations: [] } });
+    const b = client();
+    restoreQueryCache(b, memoryPersistStore(raw), { now: () => 1 });
+    expect(b.getQueryData(["bots"])).toEqual([{ id: "exec" }]);
+    const queryFn = vi.fn(() => Promise.resolve([{ id: "exec" }, { id: "forge" }]));
+    const off = new QueryObserver(b, { queryKey: ["bots"], queryFn, staleTime: Infinity }).subscribe(() => undefined);
+    await vi.waitFor(() => { expect(queryFn).toHaveBeenCalledOnce(); });
+    off();
+  });
+});
+
+describe("a bad save never stops the app from starting", () => {
+  const saved = (queries: unknown[]) => memoryPersistStore(JSON.stringify({ v: 1, savedAt: 0, state: { queries, mutations: [] } }));
+  const good = { queryKey: ["bots"], queryHash: '["bots"]', state: { data: [], dataUpdatedAt: 1, status: "success", fetchStatus: "idle", error: null, errorUpdatedAt: 0, errorUpdateCount: 0, dataUpdateCount: 1, fetchFailureCount: 0, fetchFailureReason: null, fetchMeta: null, isInvalidated: false } };
+
+  it.each([
+    ["an empty entry", [{}]],
+    ["a null entry", [null]],
+    ["an entry with no hash or state", [{ queryKey: ["bots"] }]],
+    ["a key that is not an array", [{ ...good, queryKey: "bots" }]],
+    ["a hash that is not a string", [{ ...good, queryHash: 7 }]],
+    ["a state that is not an object", [{ ...good, state: "x" }]],
+    ["a state that did not succeed", [{ ...good, state: { ...good.state, status: "error" } }]],
+  ])("%s is skipped, the good ones restored", (_name, bad) => {
+    const store = saved([...bad, good]);
+    const b = client();
+    expect(() => restoreQueryCache(b, store, { now: () => 1 })).not.toThrow();
+    expect(b.getQueryData(["bots"])).toEqual([]);
+  });
+
+  it("a store that throws on load reads as no save, and is cleared", () => {
+    const clear = vi.fn();
+    const store: PersistStore = { load: () => { throw new Error("denied"); }, save: vi.fn(), clear };
+    expect(restoreQueryCache(client(), store, { now: () => 1 })).toEqual({ restored: 0 });
+    expect(clear).toHaveBeenCalled();
+  });
+
+  it("a store that throws on clear too still starts", () => {
+    const store: PersistStore = { load: () => "{nope", save: vi.fn(), clear: () => { throw new Error("denied"); } };
+    expect(restoreQueryCache(client(), store, { now: () => 1 })).toEqual({ restored: 0 });
+  });
+});
+
+describe("the save is flushed when the window goes away", () => {
+  it("pagehide writes at once instead of waiting for the throttle", () => {
+    vi.useFakeTimers();
+    try {
+      const store = memoryPersistStore();
+      const target = new EventTarget();
+      const a = client();
+      const stop = persistQueryCache(a, store, { throttleMs: 60_000, leave: target });
+      a.setQueryData(["bots"], [{ id: "exec" }]);
+      expect(store.load()).toBeNull();
+      target.dispatchEvent(new Event("pagehide"));
+      expect(store.load()).toContain("exec");
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a hidden window flushes too; nothing pending writes nothing", () => {
+    const store = memoryPersistStore();
+    const save = vi.spyOn(store, "save");
+    const target = new EventTarget();
+    const a = client();
+    const stop = persistQueryCache(a, store, { throttleMs: 60_000, leave: target, hidden: () => true });
+    target.dispatchEvent(new Event("visibilitychange"));
+    expect(save).not.toHaveBeenCalled();
+    a.setQueryData(["bots"], [{ id: "exec" }]);
+    target.dispatchEvent(new Event("visibilitychange"));
+    expect(save).toHaveBeenCalledOnce();
+    stop();
+    a.setQueryData(["bots"], []);
+    target.dispatchEvent(new Event("pagehide"));
+    expect(save).toHaveBeenCalledOnce();
   });
 });
 

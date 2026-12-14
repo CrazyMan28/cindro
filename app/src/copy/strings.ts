@@ -6,6 +6,8 @@ export const ui = {
   thisWill: (effect: string) => `This will: ${effect}`,
   holdToConfirm: "Hold to confirm",
   holdCountdown: (seconds: string) => `Hold · ${seconds} s`,
+  /** STOP's count while held under reduced motion, in the word's place. */
+  holdSeconds: (seconds: string) => `${seconds} s`,
   waitingForFingerprint: "Waiting for your fingerprint",
   loading: "Loading",
   stillLoading: "Still loading · cindro-core is slow",
@@ -46,6 +48,8 @@ export const shell = {
   inboxNeedsYou: (n: number) => `Inbox, ${String(n)} needs you`,
   ask: "Ask",
   askPlaceholder: "Ask or tell Cindro anything",
+  /** The top bar's ask on medium widths. */
+  askShort: "Ask Cindro",
   stop: "STOP",
   cindro: "Cindro",
   close: "Close",
@@ -54,6 +58,8 @@ export const shell = {
   connecting: "Connecting…",
   reconnecting: "Reconnecting…",
   reconnectingIn: (s: number) => `Reconnecting in ${String(s)} s`,
+  /** The phone strip's shorter line. */
+  reconnectingShort: (s: number) => `Reconnecting · ${String(s)} s`,
   waiting: (n: number) => ` · ${String(n)} waiting`,
   retryNow: "Retry now",
   keyRefused: "Key not accepted",
@@ -65,7 +71,7 @@ export const shell = {
   stopped: "Stopped everything",
   stopFailed: "Couldn't stop. Try again.",
   side: { title: "Now", empty: "Live work and what each bot is doing show up here." },
-  working: (n: number) => (n === 1 ? "1 bot working" : `${String(n)} bots working`),
+  working: (n: number) => (n === 1 ? "1 task running" : `${String(n)} tasks running`),
   sheetTiles: {
     you: { title: "You", hint: "Name, voice, theme, quiet hours" },
     connected: { title: "Connected", hint: "Accounts, tools, devices, phone" },
@@ -82,18 +88,24 @@ export const freshness = {
   days: (n: number) => (n === 1 ? "From 1 day ago" : `From ${String(n)} days ago`),
 } as const;
 
-/** The places (PLAN F09): frames M1 fills in. */
+/**
+ * The places (PLAN F09): frames M1 fills in. A page claims nothing before Core has said it (X9),
+ * and every empty state has one next step (DESIGN §0 rule 4).
+ */
 export const pages = {
   home: {
     title: "Today",
     lede: "What needs you, what's happening and what's next.",
-    sections: [
-      { title: "Needs you", empty: "Nothing needs you right now." },
-      { title: "Happening now", empty: "No work running." },
-      { title: "Coming up", empty: "Nothing scheduled." },
-    ],
+    needsYou: { title: "Needs you", empty: "Nothing needs you right now." },
+    happening: { title: "Happening now", empty: "No work running." },
+    comingUp: { title: "Coming up", empty: "Routines, reminders and briefings show here." },
+    waiting: (n: number) => (n === 1 ? "1 thing needs you" : `${String(n)} things need you`),
   },
-  team: { title: "Team", lede: "Your bots, what each one is doing, and their chats." },
+  team: {
+    title: "Team",
+    lede: "Your bots, what each one is doing, and their chats.",
+    empty: { title: "Meet your team", body: "Ask Cindro to add a bot or change what one does." },
+  },
   bot: { title: "Bot", lede: "This bot's chat, its work and its settings." },
   chat: { title: "Chat", lede: "A side chat with this bot." },
   task: { title: "Task", lede: "Watch the work up close." },
@@ -104,9 +116,22 @@ export const pages = {
       updates: "What finished and what changed.",
       messages: "Messages from your bots.",
     },
+    empty: {
+      "needs-you": "Nothing needs you",
+      updates: "Nothing new",
+      messages: "No messages yet",
+    },
+    /** Things wait but this frame can't list them yet: Cindro can walk the user through them. */
+    waitingBody: "Ask Cindro to go through them with you.",
   },
   setup: { title: "Set up Cindro", lede: "Let's get Cindro ready." },
   connect: { title: "Connect to Cindro Core", lede: "Pair this app with Cindro Core on your computer." },
+  actions: {
+    ask: "Ask Cindro",
+    giveTask: "Give Cindro a task",
+    openInbox: "Open Inbox",
+    backToToday: "Back to Today",
+  },
 } as const;
 
 /**

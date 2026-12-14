@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "Main window. Least privilege: only the permissions the app uses. F04: listen for link events and states, and the three link commands. F05: the four device-link commands. F06: link_send, link_watch and the three outbox commands. F12: link_frames and link_frames_ack.",
+  "description": "Main window. Least privilege: only the permissions the app uses. F04: listen for link events and states, and the three link commands. F05: the four device-link commands. F06: link_send, link_watch and the three outbox commands. F11: the launch flags and instance_ready (launches forwarded by a second start). F12: link_frames and link_frames_ack.",
   "windows": [
     "main"
   ],
@@ -26,6 +26,8 @@
     "allow-device-pair",
     "allow-device-connect",
     "allow-device-call",
-    "allow-device-close"
+    "allow-device-close",
+    "allow-launch-flags",
+    "allow-instance-ready"
   ]
 }

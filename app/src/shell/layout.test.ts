@@ -72,8 +72,8 @@ describe("bars, slots and sheets", () => {
     expect(layout(1440, { screen: "setup" })).toMatchObject({ bar: "none", columns: [{ name: "center", width: 1440 }] });
     expect(layout(390, { screen: "setup" }).bar).toBe("none");
   });
-  it("bar heights: top 48, bottom 64", () => {
-    expect(layout(1280, { screen: "home" }).barHeight).toBe(48);
+  it("bar heights: top 56, bottom 64", () => {
+    expect(layout(1280, { screen: "home" }).barHeight).toBe(56);
     expect(layout(390, { screen: "home" }).barHeight).toBe(64);
   });
   it("the Dock (540) is exactly the compact layout (BRIEF: one look everywhere)", () => {

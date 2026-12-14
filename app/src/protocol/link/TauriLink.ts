@@ -3,21 +3,14 @@
  * config dir and holds the socket; this side only sends method names and params, and hears
  * events and link state back. Nothing secret ever crosses into the webview.
  */
+import type { TauriIpc } from "../../native/ipc";
 import type { CoreError } from "../contractA/errors";
 import type { OutboxItem, OutboxMessage } from "../outbox";
 import { SubscriptionUnion, type SeqMap } from "../resume";
 import { asCoreError, BaseLink, LINK_STATES, type CoreEvent, type LinkState, type Params } from "./CoreLink";
 import { offlineSecure, type SendOutcome } from "./localResume";
 
-export interface TauriIpc {
-  invoke(cmd: string, args?: Record<string, unknown>): Promise<unknown>;
-  listen(event: string, fn: (e: { payload: unknown }) => void): Promise<() => void>;
-  /**
-   * F12: a Tauri `Channel` whose messages are the raw binary frames Rust passes on (passed to
-   * `link_frames`). Without it the link gets no frames.
-   */
-  channel?(onMessage: (data: ArrayBuffer) => void): unknown;
-}
+export type { TauriIpc };
 
 export const LINK_EVENT = "link://event";
 export const LINK_STATE = "link://state";
@@ -39,7 +32,7 @@ function asOutcome(v: unknown, fallback: string): SendOutcome {
 /** What Rust sends on `link://state` and returns from `link_connect` (src-tauri/src/link/tauri_cmds.rs). */
 export interface LinkStatePayload {
   state: LinkState;
-  /** Set with `offline` while the Rust loop waits to reconnect. */
+  /** Set while the Rust loop waits to reconnect (`offline`) or for the admin key to appear. */
   retryInMs?: number;
   /** Reconnects scheduled since the link was last connected. */
   attempt?: number;

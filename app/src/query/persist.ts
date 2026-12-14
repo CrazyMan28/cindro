@@ -1,18 +1,50 @@
 /**
- * The Query cache persister (ARCHITECTURE 5.2, PLAN F09). The cache is saved (throttled) and
- * restored at the next start, so an offline app still shows its last views, marked "From N min
- * ago" from each query's own `dataUpdatedAt`. Secrets, the vault, sign-ins and the Activity
- * record are never written, and never restored even if a bad save holds them.
+ * The Query cache persister (ARCHITECTURE 5.2, PLAN F09). The cache is saved (throttled, and at
+ * once when the window goes away) and restored at the next start, so an offline app still shows
+ * its last views, marked "From N min ago" from each query's own `dataUpdatedAt`. A restored view
+ * is stale: the first screen that reads it refetches once Core answers.
+ *
+ * Only the roots in PERSIST_ROOTS are written (an allowlist): sign-ins (`auth`) are never written,
+ * and nor is any root nobody listed (the vault, secrets and the Activity record, when their units
+ * add them). A bad save is skipped entry by entry, never trusted, and never stops the start.
  */
 import { dehydrate, hydrate, type DehydratedState, type QueryClient } from "@tanstack/react-query";
 import { freshness } from "../copy/strings";
+import type { qk } from "./keys";
 
 /** Bumped when the saved shape changes; an older save is dropped. */
 const VERSION = 1;
 export const PERSIST_MAX_AGE_MS = 7 * 24 * 3_600_000;
 export const PERSIST_THROTTLE_MS = 1000;
-/** Query key roots that never leave memory. */
-export const NEVER_PERSIST: ReadonlySet<string> = new Set(["vault", "secrets", "auth", "activity"]);
+
+type Root = ReturnType<(typeof qk)[keyof typeof qk]>[0];
+/** Every query key root, decided: true is saved, false never leaves memory. A new root must be added here. */
+const DECIDED: Record<Root, boolean> = {
+  bots: true,
+  devices: true,
+  policy: true,
+  models: true,
+  memory: true,
+  notes: true,
+  prefs: true,
+  profile: true,
+  mode: true,
+  proactive: true,
+  workspace: true,
+  jobs: true,
+  coding: true,
+  desktop: true,
+  onboarding: true,
+  phone: true,
+  manifest: true,
+  tui: true,
+  auth: false,
+};
+const roots = (keep: boolean) => new Set(Object.entries(DECIDED).filter(([, v]) => v === keep).map(([k]) => k));
+/** The query key roots that are saved. Anything else stays in memory. */
+export const PERSIST_ROOTS: ReadonlySet<string> = roots(true);
+/** The roots decided never to leave memory (sign-ins). Roots not in either set are not saved either. */
+export const NEVER_PERSIST: ReadonlySet<string> = roots(false);
 
 export interface PersistStore {
   load(): string | null;
@@ -27,7 +59,7 @@ interface Saved {
 }
 
 export function shouldPersist(key: readonly unknown[]): boolean {
-  return !(typeof key[0] === "string" && NEVER_PERSIST.has(key[0]));
+  return typeof key[0] === "string" && PERSIST_ROOTS.has(key[0]);
 }
 
 export function memoryPersistStore(initial: string | null = null): PersistStore {
@@ -58,25 +90,72 @@ function parse(raw: string): Saved | undefined {
   }
 }
 
-export function restoreQueryCache(client: QueryClient, store: PersistStore, opts: { now?: () => number } = {}): { restored: number } {
-  const now = opts.now ?? Date.now;
-  const raw = store.load();
-  if (raw === null) return { restored: 0 };
-  const saved = parse(raw);
-  if (!saved || saved.v !== VERSION || now() - saved.savedAt > PERSIST_MAX_AGE_MS) {
-    store.clear();
-    return { restored: 0 };
-  }
-  const queries = saved.state.queries.filter((q) => shouldPersist(q.queryKey));
-  hydrate(client, { queries, mutations: [] });
-  return { restored: queries.length };
+type SavedQuery = DehydratedState["queries"][number];
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** One saved query, checked before hydrate ever sees it: a key, a hash, and a state that succeeded. */
+function validQuery(q: unknown): q is SavedQuery {
+  return (
+    isObj(q) &&
+    Array.isArray(q.queryKey) &&
+    typeof q.queryHash === "string" &&
+    isObj(q.state) &&
+    q.state.status === "success" &&
+    typeof q.state.dataUpdatedAt === "number" &&
+    shouldPersist(q.queryKey)
+  );
 }
 
-export function persistQueryCache(client: QueryClient, store: PersistStore, opts: { throttleMs?: number; now?: () => number } = {}): () => void {
+const quietly = (fn: () => void) => {
+  try {
+    fn();
+  } catch {
+    // A refused store: the app still starts, from memory.
+  }
+};
+
+export function restoreQueryCache(client: QueryClient, store: PersistStore, opts: { now?: () => number } = {}): { restored: number } {
+  const now = opts.now ?? Date.now;
+  try {
+    const raw = store.load();
+    if (raw === null) return { restored: 0 };
+    const saved = parse(raw);
+    if (!saved || saved.v !== VERSION || now() - saved.savedAt > PERSIST_MAX_AGE_MS) {
+      quietly(() => { store.clear(); });
+      return { restored: 0 };
+    }
+    const queries = (saved.state.queries as unknown[]).filter(validQuery);
+    hydrate(client, { queries, mutations: [] });
+    // A restored view is from an earlier run: stale, so the first screen that reads it refetches
+    // (staleTime is Infinity and the first connect invalidates nothing, F08).
+    for (const q of queries) void client.invalidateQueries({ queryKey: q.queryKey, exact: true, refetchType: "none" });
+    return { restored: queries.length };
+  } catch {
+    quietly(() => { store.clear(); });
+    return { restored: 0 };
+  }
+}
+
+export interface PersistOpts {
+  throttleMs?: number;
+  now?: () => number;
+  /** Where `pagehide` and `visibilitychange` fire (the window); none in a non-browser runtime. */
+  leave?: EventTarget | null;
+  /** Whether the page is hidden now (for `visibilitychange`). */
+  hidden?: () => boolean;
+}
+
+const browserLeave = (): EventTarget | null => (typeof window === "undefined" ? null : window);
+const browserHidden = () => typeof document !== "undefined" && document.visibilityState === "hidden";
+
+export function persistQueryCache(client: QueryClient, store: PersistStore, opts: PersistOpts = {}): () => void {
   const throttleMs = opts.throttleMs ?? PERSIST_THROTTLE_MS;
   const now = opts.now ?? Date.now;
+  const leave = opts.leave === undefined ? browserLeave() : opts.leave;
+  const hidden = opts.hidden ?? browserHidden;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const write = () => {
+    if (timer !== undefined) clearTimeout(timer);
     timer = undefined;
     const state = dehydrate(client, {
       shouldDehydrateQuery: (q) => q.state.status === "success" && shouldPersist(q.queryKey),
@@ -92,8 +171,15 @@ export function persistQueryCache(client: QueryClient, store: PersistStore, opts
     if (e.type !== "updated" && e.type !== "added" && e.type !== "removed") return;
     timer ??= setTimeout(write, throttleMs);
   });
+  // Closing or hiding the window flushes a pending save at once (the throttle may never fire).
+  const flush = () => { if (timer !== undefined) write(); };
+  const onVisibility = () => { if (hidden()) flush(); };
+  leave?.addEventListener("pagehide", flush);
+  leave?.addEventListener("visibilitychange", onVisibility);
   return () => {
     off();
+    leave?.removeEventListener("pagehide", flush);
+    leave?.removeEventListener("visibilitychange", onVisibility);
     if (timer !== undefined) clearTimeout(timer);
     timer = undefined;
   };

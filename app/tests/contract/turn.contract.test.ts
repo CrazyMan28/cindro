@@ -7,9 +7,11 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import "../../src/protocol/contractA/methods/core";
 import { WsLink } from "../../src/protocol/link/WsLink";
 import { startJarvisd, type Jarvisd } from "./harness/jarvisd";
+import { trackFailures } from "./harness/failures";
 import { startMockBrain, type MockBrain } from "./harness/mockBrain";
 import { allowWithPin, apiChat, history, untilCalled, untilEvent } from "./harness/session";
 
+const failed = trackFailures();
 let d: Jarvisd | undefined;
 let brain: MockBrain | undefined;
 let link: WsLink | undefined;
@@ -42,7 +44,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   link?.close();
-  await d?.stop();
+  await d?.stop({ failed: failed() });
   await brain?.close();
 });
 
@@ -64,10 +66,12 @@ describe("a full scripted turn against live jarvisd", () => {
     const qid = String(asked.question_id);
     await expect(link.callRaw("question.answer", { question_id: qid, answer: "Today" })).resolves.toMatchObject({ answered: true });
 
-    // 2) start_job makes a job Core runs.
-    const jobs = await untilCalled(() => link.callRaw("jobs.list", {}), (r) =>
+    // 2) start_job makes a job in this chat. Only that it exists: the harness keeps workers off
+    // any real model (no CLI, no keys), so the worker itself fails, and `jobs.list` with the
+    // session lists finished jobs too (plain `jobs.list {}` lists active ones only).
+    const jobs = await untilCalled(() => link.callRaw("jobs.list", { session_id: sid }), (r) =>
       ((r as { jobs?: { title?: string }[] }).jobs ?? []).some((j) => j.title === "Tidy the notes"), 30_000);
-    expect(jobs).toBeTruthy();
+    expect((jobs as { jobs: { title?: string }[] }).jobs.filter((j) => j.title === "Tidy the notes")).toHaveLength(1);
 
     // 3) order_propose raises a real approval; allowing it activates the order.
     const pending = await untilCalled(() => link.callRaw("approval.list", {}), (r) =>

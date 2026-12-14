@@ -18,10 +18,11 @@ let d: Jarvisd | undefined;
 let brain: MockBrain | undefined;
 let link: WsLink | undefined;
 let proxy: Proxy | undefined;
-afterEach(async () => {
+afterEach(async (ctx) => {
   link?.close();
   await proxy?.close();
-  await d?.stop();
+  // A failed test keeps the daemon's log (both runs, across restart()) in test-results.
+  await d?.stop({ failed: ctx.task.result?.state === "fail" });
   await brain?.close();
   link = undefined;
   proxy = undefined;

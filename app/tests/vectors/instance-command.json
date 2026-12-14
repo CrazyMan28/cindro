@@ -1,0 +1,21 @@
+{
+ "comment": "PLAN F11: what the UI hears on instance://command (and from instance_ready) for each line a second launch sends. `shown` is how the window ended after a toggle. Shared by the Rust desktop::payload test and the TS zod test (src/native/index.test.ts).",
+ "valid": [
+  { "line": "present", "shown": true, "payload": { "command": "present" } },
+  { "line": "voice", "shown": true, "payload": { "command": "voice" } },
+  { "line": "toggle", "shown": true, "payload": { "command": "toggle", "shown": true } },
+  { "line": "toggle", "shown": false, "payload": { "command": "toggle", "shown": false } },
+  { "line": "hotkey Ctrl+Alt+Space", "shown": true, "payload": { "command": "hotkey", "combo": "Ctrl+Alt+Space" } },
+  { "line": "hotkey Win+Space", "shown": false, "payload": { "command": "hotkey", "combo": "Win+Space" } }
+ ],
+ "invalid": [
+  { "command": "launch" },
+  { "command": "toggle" },
+  { "command": "toggle", "shown": "yes" },
+  { "command": "hotkey", "combo": "" },
+  { "command": "hotkey" },
+  { "command": "present", "extra": 1 },
+  "toggle",
+  null
+ ]
+}
