@@ -1,5 +1,5 @@
 /** Settings in the Cindro sheet (S12): tiles with summaries, search, the panel and its rows. */
-import { keyframes, style } from "@vanilla-extract/css";
+import { globalStyle, keyframes, style } from "@vanilla-extract/css";
 import { vars } from "../../design/theme.css";
 import * as ui from "../../ui/ui.css";
 
@@ -179,6 +179,29 @@ export const setUp = style({
 
 /** Where the row goes: a chevron opens a place; a bubble hands off to Cindro's chat. */
 export const rowGo = style({ flex: "none", color: vars.color.mut });
+
+/**
+ * A row drawn as one of Connected's tiles: its glyph, "Set up" and where it goes on top, its
+ * name and line under them, across the tile.
+ */
+export const tileRow = style([
+  row,
+  {
+    display: "grid",
+    gridTemplateColumns: "auto 1fr auto",
+    gridTemplateAreas: '"icon pill go" "text text text"',
+    alignItems: "center",
+    alignContent: "start",
+    rowGap: vars.space.s3,
+    columnGap: vars.space.s3,
+    height: "100%",
+  },
+]);
+
+globalStyle(`${tileRow} > ${rowIcon}`, { gridArea: "icon" });
+globalStyle(`${tileRow} > ${rowText}`, { gridArea: "text" });
+globalStyle(`${tileRow} > ${setUp}`, { gridArea: "pill", justifySelf: "start" });
+globalStyle(`${tileRow} > ${rowGo}`, { gridArea: "go" });
 
 /** A search hit's tile, after its label. */
 export const rowTile = style({ ...text("small"), marginLeft: "auto", color: vars.color.mut });

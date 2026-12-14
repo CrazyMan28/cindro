@@ -1,4 +1,7 @@
 import { expect, test } from "@playwright/test";
+import { readCassette } from "../fake-daemon/cassette";
+import { startCassetteDaemon, type CassetteDaemon } from "../fake-daemon/server";
+import { walkSettings } from "./settingsWalk";
 
 // F09 DoD: the frame at every size class, dark and light: compact at the phone size and expanded
 // at the desktop size MOTION §6.4 names (412×915, 1280×800), medium (800) and large (1440). No
@@ -66,4 +69,33 @@ for (const theme of ["dark", "light"] as const) {
     await page.evaluate(() => document.fonts.ready);
     await expect(page).toHaveScreenshot(`shell-${theme}-expanded-sheet-search.png`);
   });
+}
+
+// S12 review (m9): the sheet over a recorded Core (the cassette daemon), so the shots hold Core's
+// summaries, rows with their state, and the computer switch waiting for your phone.
+let daemon: CassetteDaemon | undefined;
+
+test.afterEach(async () => {
+  await daemon?.close();
+  daemon = undefined;
+});
+
+for (const theme of ["dark", "light"] as const) {
+  for (const [size, width, height] of [["compact", 412, 915], ["expanded", 1280, 800]] as const) {
+    test(`shell ${theme} ${size}, Settings over Core`, async ({ page }) => {
+      daemon = await startCassetteDaemon(readCassette(size === "compact" ? "app-settings-compact.json" : "app-settings.json"));
+      const frag = new URLSearchParams({ core: daemon.url, key: "cassette-client-placeholder-key" }).toString();
+      await page.setViewportSize({ width, height });
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await page.goto(`/home?theme=${theme}&sheet=you#${frag}`);
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await walkSettings(page, 15_000, async () => {
+        await page.evaluate(() => document.fonts.ready);
+        await expect(page).toHaveScreenshot(`shell-${theme}-${size}-settings-connected.png`);
+      });
+      await page.evaluate(() => document.fonts.ready);
+      await expect(page).toHaveScreenshot(`shell-${theme}-${size}-settings-waiting.png`);
+      expect(daemon.mismatches()).toEqual([]);
+    });
+  }
 }

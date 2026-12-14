@@ -47,7 +47,7 @@ function Row({ row, open, describedBy, asTile, onPress }: RowProps) {
   const line = copy.rows[row.id].line;
   return (
     <li className={asTile ? s.rowTileItem : s.rowItem}>
-      <button type="button" className={s.row} data-row={row.id} data-tone={open ? "needs" : undefined} aria-describedby={describedBy} onClick={onPress}>
+      <button type="button" className={asTile ? s.tileRow : s.row} data-row={row.id} data-tone={open ? "needs" : undefined} aria-describedby={describedBy} onClick={onPress}>
         <Icon className={s.rowIcon} size={tokens.size.glyph} aria-hidden="true" />
         <span className={s.rowText}>
           <span>{rowLabel(row)}</span>
