@@ -64,11 +64,12 @@ export const file = style({ display: "flex", flexDirection: "column", minWidth: 
 export const fileName = style({ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: vars.color.fg, fontSize: vars.type.body.size });
 export const fileMeta = style({ color: vars.color.mut, fontSize: vars.type.small.size });
 
-/** A picture: the whole width of the card, never taller than imageMax, on a soft ground. */
+/** A picture: in the same box it kept while loading (nothing jumps), fitted, on a soft ground. */
 export const image = style({
   display: "block",
-  width: "100%",
-  maxHeight: vars.size.imageMax,
+  width: vars.size.measure,
+  maxWidth: "100%",
+  height: vars.size.imageMax,
   objectFit: "contain",
   background: vars.color.s2,
   borderBottom: `${vars.size.hairline} solid ${vars.color.line}`,

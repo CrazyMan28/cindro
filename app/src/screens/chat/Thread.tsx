@@ -135,7 +135,8 @@ export function Thread(p: ThreadProps) {
     for (let i = first.index; i < entries.length; i++) {
       const e = entries[i];
       const at = v.measurementsCache[i];
-      if (e?.kind === "item" && at) {
+      // The first row whose words are still in view (a row's slot ends in its bottom gap).
+      if (e?.kind === "item" && at && at.end - tokens.space.s5 > top) {
         anchor.current = { key: e.key, offset: top - at.start };
         return;
       }
@@ -157,23 +158,24 @@ export function Thread(p: ThreadProps) {
     if (atEnd.current && count > 0) v.scrollToIndex(count - 1, { align: "end" });
   }, [count, total, v, p.streaming]);
 
-  // Only a prepended page or a Simple/Detailed switch moves rows above you: then put the row you
-  // were reading back where it was. Any other change (a live row) leaves the view alone.
-  const firstKey = p.items[0]?.key;
-  const shape = `${firstKey ?? ""}|${p.detail}`;
-  const [lastShape, setLastShape] = useState(shape);
-  const reshaped = lastShape !== shape;
-  if (reshaped) setLastShape(shape);
+  // Only a prepended page, Load earlier going away or a Simple/Detailed switch moves rows above
+  // you: then put the row you were reading back where it was. Any other change (a live row)
+  // leaves the view alone.
+  const shape = `${p.items[0]?.key ?? ""}|${String(p.hasOlder)}|${p.detail}`;
+  const lastShape = useRef(shape);
   useLayoutEffect(() => {
-    if (!reshaped) return;
+    if (lastShape.current === shape) return;
+    lastShape.current = shape;
     const a = anchor.current;
     if (atEnd.current || a === undefined || p.items.length === 0) return;
     const item = p.items[restoreAnchor(p.items, a.key)];
     const at = item ? indexOf.get(item.key) : undefined;
     if (at === undefined) return;
-    const start = v.getOffsetForIndex(at, "start")?.[0];
-    if (start !== undefined) v.scrollToOffset(start + (item?.key === a.key ? a.offset : 0));
-  }, [reshaped, p.items, indexOf, v]);
+    // To the row first (the virtualizer settles it as the rows around it are measured), then
+    // the part of it you had already read.
+    const offset = item?.key === a.key ? a.offset : 0;
+    v.scrollToIndex(at, { align: "start", onSettled: () => { if (offset !== 0) v.scrollBy(offset); } });
+  }, [shape, p.items, indexOf, v]);
 
   // Rows that arrive live rise in once (MOTION §3.9); a history page, or a row the virtualizer
   // draws again after a scroll, just shows.
