@@ -33,14 +33,26 @@ fn the_saved_server_is_its_address_and_name_never_its_key() {
     assert_eq!(v["deviceId"], "dev-1");
     assert_eq!(v["name"], "Laptop");
     let text = v.to_string();
-    assert!(!text.contains("00ff00ff00ff00ff"), "the fp stays in Rust: {text}");
-    assert!(!text.contains("cGs="), "the server key stays in Rust: {text}");
+    assert!(
+        !text.contains("00ff00ff00ff00ff"),
+        "the fp stays in Rust: {text}"
+    );
+    assert!(
+        !text.contains("cGs="),
+        "the server key stays in Rust: {text}"
+    );
 }
 
 #[test]
 fn the_host_comes_from_the_device_url() {
-    assert_eq!(host_of("ws://cindro-core:8796/device/ws").as_deref(), Some("cindro-core:8796"));
-    assert_eq!(host_of("ws://10.0.0.5:9000/device/ws").as_deref(), Some("10.0.0.5:9000"));
+    assert_eq!(
+        host_of("ws://cindro-core:8796/device/ws").as_deref(),
+        Some("cindro-core:8796")
+    );
+    assert_eq!(
+        host_of("ws://10.0.0.5:9000/device/ws").as_deref(),
+        Some("10.0.0.5:9000")
+    );
     assert_eq!(host_of("not a url"), None);
 }
 
@@ -72,7 +84,10 @@ fn a_broken_file_reads_as_not_paired() {
 fn a_pairing_is_the_same_core_only_when_the_fp_matches_the_saved_one() {
     assert!(same_core(Some(&link("aa")), "aa"));
     assert!(!same_core(Some(&link("aa")), "bb"));
-    assert!(!same_core(None, "aa"), "a first pairing is a new Core for this app");
+    assert!(
+        !same_core(None, "aa"),
+        "a first pairing is a new Core for this app"
+    );
 }
 
 #[test]

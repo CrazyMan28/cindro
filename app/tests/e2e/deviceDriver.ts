@@ -95,7 +95,7 @@ export function deviceDriver(): DeviceDriver {
     s.send(pairHello(signer, { ...info, pairCode: code }));
     const ack = await s.next();
     s.ws.close();
-    if (ack.ok !== true) throw new ShimError(String((ack.error as { code?: string } | undefined)?.code ?? "refused"));
+    if (ack.ok !== true) throw new ShimError((ack.error as { code?: string } | undefined)?.code ?? "refused");
     const accepted = await acceptPairAck(ack, { expectedFp: null, role: "client" });
     if (!accepted.ok) throw new ShimError("fp_mismatch");
     pin = accepted.pin;
@@ -121,7 +121,7 @@ export function deviceDriver(): DeviceDriver {
     s.send(await challengeResponse(signer, ch.challenge as string));
     const ack = await s.next();
     if (ack.ok !== true) {
-      state({ state: "blocked", reason: String((ack.error as { code?: string } | undefined)?.code ?? "other") });
+      state({ state: "blocked", reason: (ack.error as { code?: string } | undefined)?.code ?? "other" });
       return;
     }
     s.onFrame((f) => {
@@ -129,7 +129,7 @@ export function deviceDriver(): DeviceDriver {
       if (p && typeof f.id === "number") {
         pending.delete(f.id);
         if (f.ok === true) p.ok(f.result ?? null);
-        else p.fail(new ShimError(String((f.error as { code?: string } | undefined)?.code ?? "error")));
+        else p.fail(new ShimError((f.error as { code?: string } | undefined)?.code ?? "error"));
         return;
       }
       if (typeof f.event === "string") void shim?.emit("device://event", { event: f.event, data: f.data });

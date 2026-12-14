@@ -27,7 +27,7 @@ export interface Shim {
 
 export async function installTauriShim(page: Page, handler: ShimHandler): Promise<Shim> {
   const seen: string[] = [];
-  await page.exposeBinding("__shimInvoke", async (_src, cmd: string, args: Record<string, unknown>) => {
+  await page.exposeBinding("__shimInvoke", async (_src, cmd: string, args: Record<string, unknown> | undefined) => {
     seen.push(cmd);
     try {
       return { ok: true, value: (await handler(cmd, args ?? {})) ?? null };

@@ -64,6 +64,7 @@ function fakeNative(over: Partial<ConnectNative> = {}) {
     ...over,
   };
   return { native, probeLocal, discover, pair, setLend, openTailscale, installMode, saved, forget, remoteLink, localLink, remote, local };
+
 }
 
 function renderConnect(native: ConnectNative, path = "/connect", link: FakeLink | null = null) {
@@ -356,28 +357,37 @@ describe("what bots may use here (the lend step)", () => {
   });
 
   it("a save that fails says nothing was saved, and stays", async () => {
-    const f = await toLend({ setLend: vi.fn(() => Promise.reject(Object.assign(new Error("x"), { code: "offline" }))) });
+    const setLend = vi.fn(() => Promise.reject(Object.assign(new Error("x"), { code: "offline" })));
+    await toLend({ setLend });
     fireEvent.click((await inMain()).getByRole("button", { name: "Save" }));
     expect(await (await inMain()).findByRole("alert")).toHaveTextContent(/weren't saved/);
     expect((await inMain()).getByRole("button", { name: "Save" })).toBeEnabled();
-    expect(f.setLend).toHaveBeenCalledTimes(1);
+    expect(setLend).toHaveBeenCalledTimes(1);
   });
 });
 
 describe("after pairing the app runs on the paired Core", () => {
   it("switches to the device link and lands on Today, connected", async () => {
     const f = fakeNative();
-    const code = await toCode(f);
-    fireEvent.change(code, { target: { value: "123456" } });
+    const history = renderConnect(f.native);
+    fireEvent.click(await (await inMain()).findByRole("button", { name: /Another computer/ }));
+    fireEvent.click(await (await inMain()).findByRole("button", { name: /cindro-core/ }));
+    fireEvent.change(await (await inMain()).findByLabelText("Pairing code"), { target: { value: "123456" } });
     fireEvent.click(await (await inMain()).findByRole("button", { name: "Save" }));
     await waitFor(() => { expect(f.remoteLink).toHaveBeenCalledTimes(1); });
     await waitFor(() => { expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Connected"); });
+    expect(history.location.pathname).toBe("/home");
+    expect(await screen.findByRole("heading", { level: 1, name: "Today" })).toBeInTheDocument();
+    // Connect doesn't run again under the new link: no probe of this computer after the move.
+    expect(f.probeLocal).toHaveBeenCalledTimes(1);
   });
 
   it("clears what it saved from another Core (a new Core), and keeps it for the same one", async () => {
     localStorage.setItem("cindro.query", JSON.stringify({ v: 1, savedAt: Date.now(), state: { queries: [], mutations: [] } }));
     const f = fakeNative();
-    const clear = vi.spyOn(Storage.prototype, "removeItem");
+    // On the instance: happy-dom's localStorage keeps the method it first handed out, so a spy on
+    // Storage.prototype misses calls once an earlier test has cleared a key.
+    const clear = vi.spyOn(localStorage, "removeItem");
     const code = await toCode(f);
     fireEvent.change(code, { target: { value: "123456" } });
     fireEvent.click(await (await inMain()).findByRole("button", { name: "Save" }));
@@ -390,10 +400,13 @@ describe("after pairing the app runs on the paired Core", () => {
   });
 
   it("keeps the saved cache when it re-paired with the same Core", async () => {
-    const saved = JSON.stringify({ v: 1, savedAt: 1, state: { queries: [], mutations: [] } });
+    // Fresh, or the restore itself drops it as too old (PERSIST_MAX_AGE_MS).
+    const saved = JSON.stringify({ v: 1, savedAt: Date.now(), state: { queries: [], mutations: [] } });
     localStorage.setItem("cindro.query", saved);
     const f = fakeNative({ pair: vi.fn(() => Promise.resolve({ ...PAIRED, sameCore: true })) });
-    const clear = vi.spyOn(Storage.prototype, "removeItem");
+    // On the instance: happy-dom's localStorage keeps the method it first handed out, so a spy on
+    // Storage.prototype misses calls once an earlier test has cleared a key.
+    const clear = vi.spyOn(localStorage, "removeItem");
     const code = await toCode(f);
     fireEvent.change(code, { target: { value: "123456" } });
     fireEvent.click(await (await inMain()).findByRole("button", { name: "Save" }));

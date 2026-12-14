@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 /**
  * F09: which link the app runs on (PLAN F09). Tauri: TauriLink (the key stays in Rust). Browser:
  * a WsLink only in a VITE_DEV_LINK build, from the URL fragment, which is then wiped.

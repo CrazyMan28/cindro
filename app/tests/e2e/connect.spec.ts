@@ -78,10 +78,13 @@ test("the card is wide enough for the tiles side by side on desktop", async ({ p
   await page.setViewportSize({ width: 1280, height: 800 });
   await open(page);
   const main = page.getByRole("main");
-  const a = await main.getByRole("button", { name: /On this PC/ }).boundingBox();
-  const b = await main.getByRole("button", { name: /Another computer/ }).boundingBox();
-  expect(a && b && Math.abs(a.y - b.y)).toBeLessThan(1);
-  expect(a && b && b.x > a.x + a.width).toBe(true);
+  // Measured once the step has settled: the two boxes are read one after the other.
+  await expect(async () => {
+    const a = await main.getByRole("button", { name: /On this PC/ }).boundingBox();
+    const b = await main.getByRole("button", { name: /Another computer/ }).boundingBox();
+    expect(a && b && Math.abs(a.y - b.y)).toBeLessThan(1);
+    expect(a && b && b.x > a.x + a.width).toBe(true);
+  }).toPass();
 });
 
 test.describe("on a phone, by touch", () => {

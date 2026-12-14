@@ -276,6 +276,11 @@ describe("the wake hands over to the frame", () => {
     expect(history.location.pathname).toBe("/connect");
   });
 
+  it("with no link at all, Connect is the page under the wake from the start: nothing swaps under it as it plays", () => {
+    const history = renderApp(null);
+    expect(history.location.pathname).toBe("/connect");
+  });
+
   it("stays on its page when Core answered", async () => {
     const history = renderApp(core());
     await advance(WAKE_MAX_MS + 100);
