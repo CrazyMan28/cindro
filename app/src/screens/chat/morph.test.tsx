@@ -1,0 +1,45 @@
+/**
+ * The reply chip → bubble morph (S04, MOTION §3): the chip and your pending bubble carry the same
+ * shared-element id, so Motion moves one into the other; under reduced motion the bubble fades
+ * in instead (no shared move). Motion is mocked to expose the layoutId it was given.
+ */
+import { render, screen } from "@testing-library/react";
+import { createElement, forwardRef, type ReactNode } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+const reduced = vi.hoisted(() => ({ on: false }));
+
+vi.mock("motion/react", () => {
+  const tag = (name: string) =>
+    forwardRef<HTMLElement, Record<string, unknown> & { children?: ReactNode }>(function MotionTag({ layoutId, initial, animate, exit, transition, layout, ...rest }, ref) {
+      void initial; void animate; void exit; void transition; void layout;
+      return createElement(name, { ...rest, ref, "data-layout-id": layoutId });
+    });
+  return {
+    motion: new Proxy({}, { get: (_t, name: string) => tag(name) }),
+    AnimatePresence: ({ children }: { children?: ReactNode }) => children,
+  };
+});
+vi.mock("../../shell/useReducedMotion", () => ({ useReducedMotion: () => reduced.on }));
+
+const { ReplyChips } = await import("./ReplyChips");
+const { PendingBubble } = await import("./Message");
+
+afterEach(() => { reduced.on = false; });
+
+describe("reply chip → your bubble", () => {
+  it("the chip and the pending bubble share one layoutId", () => {
+    render(<ReplyChips chips={["Yes", "Not yet"]} shown onPick={() => undefined} />);
+    expect(screen.getByRole("button", { name: "Yes" })).toHaveAttribute("data-layout-id", "reply:Yes");
+    render(<PendingBubble text="Yes" />);
+    const bubble = screen.getByText("Yes", { selector: "[data-layout-id]:not(button)" });
+    expect(bubble).toHaveAttribute("data-layout-id", "reply:Yes");
+    expect(screen.getByText("Sending…")).toBeInTheDocument();
+  });
+
+  it("under reduced motion the bubble fades in, with no shared move", () => {
+    reduced.on = true;
+    render(<PendingBubble text="Yes" />);
+    expect(screen.getByText("Yes")).not.toHaveAttribute("data-layout-id");
+  });
+});

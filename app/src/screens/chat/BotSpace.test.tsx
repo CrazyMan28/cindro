@@ -6,7 +6,7 @@
  * has the Today strip, and a resume says "Caught up · N new".
  */
 import { createMemoryHistory } from "@tanstack/react-router";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import { App } from "../../app";
 import { FakeCore, FakeLink } from "../../protocol/link/FakeLink";
@@ -340,7 +340,7 @@ describe("Chat thread (S04)", () => {
 
   it("says Stopping… once Core takes the stop, until the turn ends", async () => {
     const { c } = open("/team/forge", core({ session: { state: "running" }, events: { s_forge: [{ seq: 0, ts: 1_000, ev: { kind: "turn_started" } }] } }));
-    fireEvent.click(await screen.findByRole("button", { name: "Stop", exact: true }));
+    fireEvent.click(await screen.findByRole("button", { name: "Stop" }));
     const log = await thread("Forge");
     await waitFor(() => { expect(log).toHaveTextContent("Stopping…"); });
     act(() => { c.emit("session.event", { session_id: "s_forge", seq: 1, ts: 2_000, ev: { kind: "final", cancelled: true } }); });
@@ -353,6 +353,22 @@ describe("Chat thread (S04)", () => {
     const today = await screen.findByRole("region", { name: "Today" });
     await waitFor(() => { expect(today).toHaveTextContent("1 needs you"); });
     expect(today).toHaveTextContent("1 task running");
+  });
+
+  it("remembers a folded Today strip on this device, and its needs-you count leads Home", async () => {
+    try {
+      open("/team/exec");
+      await thread("Cindro");
+      const today = await screen.findByRole("region", { name: "Today" });
+      await waitFor(() => { expect(within(today).getByRole("link", { name: "1 needs you" })).toHaveAttribute("href", "/home"); });
+      fireEvent.click(within(today).getByRole("button", { name: "Hide today" }));
+      cleanup();
+      open("/team/exec");
+      await thread("Cindro");
+      expect(await screen.findByRole("button", { name: "Show today" })).toHaveAttribute("aria-expanded", "false");
+    } finally {
+      localStorage.removeItem("cindro.chat.todayCollapsed");
+    }
   });
 
   it("has no Today strip in a specialist's chat", async () => {
@@ -447,5 +463,113 @@ describe("Chat thread (S04)", () => {
     fireEvent.click(within(card).getByRole("button", { name: "Save" }));
     await waitFor(() => { expect(c.seen("file.get")[0]).toEqual({ file_id: "fl_1", session_id: "s_forge" }); });
     await waitFor(() => { expect(createObjectURL).toHaveBeenCalled(); });
+  });
+
+  it("shows outlines while the first page loads, never 'Nothing here yet', then the empty state with an action", async () => {
+    const c = core();
+    c.handle("session.history", () => c.defer());
+    const { history } = open("/team/forge", c);
+    const log = await thread("Forge");
+    expect(await within(log).findByRole("status", { name: "Loading" })).toBeInTheDocument();
+    expect(log).not.toHaveTextContent("Nothing here yet");
+    act(() => { c.settle("session.history", { events: [], session: { id: "s_forge", model: "big-model", state: "idle" }, last_seq: -1 }); });
+    await waitFor(() => { expect(log).toHaveTextContent("Nothing here yet"); });
+    fireEvent.click(within(log).getByRole("button", { name: "Ask Cindro" }));
+    await waitFor(() => { expect(history.location.search).toContain("ask"); });
+  });
+
+  it("offline with no page on hand, says it can't load the chat (with Retry), not that it's empty", async () => {
+    const c = core();
+    c.handle("session.history", () => c.defer());
+    const { link } = open("/team/forge", c);
+    const log = await thread("Forge");
+    c.drop();
+    await waitFor(() => { expect(link.state).toBe("offline"); });
+    await waitFor(() => { expect(log).toHaveTextContent("Can't load this chat"); });
+    expect(log).not.toHaveTextContent("Nothing here yet");
+    expect(within(log).getByRole("button", { name: "Retry" })).toBeInTheDocument();
+  });
+
+  it("says so when Core won't give the bot's chat, and Retry asks again", async () => {
+    const c = core();
+    c.handle("bots.standing", () => ({ error: { code: "not_found", message: "no such bot" } }));
+    open("/team/forge", c);
+    expect(await screen.findByText("Couldn't open this chat")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => { expect(c.seen("bots.standing").length).toBe(2); });
+  });
+
+  it("a failed turn offers Try again, which sends your last message again", async () => {
+    const { c } = open("/team/forge", core({
+      events: { s_forge: [msg(0, "user", "deploy it"), { seq: 1, ts: 2_000, ev: { kind: "error", message: "The brain didn't answer within 60 s." } }] },
+    }));
+    const log = await thread("Forge");
+    const alert = await within(log).findByRole("alert");
+    expect(alert).toHaveTextContent("The brain didn't answer within 60 s.");
+    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+    await waitFor(() => { expect(c.seen("session.send")[0]).toMatchObject({ session_id: "s_forge", text: "deploy it" }); });
+  });
+
+  it("a refused Stop says so, and Try again stops again", async () => {
+    const c = core({ session: { state: "running" }, events: { s_forge: [{ seq: 0, ts: 1_000, ev: { kind: "turn_started" } }] } });
+    c.handle("session.cancel", () => ({ error: { code: "internal", message: "busy" } }));
+    open("/team/forge", c);
+    fireEvent.click(await screen.findByRole("button", { name: "Stop" }));
+    expect(await screen.findByText("Couldn't stop it.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => { expect(c.seen("session.cancel").length).toBe(2); });
+  });
+
+  it("a refused Save says so, and Try again fetches the file again", async () => {
+    const c = core();
+    c.handle("file.get", () => ({ error: { code: "not_found", message: "gone" } }));
+    open("/team/forge", c);
+    const log = await thread("Forge");
+    act(() => { c.emit("file.offer", { file_id: "fl_1", name: "build.zip", size: 10, mime: "application/zip", session_id: "s_forge" }); });
+    const card = await within(log).findByRole("figure", { name: "build.zip" });
+    fireEvent.click(within(card).getByRole("button", { name: "Save" }));
+    expect(await screen.findByText("Couldn't get that file.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => { expect(c.seen("file.get").length).toBe(2); });
+  });
+
+  it("a reply chip Core refuses doesn't stay as your message; the chips come back and Try again sends it", async () => {
+    const c = core({ events: { s_forge: [msg(0, "assistant", "Ship it now?", { via: "send_message", suggested_replies: ["Yes", "Not yet"] })] } });
+    c.handle("session.send", () => ({ error: { code: "bad_request", message: "no" } }));
+    open("/team/forge", c);
+    const chips = await screen.findByRole("group", { name: "Suggested replies" });
+    fireEvent.click(within(chips).getByRole("button", { name: "Yes" }));
+    expect(await screen.findByText("Couldn't send that.")).toBeInTheDocument();
+    const log = await thread("Forge");
+    await waitFor(() => { expect(within(log).queryByText("Sending…")).not.toBeInTheDocument(); });
+    expect(within(await screen.findByRole("group", { name: "Suggested replies" })).getByRole("button", { name: "Yes" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => { expect(c.seen("session.send").length).toBe(2); });
+  });
+
+  it("holds the Detailed switch until Core's prefs are in (a save before would send a partial prefs)", async () => {
+    const c = core();
+    c.handle("ui.prefs.get", () => c.defer());
+    open("/team/forge", c);
+    await thread("Forge");
+    const toggle = screen.getByRole("switch", { name: "Detailed" });
+    expect(toggle).toBeDisabled();
+    act(() => { c.settle("ui.prefs.get", { boot: true, pins: [], rev: 1, detail: "simple" }); });
+    await waitFor(() => { expect(toggle).toBeEnabled(); });
+  });
+
+  it("says 'A side chat with this bot.' only on a side chat, not on the bot's one chat", async () => {
+    open("/team/forge");
+    await thread("Forge");
+    expect(screen.queryByText("A side chat with this bot.")).not.toBeInTheDocument();
+    cleanup();
+    open("/team/forge/s/s_other");
+    await thread("Forge");
+    expect(await screen.findByText("A side chat with this bot.")).toBeInTheDocument();
+  });
+
+  it("lets the keyboard reach the thread to scroll it", async () => {
+    open("/team/forge");
+    expect(await thread("Forge")).toHaveAttribute("tabindex", "0");
   });
 });
