@@ -581,7 +581,7 @@ describe("the status line (S07)", () => {
     await waitFor(() => { expect(line).toHaveTextContent("Thinking"); });
     // DESIGN 6.5: the turn's Stop sits beside Send; the line itself has no second Stop.
     expect(within(line).queryByRole("button")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    fireEvent.click(screen.getByRole("button", { name: "Stop this reply" }));
     await waitFor(() => { expect(c.seen("session.cancel")).toEqual([{ session_id: "s_forge" }]); });
     expect(c.seen("jobs.cancel")).toEqual([]);
   });
@@ -597,6 +597,7 @@ describe("the status line (S07)", () => {
     const stop = await screen.findByRole("button", { name: "Stop Forge's tasks" });
     // The composer's Stop is for a running turn: there is none now.
     expect(screen.getAllByRole("button", { name: "Stop" }).filter((b) => !el.contains(b))).toEqual([]);
+    expect(screen.queryByRole("button", { name: "Stop this reply" })).toBeNull();
     fireEvent.click(stop);
     await waitFor(() => { expect(c.seen("session.cancel")).toEqual([{ session_id: "s_forge" }]); });
     expect(c.seen("jobs.cancel")).toEqual([]);

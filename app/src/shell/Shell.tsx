@@ -4,7 +4,7 @@
  */
 import { Outlet } from "@tanstack/react-router";
 import { ApprovalSheet } from "../screens/overlays/ApprovalSheet";
-import { useMemo, useRef, useState } from "react";
+import { type UIEvent, useMemo, useRef, useState } from "react";
 import { useSideOpen } from "../services/home";
 import { SideSlot } from "./ActivityRail";
 import { AskBar } from "./AskBar";
@@ -18,6 +18,13 @@ import * as s from "./shell.css";
 import { Toaster } from "./Toaster";
 import { TopBar } from "./TopBar";
 import { useUrlLayer } from "./urlLayer";
+
+/** Marks the centre column once it scrolls, so its content fades under the top bar (S02 UI 22). */
+function markScrolled(e: UIEvent<HTMLElement>) {
+  const el = e.currentTarget;
+  const scrolled = String(el.scrollTop > 0);
+  if (el.dataset.scrolled !== scrolled) el.dataset.scrolled = scrolled;
+}
 
 export function Shell() {
   const width = useWindowWidth();
@@ -42,7 +49,7 @@ export function Shell() {
           <div className={s.centerWrap}>
             {l.columns.map((c) =>
               c.name === "center" ? (
-                <main key="center" className={s.column.center} style={{ width: c.width }} data-region="center">
+                <main key="center" className={s.column.center} style={{ width: c.width }} data-region="center" onScroll={markScrolled}>
                   <Outlet />
                 </main>
               ) : (
@@ -51,7 +58,8 @@ export function Shell() {
                 </aside>
               ),
             )}
-            {compact && <AskBar floating />}
+            {/* In a bot's chat the composer takes the floating ask's place (nothing floats over it). */}
+            {compact && screen !== "bot" && <AskBar floating />}
           </div>
           {compact && <BottomBar />}
           <Toaster />

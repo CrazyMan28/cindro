@@ -68,7 +68,12 @@ export function selectActivity(st: AppState, botId: string, now: number): Activi
   // A job's worker runs in its own session; what it asks belongs to the job's chat's bot.
   const workerChat = new Map<string, string>();
   for (const j of Object.values(st.jobs)) if (typeof j.worker_session_id === "string" && j.worker_session_id) workerChat.set(j.worker_session_id, j.session_id);
-  const asksMine = (sid: string) => (sid === "" ? botId === EXEC_BOT : mine(sid) || mine(workerChat.get(sid) ?? ""));
+  // A session with no worker job is checked as itself only: "" (no chat) maps to the executive.
+  const asksMine = (sid: string) => {
+    if (sid === "") return botId === EXEC_BOT;
+    const chat = workerChat.get(sid);
+    return mine(sid) || (chat !== undefined && mine(chat));
+  };
 
   // 1. Something needs the user's OK.
   const approval = Object.values(st.approvals).filter((a) => asksMine(a.session_id) && approvalLive(a, now)).sort(byTime)[0];

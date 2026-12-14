@@ -1,9 +1,11 @@
 /**
  * S04 live: what the chat thread calls, against a real jarvisd, through the app's own schemas
- * (WsLink.call parses every answer): the paged history, Stop, and the file fetches. Set JARVISD.
+ * (WsLink.call parses an answer only for a registered method, so the first case checks that each
+ * one is registered): the paged history, Stop, and the file fetches. Set JARVISD.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import "../../src/protocol/contractA/methods";
+import { methodDef } from "../../src/protocol/contractA/registry";
 import { WsLink } from "../../src/protocol/link/WsLink";
 import { historyParams } from "../../src/screens/chat/thread";
 import { createAppStore } from "../../src/store/ingest";
@@ -38,6 +40,10 @@ const link = () => {
 };
 
 describe("S04 methods against a live jarvisd", () => {
+  it("every method the thread calls has a schema, so each answer below is parsed, not passed through", () => {
+    for (const m of ["session.history", "session.cancel", "file.get", "attachment.get"]) expect(methodDef(m), m).toBeDefined();
+  });
+
   it("a history page fills the thread's rows, model and paging cursor", async () => {
     const sid = await apiChat(link());
     await link().callRaw("session.send", { session_id: sid, text: "CHAT_ONE go" });
@@ -59,7 +65,8 @@ describe("S04 methods against a live jarvisd", () => {
 
   it("session.cancel on an idle chat is answered, not refused", async () => {
     const sid = await apiChat(link());
-    await expect(link().call("session.cancel", { session_id: sid })).resolves.toBeDefined();
+    const r = await link().call("session.cancel", { session_id: sid });
+    expect(methodDef("session.cancel")?.result.safeParse(r).success).toBe(true);
   });
 
   it("file.get and attachment.get refuse an unknown file with a code", async () => {

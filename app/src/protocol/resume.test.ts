@@ -19,6 +19,18 @@ describe("cursor (shared vectors)", () => {
     expect(c.lastSeq()).toEqual({ s: 9, t: 1 });
   });
 
+  it("replayFrom sets a cursor to what a caller holds, back or forward, so Core replays after it", () => {
+    const c = new Cursor({ s: 9, t: 2 });
+    let n = 0;
+    c.onChange(() => n++);
+    c.replayFrom({ s: 3, t: 5, u: -1 });
+    expect(c.lastSeq()).toEqual({ s: 3, t: 5, u: -1 });
+    expect(n).toBe(1);
+    expect(c.note("s", 4)).toBe("new");
+    c.replayFrom({ s: 4 });
+    expect(n).toBe(2);
+  });
+
   it("says when it changed, and only then", () => {
     const c = new Cursor();
     let n = 0;

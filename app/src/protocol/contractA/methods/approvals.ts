@@ -25,7 +25,8 @@ export const approvalRespond = defineMethod(
       recovery_pin: z.string().optional(),
     })
     .loose(),
-  z.object({}).loose(),
+  // `{}`, or `{warning}` when a task or standing grant couldn't be saved (approved once only).
+  z.object({ warning: z.string().optional() }).loose(),
 );
 export const approvalStatus = defineMethod(
   "approval.status",
@@ -41,11 +42,21 @@ export const recoveryPinStatus = defineMethod(
       set: z.boolean(),
       locked_until: z.number().default(0),
       usable: z.boolean().default(true),
-      approval_phones: z.array(z.string()).default([]),
+      // One per phone with approval keys: ApprovalKeyStore::info() plus its device_id.
+      approval_phones: z.array(z.object({ device_id: z.string() }).loose()).default([]),
     })
     .loose(),
 );
-export const recoveryPinSet = defineMethod("recovery_pin.set", z.object({ pin: z.string() }).loose(), z.object({}).loose());
+/**
+ * `{}` when saved. Once host control is exposed it is itself gated (X5): with a phone it answers
+ * `{needs_approval:true, applied:false, state:"awaiting_authorization", approval_id}` and the PIN
+ * is not saved yet; with no phone and no PIN it is refused `independent_authorization_required`.
+ */
+export const recoveryPinSet = defineMethod(
+  "recovery_pin.set",
+  z.object({ pin: z.string(), current_pin: z.string().optional() }).loose(),
+  z.object({ needs_approval: z.boolean().optional(), applied: z.boolean().optional() }).loose(),
+);
 export const questionAnswer = defineMethod(
   "question.answer",
   z.object({ question_id: z.string(), answer: z.string() }).loose(),

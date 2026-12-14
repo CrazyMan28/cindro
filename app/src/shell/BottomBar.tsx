@@ -6,6 +6,7 @@
 import { shell } from "../copy/strings";
 import { CindroFace } from "./CindroFace";
 import { LivePill } from "./LivePill";
+import { ModeChip } from "./ModeChip";
 import { NavLinks } from "./NavLinks";
 import { NowPill } from "./NowPill";
 import * as s from "./shell.css";
@@ -19,6 +20,7 @@ export function CompactStrip() {
         <NowPill />
       </div>
       <div className={s.right}>
+        <ModeChip short />
         <LivePill compact />
         <div className={s.fixed}>
           <StopButton />

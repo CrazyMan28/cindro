@@ -1,17 +1,18 @@
 /**
  * A bot's chat (S04, DESIGN §6.5): `/team/$botId` is its one chat, `/team/$botId/s/$sessionId`
- * any other. The header has the face, the live line, the model chip and Simple/Detailed;
- * the executive's chat has the Today strip; the thread fills the rest, and the composer (S05,
- * with this chat's Stop beside Send) sits under it.
+ * any other. The header has the face, the name in the display serif, the live line, the model
+ * chip and Simple · Detailed; the executive's chat has the Today strip; the thread fills the rest,
+ * and the composer (S05, with this chat's Stop beside Send) sits under it.
  */
 import { useParams } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
-import { pages } from "../../copy/strings";
+import { pages, ui } from "../../copy/strings";
 import { tokens } from "../../design/tokens";
 import { Face } from "../../face/Face";
+import { SharedFace } from "../../face/SharedFace";
 import { clientFaceState } from "../../face/faceState";
 import { Ready } from "../../routes/pages";
-import { useChatCards, useYesNo } from "../../services/approvals";
+import { useChatCards, useNoteTyped, useYesNo } from "../../services/approvals";
 import { useBotActivity, useBotRows } from "../../services/bots";
 import {
   sessionRows,
@@ -23,9 +24,10 @@ import {
   useStopTurn,
   useThreadFeed,
 } from "../../services/chat";
-import { useBubbles, useSendMessage } from "../../services/composer";
-import { useConnection, useReadiness } from "../../services/services";
+import { useBubbles, useSendReply, useStopping, useSwitched } from "../../services/composer";
+import { useConnection, useReadiness, useRetry } from "../../services/services";
 import { useUrlLayer } from "../../shell/urlLayer";
+import { ErrorState } from "../../ui/ErrorState";
 import * as s from "./chat.css";
 import { Composer } from "./Composer";
 import { StatusLine } from "./StatusLine";
@@ -33,7 +35,7 @@ import { ActivityLine } from "../../ui/ActivityLine";
 import { useJobBindings, useLiveCards } from "../../services/jobs";
 import { ModelChip } from "./ModelChip";
 import { Thread } from "./Thread";
-import { runningModel, threadItems } from "./thread";
+import { heldAfter, lastUserText, runningModel, threadItems } from "./thread";
 import { TodayStrip } from "./TodayStrip";
 
 export function BotSpace() {
@@ -47,88 +49,122 @@ export function BotSpace() {
 }
 
 function Space({ botId, sessionId }: { botId: string; sessionId: string | undefined }) {
-  const row = useBotRows()?.find((r) => r.id === botId);
+  const row = useBotRows().rows?.find((r) => r.id === botId);
   const name = row?.name ?? botId;
-  const sid = useChatSession(botId, sessionId);
+  const chat = useChatSession(botId, sessionId);
+  const sid = chat.sid;
   const session = useSession(sid);
   const feed = useThreadFeed(sid);
-  const [detail, setDetail] = useDetail("chat");
-  const stop = useStopTurn(sid);
+  const [detail, setDetail, detailReady] = useDetail("chat");
+  const cancel = useStopTurn(sid);
   const save = useSaveFile(sid);
-  const caughtUp = useCaughtUp(sid);
+  const caughtUp = useCaughtUp(sid, detail);
   const activity = useBotActivity(botId, sid);
   const { state } = useConnection();
+  const reconnect = useRetry();
+  const ask = useUrlLayer("ask");
   const rows = sessionRows(session);
-  const items = useMemo(() => threadItems(rows, { detail }), [rows, detail]);
+  const partials = session?.partials;
+  const items = useMemo(() => threadItems(rows, { detail, ...(partials ? { partials } : {}) }), [rows, detail, partials]);
   const jobIds = useJobBindings(items, sid);
   const live = useLiveCards(items, jobIds);
   const [jump, setJump] = useState<{ key: string; n: number } | undefined>(undefined);
-  const model = runningModel(rows, session?.model);
+  const switched = useSwitched(sid);
+  const model = runningModel(rows, session?.model, switched);
+  const lastMine = useMemo(() => lastUserText(rows), [rows]);
 
   const working = session?.working === true;
-  const lastSeq = rows.at(-1)?.seq ?? -1;
+  // Stop freezes the turn until Core's final: "Stopping…", no caret, one cancel. Ctrl+. and /stop
+  // stop too (the composer has them); a stop Core already took reads Stopping… on reopen.
+  const { stopping, stop } = useStopping(working, cancel, session?.stopping === true);
   // What you sent (a reply chip or the composer) shows as your bubble until Core echoes it back.
-  const pending = useBubbles(sid, rows);
-  const reply = useSendMessage(sid, lastSeq, working);
+  const pending = useBubbles(sid);
+  const reply = useSendReply(sid);
   const faceState = clientFaceState(working ? "working" : (row?.faceState ?? "idle"), { offline: state !== "connected" });
   const isExec = row?.kind === "executive";
   const carded = useMemo(() => new Set(jobIds.values()), [jobIds]);
   const chatCards = useChatCards({ sid, botId, isExec, carded });
   const approvalSheet = useUrlLayer("approval");
   const yesNo = useYesNo(chatCards, approvalSheet.open);
+  const onTyped = useNoteTyped(chatCards);
+  // A card's header shows who asks: the bot's face, waiting on you (BRIEF §1).
+  const cardFace = <Face name={name} {...(row?.body ? { body: row.body } : {})} color={row?.color ?? tokens.color.mut} state="approval" size={tokens.size.faceRow} botId={botId} />;
   const t = pages.chat;
+  const detailed = detail === "detailed";
   return (
     <div className={s.space}>
       <header className={s.head}>
-        <Face name={name} {...(row?.body ? { body: row.body } : {})} color={row?.color ?? tokens.color.mut} state={faceState} activity={activity.text} size={tokens.size.faceRow} botId={botId} />
+        <SharedFace botId={botId}>
+          <Face name={name} {...(row?.body ? { body: row.body } : {})} color={row?.color ?? tokens.color.mut} state={faceState} activity={activity.text} size={tokens.size.faceRow} botId={botId} />
+        </SharedFace>
         <div className={s.who}>
           <h1 className={s.name}>{name}</h1>
-          <span className={s.line}>{activity.text ? <ActivityLine text={activity.text} needsYou={activity.needsYou} /> : t.lede}</span>
+          {/* The live line; on a side chat, quiet, it says what this chat is. While it waits on you
+              the card below says what for; the header just says so (S06). */}
+          <span className={s.line}>{activity.needsYou ? t.waitingOk : activity.text ? <ActivityLine text={activity.text} /> : sessionId !== undefined ? t.lede : ""}</span>
         </div>
         <div className={s.tools}>
           <ModelChip model={model.model} instead={model.instead} />
           <button
             type="button"
             role="switch"
-            aria-checked={detail === "detailed"}
-            className={s.switcher}
-            onClick={() => { setDetail(detail === "detailed" ? "simple" : "detailed"); }}
+            aria-checked={detailed}
+            aria-label={t.detailed}
+            className={s.modes}
+            disabled={!detailReady}
+            onClick={() => { setDetail(detailed ? "simple" : "detailed"); }}
           >
-            <span className={s.track}><span className={s.knob} /></span>
-            {t.detailed}
+            <span className={s.mode} data-on={!detailed} aria-hidden="true">{t.simple}</span>
+            <span className={s.mode} data-on={detailed} aria-hidden="true">{t.detailed}</span>
           </button>
         </div>
       </header>
       {isExec && <TodayStrip />}
-      <Thread
-        sessionId={sid}
-        botName={name}
-        items={items}
-        detail={detail}
-        working={working}
-        streaming={session?.streaming ?? ""}
-        offers={session?.offers ?? []}
-        cards={chatCards}
-        jobIds={jobIds}
-        pending={pending}
-        hasOlder={session?.hasOlder === true}
-        loadingOlder={feed.loadingOlder}
-        onLoadOlder={feed.loadOlder}
-        onReply={(text) => { reply(text); }}
-        onSave={(o) => { save(o.file_id, o.name); }}
-        caughtUp={caughtUp}
-        jumpTo={jump}
-      />
-      <StatusLine
-        botId={botId}
-        name={name}
-        sid={sid}
-        face={{ ...(row?.body ? { body: row.body } : {}), color: row?.color ?? tokens.color.mut, state: faceState }}
-        working={working}
-        waitingOnCard={live.waiting}
-        onJump={live.newest === undefined ? undefined : () => { const key = live.newest; if (key !== undefined) setJump((j) => ({ key, n: (j?.n ?? 0) + 1 })); }}
-      />
-      <Composer sid={sid} botId={botId} name={name} working={working} model={model.model} lastSeq={lastSeq} stop={stop} yesNo={yesNo} />
+      {chat.failed ? (
+        <div className={s.state}>
+          <ErrorState what={t.standingFailed.title} why={t.standingFailed.body} action={{ label: ui.retry, onClick: chat.retry }} />
+        </div>
+      ) : (
+        <>
+          <Thread
+            sessionId={sid}
+            botName={name}
+            items={items}
+            detail={detail}
+            loaded={feed.loaded}
+            offline={state !== "connected"}
+            working={working}
+            stopping={stopping}
+            streaming={session?.streaming ?? ""}
+            offers={session?.offers ?? []}
+            cards={chatCards}
+            jobIds={jobIds}
+            face={cardFace}
+            pending={pending}
+            heldAfter={heldAfter(rows, working)}
+            hasOlder={session?.hasOlder === true}
+            loadingOlder={feed.loadingOlder}
+            onLoadOlder={feed.loadOlder}
+            onReply={reply}
+            onSave={(o) => { save(o.file_id, o.name); }}
+            onReconnect={reconnect}
+            onReload={feed.reload}
+            onAsk={() => { ask.open(ask.value ?? ""); }}
+            caughtUp={caughtUp}
+            jumpTo={jump}
+          />
+          <StatusLine
+            botId={botId}
+            name={name}
+            sid={sid}
+            face={{ ...(row?.body ? { body: row.body } : {}), color: row?.color ?? tokens.color.mut, state: faceState }}
+            working={working}
+            waitingOnCard={live.waiting}
+            onJump={live.newest === undefined ? undefined : () => { const key = live.newest; if (key !== undefined) setJump((j) => ({ key, n: (j?.n ?? 0) + 1 })); }}
+          />
+          <Composer sid={sid} botId={botId} oneChat={sessionId === undefined} name={name} working={working} stopping={stopping} model={model.model} lastMine={lastMine} stop={stop} yesNo={yesNo} onTyped={onTyped} />
+        </>
+      )}
     </div>
   );
 }

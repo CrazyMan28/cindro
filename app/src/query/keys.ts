@@ -4,8 +4,9 @@
  */
 export const qk = {
   bots: () => ["bots"] as const,
-  /** Under `bots`, so `bots.changed` refetches a warmed panel (S03). */
-  botPanel: (id: string) => ["bots", id, "panel"] as const,
+  /** Warmed bot panels; `bots.changed` refetches them. Not saved: a panel holds live task state (X9). */
+  panels: () => ["panel"] as const,
+  botPanel: (id: string) => ["panel", id] as const,
   /** The live subagents (`agents.running`); polled while shown, as Core sends no event for them (S03). */
   agents: () => ["agents"] as const,
   /** A bot's one chat (`bots.standing`); under `bots`, kept for offline opens (S04). */
@@ -34,10 +35,12 @@ export const qk = {
   profile: () => ["profile"] as const,
   mode: () => ["mode"] as const,
   proactive: () => ["proactive"] as const,
-  /** Under `proactive`, so `proactive.changed` refetches them (S02). */
+  /**
+   * Under `proactive`, so a `proactive.changed` (Core's chief-of-staff items) refetches them too. Core
+   * sends no event when a routine is added, changed or fires, so Home also refetches on a timer (S02).
+   */
   schedules: () => ["proactive", "schedules"] as const,
-  checkins: () => ["proactive", "checkins"] as const,
-  briefings: () => ["proactive", "briefings"] as const,
+  homeSummary: () => ["proactive", "home"] as const,
   workspace: () => ["workspace"] as const,
   jobs: () => ["jobs"] as const,
   /** One job as `jobs.get` gives it (S07): a job the store no longer holds, and its steps. */

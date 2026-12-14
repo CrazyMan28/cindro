@@ -15,10 +15,10 @@ describe("event → query keys", () => {
     ["policy.changed", [qk.policy()]],
     ["models.changed", [qk.models()]],
     ["memory.changed", [qk.memory()]],
-    ["bots.changed", [qk.bots()]],
+    ["bots.changed", [qk.bots(), qk.panels()]],
     ["ui.prefs.changed", [qk.prefs()]],
     ["workspace.roots.changed", [qk.workspace()]],
-    ["ui.manifest.changed", [qk.manifest()]],
+    ["ui.manifest.changed", [qk.manifest(), qk.commands()]],
     ["tui.layout.changed", [qk.tuiLayout()]],
   ] as const)("%s", (event, keys) => {
     expect(invalidationFor(event)).toEqual(keys);

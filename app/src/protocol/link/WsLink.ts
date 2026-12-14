@@ -154,7 +154,7 @@ export class WsLink extends BaseLink {
     return this.warned;
   }
   /** Why the link is `blocked` (`revoked`, `not_paired`, `fp_mismatch`, `same_machine`…). */
-  get blockedReason(): string | undefined {
+  override get blockedReason(): string | undefined {
     return this.blocked;
   }
 

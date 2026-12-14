@@ -298,6 +298,13 @@ describe("the frame on compact (Android and the Dock)", () => {
     expect(screen.getByRole("button", { name: "Cindro" })).toBeInTheDocument();
   });
 
+  it("a chat has no floating ask bar: its composer is the one text box", async () => {
+    renderApp("/team/exec", 390);
+    expect(await screen.findByRole("navigation", { name: "Main" })).toHaveAttribute("data-bar", "bottom");
+    expect(screen.queryByRole("button", { name: /Ask/ })).toBeNull();
+    expect(document.querySelector("[data-region='ask']")).toBeNull();
+  });
+
   it("the Now pill sits in the top strip, clear of the floating ask bar and any composer", async () => {
     const { c } = renderApp("/home", 390);
     await waitFor(() => { expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Connected"); });
@@ -340,7 +347,7 @@ describe("the Now pill and sheet (S07)", () => {
   });
 
   it("on a large window it folds the side column to 56 px and back", async () => {
-    const { c } = renderApp("/home", 1600);
+    const { c } = renderApp("/inbox", 1600);
     await waitFor(() => { expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Connected"); });
     busy(c);
     const side = await waitFor(() => document.querySelector<HTMLElement>('[data-region="side"]') ?? Promise.reject(new Error("no side")));
@@ -356,7 +363,7 @@ describe("the Now pill and sheet (S07)", () => {
   });
 
   it("the rail's Now lists each busy bot's line", async () => {
-    const { c } = renderApp("/home", 1600);
+    const { c } = renderApp("/inbox", 1600);
     await waitFor(() => { expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Connected"); });
     busy(c);
     const side = await waitFor(() => document.querySelector<HTMLElement>('[data-region="side"]') ?? Promise.reject(new Error("no side")));
@@ -390,7 +397,7 @@ describe("the side column's fold (S07)", () => {
   });
 
   it("stays reachable after the work ends and the pill goes away", async () => {
-    const { c } = renderApp("/home", 1600);
+    const { c } = renderApp("/inbox", 1600);
     await connected();
     busy(c);
     fireEvent.click(await screen.findByRole("button", { name: /^Now/ }));
@@ -563,7 +570,7 @@ describe("the rail's Now (S07)", () => {
   const side = () => waitFor(() => document.querySelector<HTMLElement>('[data-region="side"]') ?? Promise.reject(new Error("no side")));
 
   it("each busy bot is a link to its page; its other tasks sit under it, oldest first, each with a timer; the one its line names isn't listed again", async () => {
-    const { c, history } = renderApp("/home", 1600);
+    const { c, history } = renderApp("/inbox", 1600);
     await waitFor(() => { expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Connected"); });
     run(c, "j1", "Tidy the downloads folder");
     const rail = await side();
@@ -583,7 +590,7 @@ describe("the rail's Now (S07)", () => {
   it("a bot with no name reads A bot, never its id", async () => {
     const c = core();
     c.handle("bots.list", () => ({ bots: [{ id: "exec", name: "Cindro", standing_session_id: "s_exec" }, { id: "bot_7f3a", name: "", standing_session_id: "s_7f3a" }] }));
-    renderApp("/home", 1600, c);
+    renderApp("/inbox", 1600, c);
     await waitFor(() => { expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Connected"); });
     run(c, "j1", "Sort the photos", "s_7f3a");
     const rail = await side();
@@ -592,12 +599,20 @@ describe("the rail's Now (S07)", () => {
   });
 
   it("no empty list when no busy bot has words yet", async () => {
-    const { c } = renderApp("/home", 1600);
+    const { c } = renderApp("/inbox", 1600);
     await waitFor(() => { expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Connected"); });
     run(c, "j1", "");
     const rail = await side();
     await within(rail).findByRole("heading", { name: "Now" });
     expect(within(rail).queryByRole("list", { name: "What each bot is doing" })).toBeNull();
+  });
+
+  it("in a bot's chat the composer takes the floating ask's place (S05 fixes): nothing floats over it", async () => {
+    renderApp("/team/exec", 390);
+    await screen.findByRole("navigation", { name: "Main" });
+    await waitFor(() => { expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Connected"); });
+    expect(document.querySelector("[data-region='ask']")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Ask/ })).toBeNull();
   });
 });
 

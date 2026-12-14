@@ -2,7 +2,8 @@
 /**
  * The app's own token generator (PLAN.md F02, Rule 0).
  *
- *   bun design/gen_tokens.ts          write src/design/tokens.ts and src/design/tokens.css
+ *   bun design/gen_tokens.ts          write src/design/tokens.ts and src/design/tokens.css, and lay
+ *                                     out design/tokens.json in its one layout
  *   bun design/gen_tokens.ts --check  exit 1 and name the stale files if they drift
  *
  * Reads only app/design/tokens.json. Never the repo-root design/ folder.
@@ -104,6 +105,7 @@ export function genCss(t: TokenFile): string {
   }
   for (const [k, v] of durations(t)) lines.push(`  --dur-${kebab(k)}: ${num(v)}ms;`);
   lines.push(`  --press-scale: ${num(t.motion.pressScale as number)};`);
+  lines.push(`  --press-scale-wide: ${num(t.motion.pressScaleWide as number)};`);
   for (const [k, v] of Object.entries(t.tint)) lines.push(`  --tint-${kebab(k)}: ${num(v)}${k.toLowerCase().includes("blur") ? "px" : ""};`);
   lines.push(...elevation(t.elevation.dark, t.glass.dark), "  color-scheme: dark;", "}");
   const light = [...colours(t.light), ...elevation(t.elevation.light, t.glass.light), "  color-scheme: light;"];
@@ -144,6 +146,8 @@ export function genTs(t: TokenFile): string {
 export function outputs(root: string): Record<string, string> {
   const t = JSON.parse(readFileSync(join(root, "design/tokens.json"), "utf8")) as TokenFile;
   return {
+    // tokens.json itself in its one layout (one key per line), so a hand edit can't drift it.
+    [join(root, "design/tokens.json")]: `${JSON.stringify(t, null, 1)}\n`,
     [join(root, "src/design/tokens.css")]: genCss(t),
     [join(root, "src/design/tokens.ts")]: genTs(t),
   };
@@ -169,7 +173,7 @@ export function main(argv: string[], root: string): number {
     }
   }
   if (check && stale.length) {
-    console.log(`Stale generated token files (run: bun design/gen_tokens.ts):\n${stale.map((s) => `  ${s}`).join("\n")}`);
+    console.log(`Stale token files (run: bun design/gen_tokens.ts):\n${stale.map((s) => `  ${s}`).join("\n")}`);
     return 1;
   }
   console.log(check ? "tokens up to date" : `wrote ${String(stale.length)} file(s)`);
