@@ -1,6 +1,20 @@
 /** F13: the call state machine and the phone state reducer (ARCHITECTURE 4.6). */
 import { describe, expect, it } from "vitest";
-import { CALL_STATES, emptyPhone, isTerminal, reducePhone, TERMINAL_STATES, type PhoneState } from "./callState";
+import {
+  addMyLine,
+  CALL_STATES,
+  emptyPhone,
+  isTerminal,
+  liveCallIds,
+  MAX_CALLS,
+  MAX_MESSAGES,
+  MAX_SCREENING,
+  putMessages,
+  reducePhone,
+  syncCall,
+  TERMINAL_STATES,
+  type PhoneState,
+} from "./callState";
 import { decodeIn, type InFrame } from "./frames";
 
 const ME = "100";
@@ -127,13 +141,114 @@ describe("reducePhone", () => {
     expect(s.calls.c1?.lines.at(-1)?.text).toBe("l249");
   });
 
-  it("a speech-to-text echo of my own words is not added twice", () => {
+  // Review #4: the old case modelled my own words echoed back, which the hub never sends (speech
+  // to text goes to the other party). What it does send to the listener is transcript_final plus a
+  // call_message with source "stt" for the same words: one line, from transcript_final.
+  it("speech to text arrives twice (transcript_final and an stt call_message): one line", () => {
     const s = run(
-      { type: "call_accept", call: call("c1", "accepted") },
-      { type: "transcript_final", callId: "c1", fromExtension: ME, text: "hi" },
-      { type: "call_message", callId: "c1", fromExtension: ME, content: "hi", source: "stt" },
+      { type: "call_accept", call: call("c1", "active") },
+      { type: "transcript_final", callId: "c1", fromExtension: "101", text: "hi" },
+      { type: "call_message", callId: "c1", fromExtension: "101", toExtension: ME, content: "hi", source: "stt" },
     );
-    expect(s.calls.c1?.lines).toEqual([{ from: ME, text: "hi", mine: true }]);
+    expect(s.calls.c1?.lines).toEqual([{ from: "101", text: "hi", mine: false }]);
+  });
+
+  it("the same words said twice are two lines", () => {
+    const s = run(
+      { type: "call_accept", call: call("c1", "active") },
+      { type: "transcript_final", callId: "c1", fromExtension: "101", text: "yes" },
+      { type: "call_message", callId: "c1", fromExtension: "101", content: "yes", source: "stt" },
+      { type: "transcript_final", callId: "c1", fromExtension: "101", text: "yes" },
+      { type: "call_message", callId: "c1", fromExtension: "101", content: "yes", source: "stt" },
+      { type: "call_message", callId: "c1", fromExtension: "101", content: "ok" },
+      { type: "call_message", callId: "c1", fromExtension: "101", content: "ok" },
+    );
+    expect(s.calls.c1?.lines.map((l) => l.text)).toEqual(["yes", "yes", "ok", "ok"]);
+  });
+
+  it("my own words are added locally (the hub sends them only to the other side)", () => {
+    const a = run({ type: "call_accept", call: call("c1", "active") });
+    const b = addMyLine(a, "c1", ME, "check the build");
+    expect(b.calls.c1?.lines).toEqual([{ from: ME, text: "check the build", mine: true }]);
+    expect(addMyLine(b, "nope", ME, "x")).toBe(b);
+    expect(addMyLine(b, "c1", ME, "   ")).toBe(b);
+  });
+
+  it("a frame that changes nothing about a call returns the same state object", () => {
+    const a = run({ type: "call_accept", call: call("c1", "active") }, { type: "call_state", callId: "c1", state: "speaking" });
+    expect(reducePhone(a, frame({ type: "call_state", callId: "c1", state: "speaking" }), ME)).toBe(a);
+    expect(reducePhone(a, frame({ type: "call_state", callId: "c1", state: "speaking", call: call("c1", "speaking") }), ME)).toBe(a);
+  });
+
+  it("an error frame from the hub is the last error", () => {
+    const a = run({ type: "error", message: "call cannot be accepted from state ended" });
+    expect(a.lastError).toEqual({ message: "call cannot be accepted from state ended" });
+    const b = reducePhone(a, frame({ type: "error", code: "unknown_event", message: "Unhandled event x" }), ME);
+    expect(b.lastError).toEqual({ code: "unknown_event", message: "Unhandled event x" });
+  });
+
+  it("keeps at most MAX_CALLS calls, dropping the oldest ended ones first and never a live one", () => {
+    let s = run({ type: "incoming_call", call: call("live", "ringing") });
+    for (let i = 0; i < MAX_CALLS + 20; i++) {
+      s = reducePhone(s, frame({ type: "dial_result", call: call(`c${String(i)}`, "ringing", ME, "101") }), ME);
+      s = reducePhone(s, frame({ type: "call_end", callId: `c${String(i)}` }), ME);
+    }
+    expect(s.order).toHaveLength(MAX_CALLS);
+    expect(Object.keys(s.calls)).toHaveLength(MAX_CALLS);
+    expect(s.calls.live?.state).toBe("ringing");
+    expect(s.incoming).toBe("live");
+    expect(s.calls.c0).toBeUndefined();
+    expect(s.calls[`c${String(MAX_CALLS + 19)}`]).toBeDefined();
+  });
+
+  it("keeps at most MAX_MESSAGES messages and MAX_SCREENING screening sessions, oldest dropped", () => {
+    let s = emptyPhone();
+    for (let i = 0; i < MAX_MESSAGES + 5; i++) s = reducePhone(s, frame({ type: "message_new", message: { id: `m${String(i)}`, body: "x" } }), ME);
+    expect(Object.keys(s.messages)).toHaveLength(MAX_MESSAGES);
+    expect(s.messages.m0).toBeUndefined();
+    expect(s.messages[`m${String(MAX_MESSAGES + 4)}`]).toBeDefined();
+    for (let i = 0; i < MAX_SCREENING + 5; i++) s = reducePhone(s, frame({ type: "screening_started", callId: `s${String(i)}`, seq: 0 }), ME);
+    expect(Object.keys(s.screening)).toHaveLength(MAX_SCREENING);
+    expect(s.screening.s0).toBeUndefined();
+  });
+
+  it("a repeated screening_started keeps the session's lines (review N5)", () => {
+    const s = run(
+      { type: "screening_started", callId: "c9", callSid: "CA1", callerNumber: "+15550100", seq: 0 },
+      { type: "screening_update", callId: "c9", seq: 1, speaker: "caller", text: "Dentist here" },
+      { type: "screening_started", callId: "c9", callSid: "CA1", callerNumber: "+15550100", seq: 0 },
+    );
+    expect(s.screening.c9?.lines.map((l) => l.text)).toEqual(["Dentist here"]);
+    expect(s.screening.c9?.lastSeq).toBe(1);
+  });
+
+  it("listed messages merge in without events", () => {
+    const s = putMessages(emptyPhone(), [{ id: "m1", body: "PR is green", status: "delivered" }, { id: "m2", body: "x" }]);
+    expect(Object.keys(s.messages)).toEqual(["m1", "m2"]);
+    const t = putMessages(s, [{ id: "m1", status: "read" }]);
+    expect(t.messages.m1).toMatchObject({ body: "PR is green", status: "read" });
+    expect(putMessages(t, [])).toBe(t);
+  });
+
+  it("after a gap, a live call syncs from the server's record: ended there ends it here, gone fails it", () => {
+    const s = run(
+      { type: "call_accept", call: call("a", "active") },
+      { type: "incoming_call", call: call("b", "ringing") },
+      { type: "dial_result", call: call("c", "ringing", ME, "102") },
+      { type: "call_accept", call: call("d", "active") },
+      { type: "call_end", callId: "d" },
+    );
+    expect(liveCallIds(s)).toEqual(["a", "b", "c"]);
+    let t = syncCall(s, "a", call("a", "ended"), ME);
+    expect(t.calls.a?.state).toBe("ended");
+    t = syncCall(t, "b", call("b", "missed"), ME);
+    expect(t.calls.b?.state).toBe("missed");
+    t = syncCall(t, "c", undefined, ME);
+    expect(t.calls.c?.state).toBe("failed");
+    expect(t.active).toBeUndefined();
+    expect(t.incoming).toBeUndefined();
+    const same = syncCall(s, "a", call("a", "active"), ME);
+    expect(same).toBe(s);
   });
 
   it("screening keeps lines by seq, drops repeats and ends with the outcome", () => {
