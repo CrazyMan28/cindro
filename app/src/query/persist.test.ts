@@ -6,7 +6,7 @@
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
 import { qk } from "./keys";
-import { fromAgo, memoryPersistStore, NEVER_PERSIST, PERSIST_ROOTS, persistQueryCache, PERSIST_MAX_AGE_MS, restoreQueryCache, shouldPersist, type PersistStore } from "./persist";
+import { fromAgo, memoryPersistStore, NEVER_PERSIST, PERSIST_BUDGET_CHARS, PERSIST_ROOTS, persistQueryCache, PERSIST_MAX_AGE_MS, restoreQueryCache, shouldPersist, type PersistStore } from "./persist";
 
 const client = () => new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
 
@@ -169,6 +169,65 @@ describe("the save is flushed when the window goes away", () => {
     a.setQueryData(["bots"], []);
     target.dispatchEvent(new Event("pagehide"));
     expect(save).toHaveBeenCalledOnce();
+  });
+});
+
+describe("the Inbox's content is never written (S09)", () => {
+  it("call transcripts, email snippets, bot messages, threads, proposals and notifications stay in memory", () => {
+    for (const key of [qk.calls(), qk.items(), qk.inbox(), qk.inboxThread("t-1"), qk.inboxThreads("forge"), qk.reviews(), qk.notify()]) {
+      expect(shouldPersist(key), JSON.stringify(key)).toBe(false);
+    }
+  });
+
+  it("a save is never written with them, even next to a saved root", () => {
+    vi.useFakeTimers();
+    try {
+      const store = memoryPersistStore();
+      const a = client();
+      const stop = persistQueryCache(a, store, { throttleMs: 10 });
+      a.setQueryData(["bots"], [{ id: "exec" }]);
+      a.setQueryData(qk.calls(), { recent: [{ transcript: ["Caller: my card is 4111"] }] });
+      a.setQueryData(qk.items(), { items: [{ summary: "Your verification code is 482193" }] });
+      a.setQueryData(qk.inbox(), { messages: [{ body: "secret plan" }] });
+      a.setQueryData(qk.reviews(), { proposals: [{ payload: { text: "Likes oat milk" } }] });
+      vi.advanceTimersByTime(10);
+      const saved = store.load() ?? "";
+      expect(saved).toContain("exec");
+      for (const word of ["4111", "482193", "secret plan", "oat milk"]) expect(saved).not.toContain(word);
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("a save over its budget drops the biggest roots, not everything (S09)", () => {
+  it("keeps the small roots and leaves out the one that would overflow", () => {
+    vi.useFakeTimers();
+    try {
+      const store = memoryPersistStore();
+      const a = client();
+      const stop = persistQueryCache(a, store, { throttleMs: 10 });
+      a.setQueryData(["bots"], [{ id: "exec" }]);
+      a.setQueryData(["memory"], { memories: [{ text: "x".repeat(PERSIST_BUDGET_CHARS + 10) }] });
+      vi.advanceTimersByTime(10);
+      const saved = store.load() ?? "";
+      expect(saved.length).toBeLessThanOrEqual(PERSIST_BUDGET_CHARS);
+      expect(saved).toContain("exec");
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a store that refuses the write still keeps nothing half-written and does not throw", () => {
+    const a = client();
+    const store: PersistStore = { load: () => null, save: () => { throw new Error("QuotaExceededError"); }, clear: vi.fn() };
+    const target = new EventTarget();
+    const stop = persistQueryCache(a, store, { throttleMs: 60_000, leave: target });
+    a.setQueryData(["bots"], [{ id: "exec" }]);
+    expect(() => { target.dispatchEvent(new Event("pagehide")); }).not.toThrow();
+    stop();
   });
 });
 

@@ -20,6 +20,12 @@ describe("event → query keys", () => {
     ["workspace.roots.changed", [qk.workspace()]],
     ["ui.manifest.changed", [qk.manifest()]],
     ["tui.layout.changed", [qk.tuiLayout()]],
+    // S09: items and reviews have their own roots (never saved), and Core's proactive.changed covers both.
+    ["proactive.changed", [qk.proactive(), qk.items(), qk.reviews()]],
+    ["phone.call.changed", [qk.calls()]],
+    ["notify.event", [qk.notify()]],
+    ["inbox.message", [qk.inbox()]],
+    ["inbox.delivered", [qk.inbox()]],
   ] as const)("%s", (event, keys) => {
     expect(invalidationFor(event)).toEqual(keys);
   });
