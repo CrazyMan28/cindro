@@ -429,7 +429,13 @@ export const iconButton = style({
   color: vars.color.fg,
   cursor: "pointer",
   transition: `background-color ${vars.duration.tap} ${vars.curve.out}`,
-  selectors: { "&:hover": { background: vars.color.s4Hover }, "&:focus-visible": focusRing, "&:active": { transform: `scale(${vars.pressScale})` } },
+  selectors: {
+    "&:hover": { background: vars.color.s4Hover },
+    "&:focus-visible": focusRing,
+    "&:active": { transform: `scale(${vars.pressScale})` },
+    // A touch target in a bottom sheet (44 px).
+    [`${sheetBottom} &`]: { width: vars.size.control, height: vars.size.control },
+  },
 });
 
 // ── face, pill, stop ─────────────────────────────────────────────────────────
@@ -583,9 +589,10 @@ export const nowPill = style({
   borderRadius: vars.radius.pill,
   background: vars.color.blueDim,
   color: vars.color.blueText,
+  // A button doesn't inherit the font: set the UI face (never the system default).
+  fontFamily: vars.font.sans,
   fontSize: vars.type.status.size,
   fontWeight: vars.type.status.weight,
-  fontVariantNumeric: vars.type.timer.numeric,
   whiteSpace: "nowrap",
   border: "none",
   cursor: "pointer",
@@ -593,15 +600,22 @@ export const nowPill = style({
   transition: `background-color ${vars.duration.tap} ${vars.curve.out}, color ${vars.duration.tap} ${vars.curve.out}`,
   selectors: {
     '&[data-needs="true"]': { background: vars.color.amberDim, color: vars.color.amberText },
-    "&:disabled": { cursor: "default" },
+    '&[data-tone="done"]': { background: vars.color.greenDim, color: vars.color.greenText },
     "&:focus-visible": { outline: `${vars.size.focus} solid ${vars.color.focus}`, outlineOffset: vars.size.hairline },
+    // A touch target on compact (44 px).
+    [at("compact")]: { height: vars.size.control },
   },
 });
+/** The pill's timer: never cut, in tabular numerals. */
+export const nowTime = style({ flex: "none", fontVariantNumeric: vars.type.timer.numeric });
+/** The pill's place in the compact strip: it shrinks before the status and STOP do. */
+export const stripNow = style({ flex: "1 1 auto", minWidth: 0, display: "flex", justifyContent: "center" });
 
 /** The Now pill's dot: blue while work is live, amber when a bot needs an OK. */
 export const nowDot = styleVariants({
   live: { ...dotBase, background: vars.color.blue, animation: `${pulse} ${vars.duration.breathe} ${vars.curve.soft} infinite` },
   needs: { ...dotBase, background: vars.color.amber },
+  done: { ...dotBase, background: vars.color.green },
 });
 
 export const sheetTitle = style({

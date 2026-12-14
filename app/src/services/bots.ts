@@ -10,13 +10,13 @@ import { useStore } from "zustand";
 import { wait } from "../design/motion";
 import { qk } from "../query/keys";
 import { botRows, subagentTree, type BotRow, type SubagentTree } from "../screens/bots/model";
-import { type Activity, type ActivityKind, EXEC_BOT, formatActivity, makeActivitySelector } from "../store/selectors/activity";
+import { type Activity, type ActivityKind, EXEC_BOT, formatActivity, makeActivitySelector, splitTimed } from "../store/selectors/activity";
 import { useLiveNow } from "./chat";
 import { sharedClock } from "../store/clock";
 import type { AppState } from "../store/ingest";
 import { useCoreQuery } from "./coreQuery";
 import { useAppData, useServices, useToasts } from "./services";
-import { pages } from "../copy/strings";
+import { pages, shell as shellCopy } from "../copy/strings";
 
 type Prefs = Record<string, unknown> & { pins?: string[] };
 
@@ -104,23 +104,59 @@ function knownBots(d: AppState): string[] {
 
 /**
  * The bots with something on their line now (working, needing an OK, on a call, or holding Done),
- * in a stable order, and whether any needs an OK (S07: the Now pill and the rail).
+ * in a stable order, which of them need an OK, and whether any does (S07: the Now pill and the rail).
  */
-export function useBusyBots(): { ids: string[]; needsYou: boolean } {
+export function useBusyBots(): { ids: string[]; needs: string[]; needsYou: boolean } {
   // A string, so the store hook compares by value and a second's tick re-renders only on change.
   const key = useAppData((d) => {
     const now = sharedClock().now();
     // A bot whose line has no words yet (a job with no title or status) is not listed.
     const busy = knownBots(d).map((b) => [b, activityOf(d, b, now)] as const).filter(([, a]) => a.kind !== "idle" && a.text !== "");
-    return `${busy.some(([, a]) => a.kind === "needs_ok") ? "!" : ""}${busy.map(([b]) => b).join("\n")}`;
+    return busy.map(([b, a]) => `${a.kind === "needs_ok" ? "!" : ""}${b}`).join("\n");
   });
-  const settling = key !== "" && key !== "!";
+  const settling = key !== "";
   useLiveNow(settling);
   return useMemo(() => {
-    const needsYou = key.startsWith("!");
-    const list = needsYou ? key.slice(1) : key;
-    return { ids: list === "" ? [] : list.split("\n"), needsYou };
+    const all = key === "" ? [] : key.split("\n");
+    const needs = all.filter((b) => b.startsWith("!")).map((b) => b.slice(1));
+    return { ids: all.map((b) => b.replace(/^!/, "")), needs, needsYou: needs.length > 0 };
   }, [key]);
+}
+
+/** Tasks running or queued, everywhere (the Now pill). */
+function useTaskCount(): number {
+  return useAppData((d) => Object.values(d.jobs).filter((j) => j.state === "running" || j.state === "queued").length);
+}
+
+export interface NowPillWords {
+  /** Nothing is happening: the pill is away. */
+  show: boolean;
+  words: string;
+  /** The timer, drawn apart so it is never cut. */
+  time: string | undefined;
+  tone: "live" | "needs" | "done";
+}
+
+/**
+ * The Now pill's words (S07, DESIGN 3.2 and 10.4): a bot that needs you says who and what; more
+ * than one task, how many; one busy bot, its line (with its name away from its own page); several
+ * bots, how many. Green while a bot holds Done or Stopped; amber when a bot needs you.
+ */
+export function useNowPill(here: string | undefined): NowPillWords {
+  const { ids, needs } = useBusyBots();
+  const tasks = useTaskCount();
+  const focus = needs[0] ?? (ids.length === 1 ? ids[0] : undefined);
+  const { activity, line } = useActivityLine(focus ?? "");
+  const name = useAppData((d) => (focus === undefined ? "" : d.botNames[focus] || (focus === EXEC_BOT ? shellCopy.cindro : shellCopy.aBot)));
+  let text = "";
+  if (needs.length > 0) text = focus === here ? line : shellCopy.nowNeeds(name, line);
+  else if (tasks > 1) text = shellCopy.working(tasks);
+  else if (focus !== undefined) text = focus === here ? line : shellCopy.nowOne(name, line);
+  else if (ids.length > 1) text = shellCopy.botsWorking(ids.length);
+  else if (tasks > 0) text = shellCopy.working(tasks);
+  const held = activity.kind === "done" || activity.kind === "stopped";
+  const tone = needs.length > 0 ? "needs" : focus !== undefined && held && tasks <= 1 ? "done" : "live";
+  return { show: text !== "", ...splitTimed(text), tone };
 }
 
 /** The bot's activity line and whether it needs you (the one selector, ARCHITECTURE 5.1). */

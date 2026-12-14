@@ -154,6 +154,12 @@ export const shell = {
   working: (n: number) => (n === 1 ? "1 task running" : `${String(n)} tasks running`),
   /** S07: the Now pill's name (its text is the line) and the Now sheet. */
   now: (line: string) => `Now: ${line}`,
+  /** The pill away from the bot's page: whose line it is. */
+  nowOne: (bot: string, line: string) => `${bot} · ${line}`,
+  /** The pill when a bot needs you: who, and what (DESIGN 10.4). */
+  nowNeeds: (bot: string, line: string) => `${bot} needs you: ${line}`,
+  /** Several bots busy and no more than one task: how many bots. */
+  botsWorking: (n: number) => `${String(n)} bots working`,
   nowSheet: "Now",
   sheetTiles: {
     you: { title: "You", hint: "Name, voice, theme, quiet hours" },

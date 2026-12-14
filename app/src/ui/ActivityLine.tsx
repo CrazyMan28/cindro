@@ -5,16 +5,12 @@
  * hears the line once, whole; or, when `spoken` is given, only `spoken` (so a live region doesn't
  * announce every second).
  */
+import { splitTimed } from "../store/selectors/activity";
 import * as s from "./ui.css";
-
-/** "<words> · m:ss": the timer `activity.timed` and `stillWorking` end a line with. */
-const TIMED = /^([\s\S]*) (· \d+:\d\d)$/;
 
 export function ActivityLine({ text, needsYou = false, spoken }: { text: string; needsYou?: boolean; spoken?: string }) {
   if (!text) return null;
-  const m = TIMED.exec(text);
-  const words = m?.[1] ?? text;
-  const time = m?.[2];
+  const { words, time } = splitTimed(text);
   return (
     <span className={s.activityLine} data-needs={needsYou ? "true" : undefined}>
       <span aria-hidden="true" className={s.activityWords} data-part="words">{words}</span>

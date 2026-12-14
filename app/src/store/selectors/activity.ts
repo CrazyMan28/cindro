@@ -48,6 +48,12 @@ function working(kind: ActivityKind, text: string, heardAt: number, since: numbe
 
 const TIMED: ReadonlySet<ActivityKind> = new Set(["starting", "step", "coding"]);
 
+/** "<words> · m:ss" split at its timer (the words may be cut, the timer never is). */
+export function splitTimed(text: string): { words: string; time: string | undefined } {
+  const m = /^([\s\S]*) (· \d+:\d\d)$/.exec(text);
+  return m ? { words: m[1] ?? "", time: m[2] } : { words: text, time: undefined };
+}
+
 /** The line as shown: a timed rung gets " · m:ss" since its work started (DESIGN 10.5). */
 export function formatActivity(a: Activity, now: number): string {
   return a.since !== undefined && TIMED.has(a.kind) ? copy.timed(a.text, elapsed(now - a.since)) : a.text;

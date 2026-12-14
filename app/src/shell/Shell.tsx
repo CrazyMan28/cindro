@@ -4,7 +4,7 @@
  */
 import { Outlet } from "@tanstack/react-router";
 import { ApprovalSheet } from "../screens/overlays/ApprovalSheet";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { ActivityRail } from "./ActivityRail";
 import { AskBar } from "./AskBar";
 import { BottomBar, CompactStrip } from "./BottomBar";
@@ -25,7 +25,8 @@ export function Shell() {
   const compact = l.bar === "bottom";
   useGoKeys();
   const [host, setHost] = useState<HTMLDivElement | null>(null);
-  const side = useMemo(() => ({ kind: l.side, open: sideOpen, toggle: () => { setSideOpen((o) => !o); } }), [l.side, sideOpen]);
+  const pill = useRef<HTMLButtonElement>(null);
+  const side = useMemo(() => ({ kind: l.side, open: sideOpen, toggle: () => { setSideOpen((o) => !o); }, pill }), [l.side, sideOpen]);
 
   return (
     <LayerHostContext.Provider value={host}>
@@ -50,7 +51,7 @@ export function Shell() {
           {compact && <BottomBar />}
           <Toaster />
           <ApprovalSheet compact={compact} />
-          <NowSheet compact={compact} sheet={l.side === "sheet"} />
+          <NowSheet compact={compact} sheet={l.side !== "column"} />
           {/* Open sheets and dialogs render here, after every bar, so they sit above them all. */}
           <div ref={setHost} data-region="layers" />
         </div>

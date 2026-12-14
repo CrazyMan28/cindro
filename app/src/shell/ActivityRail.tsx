@@ -106,7 +106,8 @@ export function RailParts({ inSheet = false }: { inSheet?: boolean }) {
   return (
     <>
       <section className={h.railPart} aria-label={copy.side.title}>
-        <h2 className={s.sectionTitle}>{copy.side.title}</h2>
+        {/* In the sheet, its title already says Now. */}
+        <h2 className={inSheet ? s.srOnly : s.sectionTitle}>{copy.side.title}</h2>
         {busy.length > 0 && (
           <ul className={h.list} aria-label={copy.side.bots}>
             {busy.map((b) => <BotNow key={b} id={b} name={nameOf(b)} tasks={byBot.get(b) ?? []} replace={inSheet} />)}
