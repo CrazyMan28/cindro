@@ -201,6 +201,8 @@ export const tokens = {
   "faceHeroCompact": 64,
   "faceRow": 28,
   "faceRail": 24,
+  "icon": 16,
+  "iconStroke": 1.5,
   "setupRing": 18,
   "ringStroke": 2.5
  },

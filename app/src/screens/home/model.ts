@@ -202,9 +202,16 @@ export function countdown(at: number, now: number, fmt: WhenFormats): string {
   return copy.inHours(h, m);
 }
 
-/** "Briefing", "Recap", "Prep"; every other row is a routine (the glossary's word for Core's schedules). */
+export type ComingKind = keyof typeof copy.kinds;
+
+/** Core's briefing, recap and prep rows by name; every other row is a routine (the glossary's word for Core's schedules). */
+export function kindOf(kind: string): ComingKind {
+  return kind === "briefing" || kind === "recap" || kind === "prep" ? kind : "routine";
+}
+
+/** "Briefing", "Recap", "Prep" or "Routine". */
 export function kindLabel(kind: string): string {
-  return kind === "briefing" || kind === "recap" || kind === "prep" ? copy.kinds[kind] : copy.kinds.routine;
+  return copy.kinds[kindOf(kind)];
 }
 
 /** The greeting for an hour of the local day. */

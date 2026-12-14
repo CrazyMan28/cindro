@@ -112,6 +112,9 @@ export const sub = style({
   color: vars.color.mut,
 });
 
+/** A Coming up row's kind glyph, beside its words. */
+export const glyph = style({ flex: "none", color: vars.color.mut });
+
 /** Work waiting on you: the colour of waiting on you. */
 export const waiting = style([sub, { color: vars.color.terraText }]);
 

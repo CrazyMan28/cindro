@@ -44,6 +44,7 @@ import { ReceiptPill } from "../../ui/ReceiptPill";
 import { moveInList } from "../../ui/roving";
 import { Skeleton } from "../../ui/Skeleton";
 import * as s from "./home.css";
+import { KindGlyph } from "./KindGlyph";
 import {
   ago,
   countdown,
@@ -458,7 +459,10 @@ function ComingUpList({ items, now, step }: { items: Upcoming[]; now: number; st
               <BotFace look={look} botId={bot} state="idle" />
               <span className={s.words}>
                 <span className={s.title}>{u.name}</span>
-                <span className={s.sub}>{[look?.name, kindLabel(u.kind)].filter(Boolean).join(" · ")}</span>
+                <span className={s.sub}>
+                  <KindGlyph kind={u.kind} className={s.glyph} />
+                  {[look?.name, kindLabel(u.kind)].filter(Boolean).join(" · ")}
+                </span>
               </span>
               <time className={s.when} dateTime={new Date(u.at).toISOString()}>
                 {countdown(u.at, now, WHEN)}

@@ -130,6 +130,8 @@
   --size-face-hero-compact: 64px;
   --size-face-row: 28px;
   --size-face-rail: 24px;
+  --size-icon: 16px;
+  --size-icon-stroke: 1.5px;
   --size-setup-ring: 18px;
   --size-ring-stroke: 2.5px;
   --opacity-disabled: 0.5;

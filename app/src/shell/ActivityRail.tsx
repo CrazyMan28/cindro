@@ -19,6 +19,7 @@ import type { StateName } from "../face/spec";
 import { fromAgo } from "../query/persist";
 import { countdown, enterFrom, happeningItems, kindLabel, sectionDelay, type Upcoming, whenFormats } from "../screens/home/model";
 import * as h from "../screens/home/home.css";
+import { KindGlyph } from "../screens/home/KindGlyph";
 import { type BotLook, type ComingUp, useActivityText, useBotLooks, useComingUp, useMinuteNow } from "../services/home";
 import { useAppData, useReadiness, useRetry } from "../services/services";
 import { useDevices } from "../services/status";
@@ -220,7 +221,10 @@ function ComingRows({ items, now }: { items: Upcoming[]; now: number }) {
                 <span className={h.railTitle} data-clamp="1" title={u.name}>
                   {u.name}
                 </span>
-                <span className={h.railSub}>{kindLabel(u.kind)}</span>
+                <span className={h.railSub}>
+                  <KindGlyph kind={u.kind} className={h.glyph} />
+                  {kindLabel(u.kind)}
+                </span>
               </span>
               <time className={h.when} dateTime={new Date(u.at).toISOString()}>
                 {countdown(u.at, now, WHEN)}
