@@ -195,47 +195,65 @@ describe("Updates", () => {
     expect(c.seen("notify.ack")).toHaveLength(1);
   });
 
-  it("an item's chips act at once: Not important takes it away (proactive.items.act)", async () => {
+  it("an item's chips: Done and Later in view, the rest under More; Not important takes it away after its Undo time", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const { c } = await open("/inbox/updates", core({ items: [ITEM] }));
     const rows = await list("Updates");
     const row = within(rows).getByText("Lunch on Friday?").closest("li") as HTMLElement;
-    for (const chip of ["Later", "Done", "Not important", "Always tell me", "Mute sender"]) {
-      expect(within(row).getByRole("button", { name: chip })).toBeInTheDocument();
-    }
+    for (const chip of ["Later", "Done"]) expect(within(row).getByRole("button", { name: chip })).toBeInTheDocument();
+    expect(within(row).queryByRole("button", { name: "Not important" })).toBeNull();
+    const more = within(row).getByRole("button", { name: "More" });
+    expect(more).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(more);
+    for (const chip of ["Not important", "Always tell me", "Mute sender"]) expect(within(row).getByRole("button", { name: chip })).toBeInTheDocument();
     fireEvent.click(within(row).getByRole("button", { name: "Not important" }));
     // The last row leaving ends in the empty state, so look in the page, not the old list.
     expect(within(main()).queryByText("Lunch on Friday?")).toBeNull();
+    expect(c.seen("proactive.items.act")).toEqual([]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(6_100); });
     await waitFor(() => { expect(c.seen("proactive.items.act")).toEqual([{ id: 7, action: "not_important", request_id: RID }]); });
   });
 
   it("Always tell me keeps the item and says so", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const { c } = await open("/inbox/updates", core({ items: [ITEM] }));
     const rows = await list("Updates");
+    fireEvent.click(within(rows).getByRole("button", { name: "More" }));
     fireEvent.click(within(rows).getByRole("button", { name: "Always tell me" }));
+    expect(await screen.findByText(/always tell you about Dana/i)).toBeInTheDocument();
+    await act(async () => { await vi.advanceTimersByTimeAsync(6_100); });
     await waitFor(() => { expect(c.seen("proactive.items.act")).toEqual([{ id: 7, action: "important_sender", request_id: RID }]); });
     expect(within(rows).getByText("Lunch on Friday?")).toBeInTheDocument();
-    expect(await screen.findByText(/always tell you about Dana/i)).toBeInTheDocument();
   });
 
-  it("a chip Core refuses puts the item back with Core's words", async () => {
+  it("a chip Core refuses puts the item back with Core's words and Try again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const c = core({ items: [ITEM] });
     c.handle("proactive.items.act", () => ({ error: { code: "bad_request", message: "That item has no sender to make a rule for." } }));
     await open("/inbox/updates", c);
     const rows = await list("Updates");
+    fireEvent.click(within(rows).getByRole("button", { name: "More" }));
     fireEvent.click(within(rows).getByRole("button", { name: "Mute sender" }));
-    expect(await screen.findByText("That item has no sender to make a rule for.")).toBeInTheDocument();
-    expect(await within(main()).findByText("Lunch on Friday?")).toBeInTheDocument();
+    await act(async () => { await vi.advanceTimersByTimeAsync(6_100); });
+    const toast = (await screen.findByText("That item has no sender to make a rule for.")).closest("[role=status], li, div") as HTMLElement;
+    const back = (await within(main()).findByText("Lunch on Friday?")).closest("li") as HTMLElement;
+    expect(back).toHaveAttribute("data-rollback", "true");
+    fireEvent.click(within(toast).getByRole("button", { name: "Try again" }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(6_100); });
+    await waitFor(() => { expect(c.seen("proactive.items.act")).toHaveLength(2); });
   });
 
-  it("a review: Approve applies it, Reject drops it", async () => {
+  it("a review: Approve and Reject leave at once and are sent after their Undo time", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const { c } = await open("/inbox/updates", core({ proposals: [REVIEW, { ...REVIEW, id: 4, payload: { text: "Works at night" } }] }));
     const rows = await list("Updates");
     const first = within(rows).getByText("Likes oat milk").closest("li") as HTMLElement;
     fireEvent.click(within(first).getByRole("button", { name: "Approve" }));
     expect(within(rows).queryByText("Likes oat milk")).toBeNull();
-    await waitFor(() => { expect(c.seen("review.approve")).toEqual([{ id: 3, request_id: RID }]); });
     const second = within(rows).getByText("Works at night").closest("li") as HTMLElement;
     fireEvent.click(within(second).getByRole("button", { name: "Reject" }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(6_100); });
+    await waitFor(() => { expect(c.seen("review.approve")).toEqual([{ id: 3, request_id: RID }]); });
     await waitFor(() => { expect(c.seen("review.reject")).toEqual([{ id: 4, request_id: RID }]); });
   });
 
@@ -329,6 +347,69 @@ describe("Updates shows each thing once, and only what Core really told you (S09
     fireEvent.click(within(rows).getByRole("button", { name: /^Reject/ }));
     await waitFor(() => { expect(c.seen("review.list").length).toBeGreaterThan(before); }, { timeout: 8_000 });
   }, 12_000);
+});
+
+describe("Undo, honest rollback and plain words in Updates (S09 fixes)", () => {
+  it("Done says so with Undo; Undo brings the item back and nothing is sent", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { c } = await open("/inbox/updates", core({ items: [ITEM] }));
+    fireEvent.click(within(await list("Updates")).getByRole("button", { name: "Done" }));
+    expect(within(main()).queryByText("Lunch on Friday?")).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+    expect(await within(main()).findByText("Lunch on Friday?")).toBeInTheDocument();
+    await act(async () => { await vi.advanceTimersByTimeAsync(7_000); });
+    expect(c.seen("proactive.items.act")).toEqual([]);
+  });
+
+  it("a memory review answered says so with Undo; Undo keeps it waiting", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { c } = await open("/inbox/updates", core({ proposals: [REVIEW] }));
+    fireEvent.click(within(await list("Updates")).getByRole("button", { name: "Approve" }));
+    expect(await screen.findByText("I'll remember that.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(await within(main()).findByText("Likes oat milk")).toBeInTheDocument();
+    await act(async () => { await vi.advanceTimersByTimeAsync(7_000); });
+    expect(c.seen("review.approve")).toEqual([]);
+  });
+
+  it("a calendar review is never optimistic: Approve goes at once, and a write that needs your OK leads to it", async () => {
+    const c = core({ proposals: [{ id: 5, kind: "calendar", by: "forge", payload: { title: "Dentist, Friday 3 pm" }, state: "pending", created: 2 }] });
+    c.handle("review.approve", () => ({ ok: true, state: "needs_approval", approval_id: "ap_9" }));
+    const { history } = await open("/inbox/updates", c);
+    const row = within(await list("Updates")).getByText("Dentist, Friday 3 pm").closest("li") as HTMLElement;
+    fireEvent.click(within(row).getByRole("button", { name: "Approve" }));
+    expect(within(main()).getByText("Dentist, Friday 3 pm")).toBeInTheDocument();
+    await waitFor(() => { expect(c.seen("review.approve")).toEqual([{ id: 5, request_id: RID }]); });
+    await waitFor(() => { expect(history.location.pathname).toBe("/inbox/needs-you"); });
+    expect(history.location.search).toMatch(/row=approval(%3A|:)ap_9/);
+  });
+
+  it("an item's source line says who and what in plain words, never Core's raw kind", async () => {
+    const gh = { id: 9, source: "github", kind: "github.check.failed", sender: "", subject: "CI failed on main", summary: "", state: "told", created: 7 };
+    const odd = { id: 10, source: "weird", kind: "weird.kind.x", sender: "", subject: "Something odd", summary: "", state: "told", created: 6 };
+    await open("/inbox/updates", core({ items: [ITEM, gh, odd] }));
+    const rows = await list("Updates");
+    expect(within(rows).getByText("Lunch on Friday?").closest("li")).toHaveTextContent("Cindro · Email · Dana");
+    expect(within(rows).getByText("CI failed on main").closest("li")).toHaveTextContent("Cindro · GitHub · Build failed");
+    const oddRow = within(rows).getByText("Something odd").closest("li") as HTMLElement;
+    expect(oddRow).not.toHaveTextContent("weird.kind.x");
+    expect(oddRow).toHaveTextContent("Cindro · Update");
+  });
+
+  it("a row's buttons say which row they act on", async () => {
+    await open("/inbox/updates", core({ items: [ITEM], proposals: [REVIEW] }));
+    const rows = await list("Updates");
+    expect(within(rows).getByRole("button", { name: "Done" })).toHaveAccessibleDescription("Lunch on Friday?");
+    expect(within(rows).getByRole("button", { name: "Approve" })).toHaveAccessibleDescription("Likes oat milk");
+  });
+
+  it("a skill review shows its name and what it does; an urgent alert is marked", async () => {
+    const skill = { id: 6, kind: "skill", by: "forge", payload: { name: "vendor-compare", description: "Compares vendor quotes" }, state: "pending", created: 1 };
+    await open("/inbox/updates", core({ proposals: [skill], notifications: [ALERT] }));
+    const rows = await list("Updates");
+    expect(within(rows).getByText("vendor-compare: Compares vendor quotes")).toBeInTheDocument();
+    expect(within(rows).getByText("Build broke").closest("li")).toHaveAttribute("data-tone", "urgent");
+  });
 });
 
 describe("errors are said, not shown as empty (S09 fixes)", () => {
