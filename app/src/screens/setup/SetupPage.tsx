@@ -63,6 +63,7 @@ function SetupLoading() {
     <Ready>
       <div className={s.stage}>
         <div className={s.column}>
+          <span className={s.loadingFace} aria-hidden="true" />
           <Skeleton loading onRetry={reload}>{null}</Skeleton>
         </div>
       </div>
@@ -320,7 +321,9 @@ function SetupChat({ st }: { st: OnboardingState }) {
           <button type="button" className={s.secondary} onClick={() => { run(() => actions.retry()); }}>{t.retry}</button>
         </div>
       )}
-      <ChatSpace botId={EXEC} sessionId={st.session_id} stage />
+      <div className={s.chatBody}>
+        <ChatSpace botId={EXEC} sessionId={st.session_id} stage />
+      </div>
     </div>
   );
 }
