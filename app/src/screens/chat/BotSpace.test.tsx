@@ -232,6 +232,16 @@ describe("Chat thread (S04)", () => {
     expect(today).toHaveTextContent("1 task running");
   });
 
+  it("the Today strip never says 0 tasks running: with nothing running it leaves the count out (S07)", async () => {
+    const { c } = open("/team/exec");
+    await thread("Cindro");
+    const today = await screen.findByRole("region", { name: "Today" });
+    await waitFor(() => { expect(today).toHaveTextContent("1 task running"); });
+    act(() => { c.emit("job.changed", { id: "j1", title: "Build", state: "done", session_id: "s_forge", active: false }); });
+    await waitFor(() => { expect(today).not.toHaveTextContent("running"); });
+    expect(today).toHaveTextContent("1 needs you");
+  });
+
   it("has no Today strip in a specialist's chat", async () => {
     open("/team/forge");
     await thread("Forge");
