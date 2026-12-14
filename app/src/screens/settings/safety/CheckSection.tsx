@@ -10,10 +10,8 @@ import { useState } from "react";
 import { safety as copy } from "../../../copy/strings";
 import type { SecurityIssue } from "../../../protocol/contractA/methods/safety";
 import { qk } from "../../../query/keys";
-import { useBotNames } from "../../../services/folders";
-import { issueWords, useChange, useOpenBot, useSafetyCheck } from "../../../services/safety";
+import { issueWords, useBotNames, useChange, useOpenBot, useSafetyCheck } from "../../../services/safety";
 import { useAskCindro } from "../../../services/settings";
-import { Skeleton } from "../../../ui/Skeleton";
 import * as c from "../connected/connected.css";
 import { Section } from "../you/Section";
 import { Said } from "./parts";
@@ -31,34 +29,32 @@ export function CheckSection({ goTo }: { goTo: (row: string) => void }) {
   const issues = [...(data?.issues ?? [])].sort((a, b) => (SEVERITY[a.severity] ?? 2) - (SEVERITY[b.severity] ?? 2));
   const [first, ...rest] = issues;
   return (
-    <Section row="safetyCheck" title={copy.titles.check}>
-      <Skeleton loading={!data} onRetry={() => { void client.invalidateQueries({ queryKey: qk.safetyCheck() }); }} lines={1}>
-        {data && !first && <p className={data.operational ? c.good : c.error}>{data.operational ? copy.check.allGood : copy.check.notWorking}</p>}
-        {first && (
-          <div className={s.strip} data-severity={first.severity}>
-            <p className={s.stripCount}>{copy.check.count(issues.length)}</p>
-            <Issue issue={first} lead goTo={goTo} />
-            {rest.length > 0 && (
-              <>
-                {all && (
-                  <ul className={c.list} aria-label={copy.titles.check}>
-                    {rest.map((issue) => (
-                      <li key={`${issue.code}:${issue.bot_id ?? ""}`} className={s.stripItem}>
-                        <Issue issue={issue} goTo={goTo} />
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                <div className={c.buttons}>
-                  <button type="button" className={c.quiet} aria-expanded={all} onClick={() => { setAll((x) => !x); }}>
-                    {all ? copy.check.seeLess : copy.check.seeAll(issues.length)}
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
-        )}
-      </Skeleton>
+    <Section row="safetyCheck" title={copy.titles.check} loading={!data} onRetry={() => { void client.invalidateQueries({ queryKey: qk.safetyCheck() }); }} lines={1}>
+      {data && !first && <p className={data.operational ? c.good : c.error}>{data.operational ? copy.check.allGood : copy.check.notWorking}</p>}
+      {first && (
+        <div className={s.strip} data-severity={first.severity}>
+          <p className={s.stripCount}>{copy.check.count(issues.length)}</p>
+          <Issue issue={first} lead goTo={goTo} />
+          {rest.length > 0 && (
+            <>
+              {all && (
+                <ul className={c.list} aria-label={copy.titles.check}>
+                  {rest.map((issue) => (
+                    <li key={`${issue.code}:${issue.bot_id ?? ""}`} className={s.stripItem}>
+                      <Issue issue={issue} goTo={goTo} />
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <div className={c.buttons}>
+                <button type="button" className={c.quiet} aria-expanded={all} onClick={() => { setAll((x) => !x); }}>
+                  {all ? copy.check.seeLess : copy.check.seeAll(issues.length)}
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
     </Section>
   );
 }

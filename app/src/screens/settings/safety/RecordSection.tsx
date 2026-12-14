@@ -9,9 +9,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { safety as copy } from "../../../copy/strings";
 import { qk } from "../../../query/keys";
-import { useDeviceList } from "../../../services/devices";
-import { useBotNames } from "../../../services/folders";
-import { actorName, capital, doingWords, useIncidents, useRecord, useRecordCheck, useRecordExport, when } from "../../../services/safety";
+import { useDevices } from "../../../services/devices";
+import { actorName, capital, doingWords, useBotNames, useIncidents, useRecord, useRecordCheck, useRecordExport, when } from "../../../services/safety";
 import { useAskCindro } from "../../../services/settings";
 import { Skeleton } from "../../../ui/Skeleton";
 import * as c from "../connected/connected.css";
@@ -23,7 +22,7 @@ const FIRST = 8;
 
 function useActor() {
   const bots = useBotNames();
-  const devices = useDeviceList() ?? [];
+  const devices = useDevices().list ?? [];
   return (actor: string) => actorName(actor, bots, devices);
 }
 

@@ -147,7 +147,9 @@ describe("with no Core at all", () => {
     const safety = await within(d).findByRole("region", { name: "Safety" });
     expect(within(safety).getByText("cindro-core isn't reachable")).toBeInTheDocument();
     // Both security switches (computer and P01's Lock) say so, neither a skeleton.
-    expect(within(safety).getAllByText("Not connected")).toHaveLength(2);
+    for (const row of ["computer", "lock"]) expect(safety.querySelector(`[data-row='${row}']`)).toHaveTextContent("Not connected");
+    // So do P06's four short Safety sections, which have nothing to read either.
+    expect(within(safety).getAllByText("Not connected")).toHaveLength(6);
     fireEvent.click(within(safety).getByRole("button", { name: "Connect" }));
     await waitFor(() => { expect(history.location.pathname).toBe("/connect"); });
   });
@@ -547,7 +549,8 @@ describe("host-only rows (X8)", () => {
 
 describe("the computer toggle (X5)", () => {
   const AWAIT = { needs_approval: true, pending_approval: true, applied: false, state: "awaiting_authorization", approval_id: "sec_1" };
-  const SWITCH = "Let Cindro use this computer";
+  // On a phone the switch names Core's computer instead of "this computer" (P06 review fix).
+  const SWITCH = /^Let Cindro use /;
 
   // Safety holds two security switches since P01 (computer, Lock): these tests read the computer's row.
   async function safetyPanel() {

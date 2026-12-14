@@ -14,9 +14,10 @@ import { CoreError } from "../protocol/contractA/errors";
 import { type HouseRule, type JudgeStatus, RULE_OUTPUT_ONLY, type RuleIn, type RuleKind, type SecurityIssue } from "../protocol/contractA/methods/safety";
 import type { MethodName, ParamsOf, ResultOf } from "../protocol/contractA/registry";
 import { qk } from "../query/keys";
+import { useBotRows } from "./bots";
 import { useCoreQuery } from "./coreQuery";
 import { downloadBlob } from "./download";
-import { refusal } from "./howitworks";
+import { refusal, useUndo } from "./howitworks";
 import type { AppState, SecurityChange } from "../store/ingest";
 import { useAppData, useServices } from "./services";
 
@@ -72,6 +73,11 @@ export function useApprovers(): ReadonlySet<string> {
 export function useSafetyAlert(): string | undefined {
   const n = useSafetyCheck()?.issues.length ?? 0;
   return n > 0 ? copy.check.count(n) : undefined;
+}
+
+/** The bots by id and name (Core's `bots.list`, as Team reads it), for the names Safety shows. */
+export function useBotNames(): { id: string; name: string }[] {
+  return useBotRows().rows ?? [];
 }
 
 /** Opens a bot's page (and closes the sheet): its own step, Off switch and teammates live there. */
@@ -290,7 +296,7 @@ export function outcomeWords(o: Outcome): string | undefined {
     case "ranOut":
       return copy.ranOut;
     case "failed":
-      return o.code === "independent_authorization_required" ? settingsCopy.needsPin : o.why;
+      return o.code === "independent_authorization_required" ? settingsCopy.needsPinFirst : o.why;
   }
 }
 
@@ -573,6 +579,14 @@ export const newRuleId = (): string => `r-${Date.now().toString(36)}`;
 
 /** What a rule does: its category, else its legacy kind (hard is Never allow; preference is left to the Safety reviewer). */
 export const kindOf = (r: HouseRule): RuleKind | "preference" => r.category ?? (r.kind === "hard" ? "deny" : "preference");
+
+/** A toast with Undo that puts a house rule back as it was (`constitution.set` with the whole rule). */
+export function useUndoRule(): (text: string, rule: HouseRule, after?: () => void) => void {
+  const undo = useUndo();
+  return useCallback((text: string, rule: HouseRule, after?: () => void) => {
+    undo(text, (link) => link.call("constitution.set", { rule: whole(rule, {}) }), after);
+  }, [undo]);
+}
 
 /**
  * Core's rule as it listed it, without what Core adds to a listing, with `change` applied. Core

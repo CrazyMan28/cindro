@@ -7,8 +7,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { connected as common, safety as copy } from "../../../copy/strings";
 import { qk } from "../../../query/keys";
-import { useBotNames } from "../../../services/folders";
-import { type StandingOk, useChange, useStandingOks, when } from "../../../services/safety";
+import { type StandingOk, useBotNames, useChange, useStandingOks, when } from "../../../services/safety";
 import * as c from "../connected/connected.css";
 import { Fold, Said } from "./parts";
 

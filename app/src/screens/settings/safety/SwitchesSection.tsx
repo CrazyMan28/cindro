@@ -10,11 +10,10 @@ import { useEffect, useRef, useState } from "react";
 import { connected as common, safety as copy } from "../../../copy/strings";
 import { SWITCH_SCOPES } from "../../../protocol/contractA/methods/safety";
 import { qk } from "../../../query/keys";
-import { useDeviceList } from "../../../services/devices";
-import { useBotNames } from "../../../services/folders";
+import { useDevices } from "../../../services/devices";
 import { tokens } from "../../../design/tokens";
 import { Face } from "../../../face/Face";
-import { type BotLook, capital, doingWords, useApprovers, useBotLooks, useChange, useSwitches } from "../../../services/safety";
+import { type BotLook, capital, doingWords, useApprovers, useBotLooks, useBotNames, useChange, useSwitches } from "../../../services/safety";
 import * as c from "../connected/connected.css";
 import { Fold, Said } from "./parts";
 import * as s from "./safety.css";
@@ -45,7 +44,7 @@ function orphan(scope: Scope, id: string): Target {
 export function SwitchesSection({ open, onToggle }: { open: boolean; onToggle: () => void }) {
   const sw = useSwitches();
   const bots = useBotNames();
-  const devices = useDeviceList() ?? [];
+  const devices = useDevices().list ?? [];
   const approvers = useApprovers();
   const looks = useBotLooks();
   const client = useQueryClient();

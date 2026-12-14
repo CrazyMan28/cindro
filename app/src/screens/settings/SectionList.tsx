@@ -30,7 +30,8 @@ export function SectionList({ active, onPick }: { active: Sheet; onPick: (t: She
   return (
     <div className={s.tiles} onKeyDown={onGridKeys}>
       {SHEETS.map((k) => {
-        const alerting = k === "safety" && alert !== undefined;
+        // A change waiting for your OK says so first; otherwise what needs a look (P06).
+        const alerting = k === "safety" && alert !== undefined && summaries.safety?.tone !== "wait";
         const summary: Summary | undefined = alerting ? { text: alert, tone: "needs" } : summaries[k];
         return (
           <button

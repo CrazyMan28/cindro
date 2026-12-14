@@ -40,7 +40,7 @@ describe("Safety's shape", () => {
     });
     const more = within(panel).getByRole("button", { name: "More" });
     expect(more).toHaveAttribute("aria-expanded", "false");
-    expect(within(panel).queryByRole("button", { name: "Account access" })).toBeNull();
+    expect(within(panel).queryByRole("button", { name: /^Account access/ })).toBeNull();
     fireEvent.click(more);
     await waitFor(() => {
       expect(regionNames(panel)).toEqual([
@@ -54,7 +54,7 @@ describe("Safety's shape", () => {
         "Activity record",
       ]);
     });
-    expect(within(panel).getByRole("button", { name: "Account access" })).toBeInTheDocument();
+    expect(within(panel).getByRole("button", { name: /^Account access/ })).toBeInTheDocument();
   });
 
   it("about ten things to touch with nothing open, the problem first", async () => {

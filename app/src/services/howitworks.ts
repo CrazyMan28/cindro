@@ -116,8 +116,8 @@ export function useCaller(): Caller {
 
 const outcome = (c: Caller): Outcome => ({ busy: c.busy, error: c.error, code: c.code, held: c.held, cancelAsk: c.cancelAsk, clear: c.clear });
 
-/** A toast with Undo that runs `undo`; a failed Undo says so. */
-function useUndo(): (text: string, undo: (link: CoreLink) => Promise<unknown>, after?: () => void) => void {
+/** A toast with Undo that runs `undo`; a failed Undo says so (P06: Safety's House rules too). */
+export function useUndo(): (text: string, undo: (link: CoreLink) => Promise<unknown>, after?: () => void) => void {
   const { link } = useServices();
   const { show } = useToasts();
   return useCallback(

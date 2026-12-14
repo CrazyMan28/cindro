@@ -11,9 +11,7 @@ import { safety as copy } from "../../../copy/strings";
 import type { PolicyBot } from "../../../protocol/contractA/methods/safety";
 import { motion } from "../../../design/motion";
 import { qk } from "../../../query/keys";
-import { useBotNames } from "../../../services/folders";
-import { botName, MODE_ORDER, useChange, useOpenBot, usePolicyMode, useReviewer } from "../../../services/safety";
-import { Skeleton } from "../../../ui/Skeleton";
+import { botName, MODE_ORDER, useBotNames, useChange, useOpenBot, usePolicyMode, useReviewer } from "../../../services/safety";
 import * as c from "../connected/connected.css";
 import { Section } from "../you/Section";
 import { Said, type Step, Steps } from "./parts";
@@ -29,10 +27,8 @@ export function ModesSection({ goTo }: { goTo: (row: string) => void }) {
   const data = usePolicyMode();
   const client = useQueryClient();
   return (
-    <Section row="botPermissions" title={copy.titles.modes}>
-      <Skeleton loading={!data} onRetry={() => { void client.invalidateQueries({ queryKey: qk.policyMode() }); }} lines={4}>
-        {data && <Modes mode={data.mode} bots={data.bots} goTo={goTo} />}
-      </Skeleton>
+    <Section row="botPermissions" title={copy.titles.modes} loading={!data} onRetry={() => { void client.invalidateQueries({ queryKey: qk.policyMode() }); }} lines={4}>
+      {data && <Modes mode={data.mode} bots={data.bots} goTo={goTo} />}
     </Section>
   );
 }

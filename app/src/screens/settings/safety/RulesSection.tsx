@@ -15,9 +15,7 @@ import { useState } from "react";
 import { connected as common, safety as copy } from "../../../copy/strings";
 import { type HouseRule, RULE_KINDS, type RuleIn, type RuleKind } from "../../../protocol/contractA/methods/safety";
 import { qk } from "../../../query/keys";
-import { useUndoToast } from "../../../services/howitworks";
-import { useBotNames } from "../../../services/folders";
-import { type Change, isHeldReply, kindOf, newRuleId, useChange, useHouseRules, useRulePreview, when, whole } from "../../../services/safety";
+import { type Change, isHeldReply, kindOf, newRuleId, useBotNames, useChange, useHouseRules, useRulePreview, useUndoRule, when, whole } from "../../../services/safety";
 import * as c from "../connected/connected.css";
 import { type Chip, Chips, Fold, Said } from "./parts";
 import * as s from "./safety.css";
@@ -81,22 +79,21 @@ function Rules({
 }) {
   const remove = useChange("constitution.remove", REREAD);
   const client = useQueryClient();
-  const undo = useUndoToast();
+  const undo = useUndoRule();
   const [opened, setOpened] = useState<string | undefined>(undefined);
   const [setWords, setSetWords] = useState<string | undefined>(undefined);
   if (rules.length === 0) return null;
   const reread = () => { for (const k of REREAD) void client.invalidateQueries({ queryKey: k }); };
-  const putBack = (r: HouseRule) => ({ method: "constitution.set" as const, params: { rule: whole(r, {}) } });
   const toggle = (r: HouseRule, on: boolean) => {
     setSetWords(on ? copy.rules.turnedOff : copy.rules.backOn);
     onSet();
     void set.run({ rule: whole(r, { enabled: !on }) }).then((res) => {
-      if (on && res && !isHeldReply(res)) undo(copy.rules.turnedOffThing(r.text), putBack(r), reread);
+      if (on && res && !isHeldReply(res)) undo(copy.rules.turnedOffThing(r.text), r, reread);
     });
   };
   const drop = (r: HouseRule) => {
     void remove.run({ id: r.id }).then((res) => {
-      if (res && !isHeldReply(res)) undo(copy.rules.removedThing(r.text), putBack(r), reread);
+      if (res && !isHeldReply(res)) undo(copy.rules.removedThing(r.text), r, reread);
     });
   };
   return (

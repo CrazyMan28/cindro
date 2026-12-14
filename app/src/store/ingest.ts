@@ -901,8 +901,9 @@ function authorityWait(st: AppState, method: string, params: unknown, result: un
   if (!promote && (result.needs_approval !== true || result.state !== "awaiting_authorization")) return undefined;
   const prev = st.security[id];
   // The OK (or its end) can arrive before Core's reply: what it said is kept.
-  if (prev && prev.state !== "awaiting") return { ...prev, method: prev.method || method, params, startedAt: at };
-  const w: SecurityChange = { ...prev, approval_id: id, method, state: "awaiting", params, startedAt: at };
+  const kept = keptParams(method, params);
+  if (prev && prev.state !== "awaiting") return { ...prev, method: prev.method || method, params: kept, startedAt: at };
+  const w: SecurityChange = { ...prev, approval_id: id, method, state: "awaiting", params: kept, startedAt: at };
   if (result.card !== undefined) w.card = result.card;
   const patch = switches(params);
   if (patch) w.patch = patch;
@@ -912,6 +913,15 @@ function authorityWait(st: AppState, method: string, params: unknown, result: un
   if (done && !done.decision.startsWith("allow")) return { ...w, state: "failed", error: done.decision, settledAt: done.at };
   if (done) w.allowed = true;
   return w;
+}
+
+/**
+ * The params a wait keeps (P06 asks again with them). A `settings.set` patch may hold secrets
+ * (api_keys) and names, so it keeps only its true/false values (S12 review B2, M1).
+ */
+function keptParams(method: string, params: unknown): unknown {
+  if (method !== "settings.set" || !isObj(params) || !isObj(params.patch)) return params;
+  return { patch: switches(params) ?? {} };
 }
 
 /** The true/false values of a `settings.set` patch, or undefined when it has none. */

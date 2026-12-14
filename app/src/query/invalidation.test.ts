@@ -40,7 +40,8 @@ describe("event → query keys", () => {
     // A phone gets no security.configuration_applied; an allowed change lands with approval.resolved
     // (Core's settings for S12's held switches, Connected for P03's).
     ["approval.resolved", [qk.coreSettings(), qk.connected()]],
-    ["security.configuration_applied", [qk.coreSettings(), qk.connected()]],
+    // P06: an applied security change reads Safety's mode and overview again too.
+    ["security.configuration_applied", [qk.coreSettings(), qk.connected(), qk.policy(), qk.safety()]],
   ] as const)("%s", (event, keys) => {
     expect(invalidationFor(event)).toEqual(keys);
   });

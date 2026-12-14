@@ -12,7 +12,6 @@ import { motion } from "../../../design/motion";
 import { prefersReducedMotion } from "../../../design/reducedMotion";
 import { tokens } from "../../../design/tokens";
 import { type Outcome, outcomeWords } from "../../../services/safety";
-import { Skeleton } from "../../../ui/Skeleton";
 import * as c from "../connected/connected.css";
 import * as d from "../devices/devices.css";
 import { Section } from "../you/Section";
@@ -51,22 +50,20 @@ export function Fold({
     toggle.current?.focus();
   };
   return (
-    <Section row={row} title={title}>
-      <Skeleton loading={line === undefined} onRetry={onRetry} lines={1}>
-        <div className={d.summary}>
-          <p className={d.summaryText}>{line}</p>
-          <button
-            ref={toggle}
-            type="button"
-            className={c.small}
-            aria-expanded={open}
-            aria-label={open ? common.closeThing(title) : common.openThing(title)}
-            onClick={onToggle}
-          >
-            {open ? common.close : common.open}
-          </button>
-        </div>
-      </Skeleton>
+    <Section row={row} title={title} loading={line === undefined} onRetry={onRetry} lines={1}>
+      <div className={d.summary}>
+        <p className={d.summaryText}>{line}</p>
+        <button
+          ref={toggle}
+          type="button"
+          className={c.small}
+          aria-expanded={open}
+          aria-label={open ? common.closeThing(title) : common.openThing(title)}
+          onClick={onToggle}
+        >
+          {open ? common.close : common.open}
+        </button>
+      </div>
       <AnimatePresence initial={false}>
         {open && line !== undefined && (
           <m.div

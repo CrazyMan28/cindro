@@ -1391,6 +1391,8 @@ export const settings = {
   computerToggleOn: (name: string) => `Let Cindro use ${name}`,
   computerToggleHint: "Your computer where Cindro Core runs",
   needsPin: "Set a recovery PIN first, so you can OK this from here.",
+  /** Where no PIN form sits beside the change (Safety's sections, P06; P07 adds the form). */
+  needsPinFirst: "Set a recovery PIN first: Core needs a second way to confirm this.",
   setPin: "Set a recovery PIN",
   savePin: (on: boolean) => (on ? "Save and turn on" : "Save and turn off"),
   refused: (on: boolean) => (on ? "It didn't turn on." : "It didn't turn off."),

@@ -11,11 +11,14 @@ export function sheetOf(page: Page): Locator {
   return page.getByRole("dialog", { name: "Cindro" });
 }
 
-/** Opened at `/home?sheet=you`: waits for Core's summaries, then You → Connected → Safety. */
+/**
+ * Opened at `/home?sheet=you`: waits for Core's summaries (Safety's says what needs a look when
+ * Core's Safety check finds anything, P06), then You → Connected → Safety.
+ */
 export async function walkSettings(page: Page, timeout: number, atConnected?: () => Promise<void>): Promise<{ sheet: Locator; safety: Locator; sw: Locator }> {
   const sheet = sheetOf(page);
   await expect(sheet.getByRole("button", { name: /^About/ })).toHaveAccessibleName(/Cindro Core/, { timeout });
-  await expect(sheet.getByRole("button", { name: /^Safety/ })).toHaveAccessibleName(/use this computer/, { timeout });
+  await expect(sheet.getByRole("button", { name: /^Safety/ })).toHaveAccessibleName(/use this computer|needs? a look/, { timeout });
   await expect(sheet.getByRole("region", { name: "You" })).toBeVisible();
   await sheet.getByRole("button", { name: /^Connected/ }).click();
   await expect(sheet.getByRole("region", { name: "Connected" })).toBeVisible();

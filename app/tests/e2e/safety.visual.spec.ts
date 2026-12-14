@@ -60,7 +60,7 @@ const ANSWERS: Record<string, (p: Obj) => unknown> = {
   "home.summary": () => ({}),
   "auth.health": () => ({}),
   "onboarding.get": () => ({ version: 2, phase: "completed", done: true, objectives: {} }),
-  "settings.get": () => ({ api_keys_set: {}, user_name: "Sam", assistant_name: "Cindro", let_jarvis_use_computer: true }),
+  "settings.get": () => ({ api_keys_set: {}, user_name: "Sam", assistant_name: "Cindro", let_jarvis_use_computer: true, auth_lock_enabled: false }),
   "session.history": (p) => ({ events: [], session: { id: p.session_id, model: "m", brain: "api", state: "idle" }, last_seq: -1 }),
   "connector.list": () => ({ connections: [], grants: {}, scopes: [], google_oauth_configured: false }),
   "devices.overview": () => ({

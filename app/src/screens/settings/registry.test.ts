@@ -55,7 +55,15 @@ describe("the Settings registry", () => {
       vms: null,
       computer: "permissions",
       lock: null,
+      // P06's Safety sections: only the bots' step has a card kind.
+      safetyCheck: null,
       botPermissions: "bot_permission",
+      reviewer: null,
+      houseRules: null,
+      standingOks: null,
+      offSwitches: null,
+      restorePoints: null,
+      record: null,
       accountAccess: "connector_access",
     });
   });
