@@ -107,7 +107,7 @@ Totals: A 31 · C 35 · N 51 · P 48 · M 13 = **178 items**.
 - [ ] **A.settings-prefs: settings, look, home summary, hooks** · W L A · Units S12 P01 P07 S02 · Surface SET, H
   - RPC: `settings.get/set`, `ui.prefs.get/set`, `home.summary`, `devices.status`, `hooks.list/add/remove/test` (host-only) · Events: `ui.prefs.changed`.
   - Native: secure input for keys and PIN.
-- [ ] **A.models-signin: Brains, sign-in, usage, capacity** · W L A · Units S11 P02 P07 · Surface `<BrainPickerCard>`, `<DeviceCodeCard>`, SET › Bots › Brains, SET › Vault › Sign-ins, SET › Usage & updates
+- [ ] **A.models-signin: Brains, sign-in, usage, capacity** · W L A · Units S11 P02 P07 · Surface `<BrainPickerCard>`, `<DeviceCodeCard>`, SET › Bots › Brains, SET › Vault › Sign-ins, SET › Usage & updates **Core gap (P07):** no Claude sign-out or limits; in-app Claude sign-in only on a Core server; `capacity.reservations.set` skips the hold.
   - RPC: `model.list`, `models.overview`, `models.capabilities`, `profile.list/get/set/remove/test/propose`, `auth.chatgpt.status/login/cancel/logout/limits`, `auth.claude.status/login/code/cancel`, `auth.health`, `usage.by_agent`, `usage.by_task`, `capacity.get/set`, `capacity.reservations.get/set`, `admission.queue` · Events: `models.changed`, `profile.changed`, `profile.test.result`, `auth.chatgpt.login`, `auth.claude.login`, `auth.health`, `usage.chatgpt.limits`.
   - Native: open the browser; copy the device code to the clipboard.
 - [ ] **A.onboarding: first-run onboarding** · W L A · Units S11 · Surface C (Stage mode), `<SetupCard>`
@@ -132,9 +132,9 @@ Totals: A 31 · C 35 · N 51 · P 48 · M 13 = **178 items**.
 - [ ] **A.widgets-canvas: Live cards and canvas** · W L A · Units L03 · Surface C live cards, ST.Canvas, pop-out
   - RPC: `widget.subscribe{on}`, `widget.viewing{scope,kind,active}` (15 s heartbeat) · Events: `widget.render`, `widget.remove`, `widget.clear` · ev: `chat_card`, `widget_state`.
   - Native: desktop pop-out windows.
-- [ ] **A.vault-browser-profiles: Vault and bot browser profiles** · W L A · Units P07 S11 · Surface SET › Vault, `<SecureFieldCard>`
+- [ ] **A.vault-browser-profiles: Vault and bot browser profiles** · W L A · Units P07 S11 · Surface SET › Vault, `<SecureFieldCard>` **Core gap (P07):** no vault or browser profile events, no Vaultwarden status, `vault.update` breaks a Vaultwarden entry's link, no vault on the phone (see the Core gaps table).
   - RPC: `vault.list/add/update/remove/login`, `vault.recovery.export/restore`, `vault.vaultwarden.configure/sync`, `browser.profile.list/create/share/remove/acquire/release`.
-- [ ] **A.updates: updates** · W L · Units P07 N09 · Surface SET › Usage & updates › Updates
+- [ ] **A.updates: updates** · W L · Units P07 N09 · Surface SET › Usage & updates › Updates **Core gap (P07):** no update events; check and apply block Core.
   - RPC: `update.check`, `update.apply` (host-only). The app shell has its own updater.
 - [ ] **A.remote-machines: Remote machines (Outpost) and Proxmox** · W L A · Units P05 · Surface SET › Connections › Remote machines · P05 built list, pair, run, screen, forget and Virtual machines; `install_*` and `proxmoxop.*` are P05b. **Core gap:** outpost-mcp refusals arrive as success results (`{error}`); `outpost.exec` waits up to 600 s, past the family's 300 s.
   - RPC: `outpost.list/pair_start/pair_status/exec/screenshot/revoke/install_workload/install_dashboard`, `proxmox.status/inventory/report/restart_vm/set_blocklist/send_directive/scout/scout_status/vm_profile/questions/answer/ask_agent/agent_reply/pinged_list/pinged_add/pinged_remove`, `proxmoxop.policy_get/policy_set/pending_list/layout_get/layout_set/tasks_list/tasks_create/tasks_update/tool` · Events: `proxmoxop.approval`, `proxmoxop.layout`.
@@ -304,7 +304,7 @@ Totals: A 31 · C 35 · N 51 · P 48 · M 13 = **178 items**.
 - [ ] **P.notifications** · W L A · Units A03 N01 N02 · Channels, face icons, tray. A cancelled turn sends no "Task done".
 - [ ] **P.offline-state** · W L A · Units F06 F09 S02 · A banner (F09: the ConnectionPill is the banner, MOTION §5), cached views marked (S02) "From 3 min ago", an outbox.
 - [ ] **P.phone-tools** · A · Units A08 · Torch, battery, volume, timers, apps, location, share, dial, notifications, files, screen capture, each off/ask/on, with OS permission state. `devices.lend.set`. `phone.capabilities` is a **Core gap**; the lend map is used until it lands.
-- [ ] **P.usage-backups** · W L A · Units P07 · Usage, limits and resets (reported vs estimated), budgets and fallbacks, last backup, restore tests, release, updates. `auth.chatgpt.limits`, `proactive.usage`, `usage.*`, `audit.verify/export`.
+- [ ] **P.usage-backups** · W L A · Units P07 · Usage, limits and resets (reported vs estimated), budgets and fallbacks, last backup, restore tests, release, updates. `auth.chatgpt.limits`, `proactive.usage`, `usage.*`, `audit.verify/export`. **Core gap (P07):** no `backup.*` RPC (last backup and restore tests can't be shown); reported vs estimated is split by turns only.
 - [ ] **P.design-tokens** · W L A · Units F02 · The B+ "Paper plus" look (ui/BRIEF.md, motion per ui/MOTION.md), generated from the app's own `app/design/tokens.json` by `app/design/gen_tokens.ts` (`bun run tokens:check` in CI). Inter, Instrument Serif and JetBrains Mono, bundled (OFL). Never from the repo-root `design/` (Rule 0).
 - [ ] **P.proxmox-fleet** · W L · Units P05 · Reports, VM questions (option pills plus free text), Pinged rules, scout progress, VM profiles. Questions go to the Inbox. **Core gap (P05):** questions are not Inbox items and Core sends no event for them (the app reads `proxmox.questions` while a machine is open); scout progress and pairing are polled (no events). Reports, VM profiles and ask-the-agent → P05b.
 
@@ -331,6 +331,17 @@ Totals: A 31 · C 35 · N 51 · P 48 · M 13 = **178 items**.
 
 | Gap | Used by | Interim behaviour in the app |
 |---|---|---|
+| `backup.status/run/verify` (no backup RPC at all; only the `cindro-backup` command) | P.usage-backups | About shows no backup line (P07) |
+| `vault.changed` / `browser.profile.changed` events | A.vault-browser-profiles | Read again after the app's own calls; other clients' changes show on the next open (P07) |
+| `vault.vaultwarden.status` and disconnect | A.vault-browser-profiles | "Connected" is read from entries with `source:"vaultwarden"` (P07) |
+| `vault.update` keeps `source`/`external_id` on a Vaultwarden entry | A.vault-browser-profiles | A Vaultwarden entry's login style is changed in Vaultwarden; no switch or Remove for it (P07) |
+| `vault.recovery.export` kept out of the idempotency cache | A.vault-browser-profiles | The app never sends `request_id` on it (P07) |
+| Vault and browser profiles on the phone | A.vault-browser-profiles | Not shown on the phone (`unknown_method`) (P07) |
+| `capacity.reservations.set` held like `capacity.set` | A.models-signin | The app uses only `capacity.set` (P07) |
+| `update.available` / progress events; non-blocking check and apply | A.updates, N.auto-update | Check now waits up to 45 s; a dropped link while applying reads as "Restarting…" (P07) |
+| `auth.claude.logout`, Claude limits; in-app Claude sign-in off a Core server | A.models-signin | Claude shows signed in or not from `auth.health` and Core's words for signing in (P07) |
+| Reported vs estimated tokens (only turns are split) | P.usage-backups | "{r} measured · {e} estimated" counts turns (P07) |
+| `recovery_pin.set` answers `locked_out` for a wrong current PIN | C.approval-key-enrolment | The app reads status again to show the lock (P07) |
 | `bot.activity` event | P.activity-status-line | Derive from `job.changed`, `session.event`, `question.asked`/`resolved`, `approval.requested`/`resolved`, `phone.call.changed`, re-seeded by `approval.pending`, `question.list`, `jobs.list`, `phone.calls.list` |
 | `search.*` | P.global-search | Fan out over the existing search and list RPCs; show coverage honestly |
 | `phone.capabilities` | P.phone-tools | `devices.lend.get/set` map |
