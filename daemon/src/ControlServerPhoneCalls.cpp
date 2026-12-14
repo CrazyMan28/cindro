@@ -832,7 +832,7 @@ bool ControlServer::isPhoneControlMethod(const QString &m)
         QStringLiteral("phone.http"),       QStringLiteral("phone.config"),
         QStringLiteral("phone.setup"),      QStringLiteral("phone.calls.list"),
         QStringLiteral("phone.call.place"), QStringLiteral("phone.call.end"),
-        QStringLiteral("phone.calls.settings"),
+        QStringLiteral("phone.calls.settings"), QStringLiteral("phone.ws.send"),
     };
     return methods.contains(m);
 }
@@ -841,7 +841,9 @@ Response ControlServer::dispatchPhoneControl(const Request &req)
 {
     const QString &m = req.method;
     if (m == QStringLiteral("phone.http"))
-        return handlePhoneHttp(req);
+        return handlePhoneHttpFromClient(req);
+    if (m == QStringLiteral("phone.ws.send"))
+        return handlePhoneWsSend(req);
     if (m == QStringLiteral("phone.config"))
         return handlePhoneConfig(req);
     if (m == QStringLiteral("phone.setup"))
