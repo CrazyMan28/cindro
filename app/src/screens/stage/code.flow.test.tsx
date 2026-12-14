@@ -50,7 +50,7 @@ describe("the Code stage", () => {
   it("lists the bot's coding sessions by agent and title, and says what the open one is doing", async () => {
     openStage("/team/forge/task/code", codeCore());
     const s = await code();
-    const sessions = await within(s).findByRole("tablist", { name: "Coding sessions" });
+    const sessions = await within(s).findByRole("tablist", { name: "Coding tasks" });
     expect(within(sessions).getByRole("tab", { name: "Claude Code · Fix CI" })).toHaveAttribute("aria-selected", "true");
     expect(s).toHaveTextContent("cindro");
     expect(s).toHaveTextContent("Sam's laptop");
@@ -62,7 +62,7 @@ describe("the Code stage", () => {
 
   it("a bot with no coding sessions says so", async () => {
     openStage("/team/forge/task/code", codeCore({ jobs: [] }));
-    expect(await within(await code()).findByText("Forge has no coding sessions yet")).toBeInTheDocument();
+    expect(await within(await code()).findByText("Forge has no coding tasks yet")).toBeInTheDocument();
   });
 
   it("?job= opens that session", async () => {
@@ -71,7 +71,7 @@ describe("the Code stage", () => {
       steps: { j1: cliSteps("j1"), j2: [] },
     });
     openStage("/team/forge/task/code?job=j2", c);
-    const sessions = await within(await code()).findByRole("tablist", { name: "Coding sessions" });
+    const sessions = await within(await code()).findByRole("tablist", { name: "Coding tasks" });
     expect(within(sessions).getByRole("tab", { name: "Codex · Write docs" })).toHaveAttribute("aria-selected", "true");
     await waitFor(() => { expect(c.seen("jobs.get")).toContainEqual({ id: "j2", last: 200 }); });
   });
@@ -189,7 +189,7 @@ describe("the Code stage", () => {
     const box = await within(s).findByRole("textbox", { name: "Tell Claude Code something…" });
     fireEvent.change(box, { target: { value: "hello" } });
     fireEvent.keyDown(box, { key: "Enter" });
-    expect(await within(s).findByText("This session has finished.")).toBeInTheDocument();
+    expect(await within(s).findByText("This task has finished.")).toBeInTheDocument();
     expect(s).not.toHaveTextContent("SECRET");
   });
 

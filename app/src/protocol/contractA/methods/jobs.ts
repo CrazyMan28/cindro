@@ -46,7 +46,7 @@ export const jobsMessage = defineMethod(
 export const jobsList = defineMethod(
   "jobs.list",
   z.object({ session_id: z.string().optional(), active_only: z.boolean().optional() }),
-  z.object({ jobs: z.array(z.object({ id: z.string() }).loose().transform(({ instructions: _i, ...j }) => j)).default([]) }),
+  z.object({ jobs: z.array(z.object({ id: z.string() }).loose().transform((j) => Object.fromEntries(Object.entries(j).filter(([k]) => k !== "instructions")) as { id: string } & Record<string, unknown>)).default([]) }),
 );
 
 declare module "../registry" {

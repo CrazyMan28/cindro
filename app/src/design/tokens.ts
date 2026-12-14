@@ -461,7 +461,10 @@ export const tokens = {
   "takeoverPoll": 5000,
   "inputFlush": 50,
   "longPress": 500,
-  "wakeRetry": 2000
+  "wakeRetry": 2000,
+  "browserPoll": 2000,
+  "browserTabsPoll": 10000,
+  "sentCheck": 15000
  },
  "tint": {
   "scrim": 0.55,

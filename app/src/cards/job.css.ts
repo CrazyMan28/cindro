@@ -110,3 +110,6 @@ export const actions = style({ display: "flex", flexWrap: "wrap", justifyContent
 export const stop = style([ui.button.secondary]);
 export const allow = style([ui.button.primary]);
 export const deny = style([ui.button.danger]);
+
+/** L02 a coding job's Open: its session in the bot's Code stage. */
+export const open = style([ui.button.quiet, { flex: "none", minHeight: vars.size.chip, padding: `0 ${vars.space.s3}`, fontSize: vars.type.small.size }]);

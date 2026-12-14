@@ -1,23 +1,30 @@
 /**
- * L01 the Stage: the bot's computer, big, at /team/$botId/task/computer. A quiet bar (Close, the
- * bot's face and name, where the computer runs, More with its limits) over the Computer view.
- * Esc closes it unless you hold the controls (then Esc goes to the computer).
+ * The Stage (L01, tabs L02): the bot's computer, code and browser, big, at
+ * /team/$botId/task/$kind. A quiet bar (Close, the bot's face and name, where its computer runs,
+ * the Computer · Code · Browser tabs, More with the computer's limits) over the view. The Stage
+ * holds the controls, so they stay yours while you switch tabs and are handed back when it closes.
+ * Esc closes it unless you hold the controls on the Computer tab (then Esc goes to the computer).
  */
 import { useNavigate } from "@tanstack/react-router";
 import { motion as m } from "motion/react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { stageWords as t } from "../../copy/strings";
 import { motion, reduced } from "../../design/motion";
 import { tokens } from "../../design/tokens";
 import { Face } from "../../face/Face";
 import { useBotName, useBotsById } from "../../services/inbox";
-import { locationWords, useDeskInfo, useLinkRole, useTakeover, useViewingLease } from "../../services/stage";
+import { locationWords, useControls, useDeskInfo, useLinkRole, useTakeover, useViewingLease } from "../../services/stage";
 import { useReducedMotion } from "../../shell/useReducedMotion";
+import { BrowserView } from "./BrowserView";
+import { CodeView } from "./CodeView";
 import { ComputerLimits } from "./ComputerLimits";
 import { ComputerView } from "./ComputerView";
 import * as s from "./stage.css";
 
-export function Stage({ botId }: { botId: string }) {
+export type StageKind = "computer" | "code" | "browser";
+const KINDS: readonly StageKind[] = ["computer", "code", "browser"];
+
+export function Stage({ botId, kind }: { botId: string; kind: StageKind }) {
   const navigate = useNavigate();
   const row = useBotsById().get(botId);
   const name = useBotName()(botId);
@@ -25,18 +32,32 @@ export function Stage({ botId }: { botId: string }) {
   const role = useLinkRole();
   const takeover = useTakeover(botId, role).data;
   const held = takeover?.held_by_you === true;
+  const controls = useControls(botId, held);
   const [more, setMore] = useState(false);
   const reducedMotion = useReducedMotion();
   const box = useRef<HTMLElement>(null);
-  useViewingLease(botId);
+  useViewingLease(botId, kind === "computer");
   useEffect(() => {
     box.current?.focus();
   }, []);
   const close = () => {
     void navigate({ to: "/team/$botId", params: { botId } });
   };
+  const show = (k: StageKind) => {
+    if (k === kind) return;
+    setMore(false);
+    void navigate({ to: "/team/$botId/task/$kind", params: { botId, kind: k } });
+  };
+  const onTabKey = (e: KeyboardEvent<HTMLButtonElement>) => {
+    const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+    if (!step) return;
+    e.preventDefault();
+    const next = KINDS[(KINDS.indexOf(kind) + step + KINDS.length) % KINDS.length] ?? kind;
+    show(next);
+    document.getElementById(`stage-tab-${next}`)?.focus();
+  };
   const where = locationWords(name, info);
-  const title = t.title(name);
+  const title = kind === "computer" ? t.title(name) : t.kindTitle[kind](name);
   return (
     <m.section
       ref={box}
@@ -47,7 +68,7 @@ export function Stage({ botId }: { botId: string }) {
       animate={{ opacity: 1 }}
       transition={reduced(motion.fade, reducedMotion)}
       onKeyDown={(e) => {
-        if (e.key !== "Escape" || held) return;
+        if (e.key !== "Escape" || (held && kind === "computer") || e.defaultPrevented) return;
         e.preventDefault();
         if (more) setMore(false);
         else close();
@@ -67,14 +88,36 @@ export function Stage({ botId }: { botId: string }) {
             {where && <p className={s.where}>{where}</p>}
           </div>
         </div>
-        <div className={s.barButtons}>
-          <button type="button" className={s.more} aria-expanded={more} onClick={() => { setMore((o) => !o); }}>
-            {t.more}
-          </button>
+        <div role="tablist" aria-label={t.tabs.label(name)} className={s.kinds}>
+          {KINDS.map((k) => (
+            <button
+              key={k}
+              id={`stage-tab-${k}`}
+              type="button"
+              role="tab"
+              aria-selected={k === kind}
+              tabIndex={k === kind ? 0 : -1}
+              className={s.kind}
+              onClick={() => { show(k); }}
+              onKeyDown={onTabKey}
+            >
+              {k === kind && <m.span layoutId={`stage-kind:${botId}`} className={s.kindPill} transition={reduced(motion.card, reducedMotion)} aria-hidden="true" />}
+              <span className={s.kindWord}>{t.tabs[k]}</span>
+            </button>
+          ))}
         </div>
+        {kind === "computer" && (
+          <div className={s.barButtons}>
+            <button type="button" className={s.more} aria-expanded={more} onClick={() => { setMore((o) => !o); }}>
+              {t.more}
+            </button>
+          </div>
+        )}
       </header>
-      <ComputerView botId={botId} name={name} info={info} takeover={takeover} role={role} />
-      {more && <ComputerLimits />}
+      {kind === "computer" && <ComputerView botId={botId} name={name} info={info} takeover={takeover} role={role} controls={controls} />}
+      {kind === "code" && <CodeView botId={botId} name={name} />}
+      {kind === "browser" && <BrowserView botId={botId} name={name} takeover={takeover} controls={controls} />}
+      {more && kind === "computer" && <ComputerLimits />}
     </m.section>
   );
 }

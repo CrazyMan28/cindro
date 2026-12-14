@@ -6,12 +6,14 @@
  * of it. A coding agent's card adds its laptop (Live or offline), its last three lines, and its
  * permission's Allow and Deny (`jobs.respond`). Detailed lists the job's steps.
  */
+import { useNavigate } from "@tanstack/react-router";
 import { motion as m } from "motion/react";
 import { useState } from "react";
 import { activity as act, cards } from "../copy/strings";
 import { motion, reduced } from "../design/motion";
 import { useLiveNow } from "../services/chat";
 import { useGhostExpired, useJob, useJobActions, useJobSteps } from "../services/jobs";
+import { useAppData } from "../services/services";
 import type { JobItem } from "../screens/chat/thread";
 import { useReducedMotion } from "../shell/useReducedMotion";
 import { sharedClock } from "../store/clock";
@@ -62,6 +64,7 @@ export function JobCard({ item, jobId, detail }: Props) {
         <span className={s.kind}>{coding && job ? t.onDevice(str(job.agent_label) || str(job.agent), str(job.device_name)) : t.task}</span>
         {known && <span className={s.chip} data-tone={TONE[known]}>{t.state[known]}</span>}
         {coding && job && known && ACTIVE.has(known) && <DeviceChip online={job.device_online !== false} />}
+        {coding && job && known && <OpenCode id={jobId ?? str(job.id)} sid={str(job.session_id)} title={title} />}
       </header>
       {title && <p className={s.title}>{title}</p>}
       {job && known ? (
@@ -75,6 +78,23 @@ export function JobCard({ item, jobId, detail }: Props) {
         <p className={s.status}>{t.starting}</p>
       )}
     </m.article>
+  );
+}
+
+/** A coding job opens in its bot's Code stage, with this session in front (L02). */
+function OpenCode({ id, sid, title }: { id: string; sid: string; title: string }) {
+  const navigate = useNavigate();
+  const botId = useAppData((d) => d.sessionBots[sid]);
+  if (!botId || !id) return null;
+  return (
+    <button
+      type="button"
+      className={s.open}
+      aria-label={t.open(title || t.task)}
+      onClick={() => { void navigate({ to: "/team/$botId/task/$kind", params: { botId, kind: "code" }, search: { job: id } }); }}
+    >
+      {t.openShort}
+    </button>
   );
 }
 
@@ -99,9 +119,9 @@ function Live({ job, id, state, coding, detail }: { job: Obj; id: string; state:
       {state === "failed" && str(job.error) && <p className={s.bad}>{str(job.error)}</p>}
       {state === "done" && str(job.result) && <p className={s.body}>{str(job.result)}</p>}
       {coding && active && tail.length > 0 && (
-        <ul className={s.tail} role="log" aria-label={t.tail}>
+        <m.ul layoutId={`tail:${id}`} className={s.tail} role="log" aria-label={t.tail}>
           {tail.map((l, i) => <li key={`${String(i)}:${l}`} className={s.tailLine}>{l}</li>)}
-        </ul>
+        </m.ul>
       )}
       {detail === "detailed" && <Steps id={id} count={typeof job.step_count === "number" ? job.step_count : 0} />}
       {active && (

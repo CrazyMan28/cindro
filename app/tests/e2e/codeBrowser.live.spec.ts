@@ -21,7 +21,7 @@ test("@live code and browser stages: tabs, no sessions, the browser's page or wh
   await page.goto(`/team/exec/task/code#${frag}`);
 
   const code = page.getByRole("region", { name: "Cindro's code" });
-  await expect(code.getByText("Cindro has no coding sessions yet")).toBeVisible({ timeout: 20_000 });
+  await expect(code.getByText("Cindro has no coding tasks yet")).toBeVisible({ timeout: 20_000 });
 
   await page.getByRole("tablist", { name: "Cindro's stage" }).getByRole("tab", { name: "Browser" }).click();
   await expect(page).toHaveURL(/\/team\/exec\/task\/browser/);

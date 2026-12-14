@@ -177,7 +177,7 @@ describe("the head and tabs", () => {
     open();
     const p = await panel();
     expect(within(p).getByText("Fixes builds")).toBeInTheDocument();
-    expect(within(p).getByRole("img", { name: /Forge/ })).toBeInTheDocument();
+    expect(within(p).getByRole("img", { name: /^Forge, / })).toBeInTheDocument();
   });
 
   it("Pin pins the bot at once (ui.prefs pins)", async () => {

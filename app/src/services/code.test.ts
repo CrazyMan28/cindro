@@ -80,9 +80,9 @@ describe("saidArrived", () => {
 
 describe("codeRefusal", () => {
   it("words a refusal by code, never Core's", () => {
-    expect(codeRefusal(new CoreError("ended", "SECRET"), "Claude Code")).toBe("This session has finished.");
+    expect(codeRefusal(new CoreError("ended", "SECRET"), "Claude Code")).toBe("This task has finished.");
     expect(codeRefusal(new CoreError("bad_request", "SECRET"), "Claude Code")).toBe("Claude Code can't take that message.");
-    expect(codeRefusal(new CoreError("not_found", "SECRET"), "Claude Code")).toBe("This session is gone.");
+    expect(codeRefusal(new CoreError("not_found", "SECRET"), "Claude Code")).toBe("This task is gone.");
     expect(codeRefusal(new CoreError("weird", "SECRET"), "Claude Code")).toBe("That didn't work. Try again.");
   });
 });

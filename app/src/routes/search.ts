@@ -26,6 +26,8 @@ export interface AppSearch {
   unlock?: string;
   voice?: true;
   preview?: string;
+  /** The coding session the Code stage opens on (L02). */
+  job?: string;
   /** A row to scroll to and pulse (#10, S09): `notify:<id>`, `item:<id>`, `thread:<id>`, … */
   row?: string;
   /**
@@ -64,6 +66,8 @@ export function parseSearch(raw: Record<string, unknown>): AppSearch {
   if (preview) out.preview = preview;
   const row = token(raw.row);
   if (row) out.row = row;
+  const job = token(raw.job);
+  if (job) out.job = job;
   const intent = oneOf(CHAT_INTENTS, raw.intent);
   if (intent) out.intent = intent;
   if (raw.confirm === "1" || raw.confirm === 1 || raw.confirm === true) out.confirm = true;

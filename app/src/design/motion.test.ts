@@ -61,8 +61,10 @@ describe("timing (non-motion timers: debounces, pushes, the hidden clock)", () =
     // P09: Set up calling reads its checklist again every 5 s for up to a minute (Core sends no setup event);
     // F12 (§4.5): a portal canvas nobody claims or holds is freed after 5 s;
     // L01: the viewing lease is renewed every 15 s, a phone reads who holds the controls every 5 s,
-    // input is gathered for 50 ms, a 500 ms touch is a right click, a waking computer is tried again after 2 s.
-    expect(timing).toEqual({ debounce: 250, searchWait: 120, nativePush: 1000, clockHidden: 1000, stillWorking: 30000, prefetchHover: 120, agentsPoll: 5000, setupPoll: 5000, setupWatch: 60000, canvasFree: 5000, leaseRenew: 15000, takeoverPoll: 5000, inputFlush: 50, longPress: 500, wakeRetry: 2000 });
+    // input is gathered for 50 ms, a 500 ms touch is a right click, a waking computer is tried again after 2 s;
+    // L02: the bot's browser page is read every 2 s and its tabs every 10 s while shown, and what you told a
+    // coding agent is said to have maybe not arrived after 15 s.
+    expect(timing).toEqual({ debounce: 250, searchWait: 120, nativePush: 1000, clockHidden: 1000, stillWorking: 30000, prefetchHover: 120, agentsPoll: 5000, setupPoll: 5000, setupWatch: 60000, canvasFree: 5000, leaseRenew: 15000, takeoverPoll: 5000, inputFlush: 50, longPress: 500, wakeRetry: 2000, browserPoll: 2000, browserTabsPoll: 10000, sentCheck: 15000 });
   });
 
   it("wait(name) gives the delay in ms, for setTimeout", () => {

@@ -125,6 +125,8 @@ export const qk = {
   /** One job as `jobs.get` gives it (S07): a job the store no longer holds, and its steps. */
   job: (id: string) => ["job", id] as const,
   jobSteps: (id: string, count: number) => ["job", id, "steps", count] as const,
+  /** L02 the Code stage's terminal: the job's last 200 steps at a step count. */
+  jobTerm: (id: string, count: number) => ["job", id, "term", count] as const,
   coding: () => ["coding"] as const,
   desktop: () => ["desktop"] as const,
   /** The Stage (L01): where a computer runs, who holds its controls, its apps and limits. Never saved; desktop.changed reads it again. */
@@ -133,6 +135,13 @@ export const qk = {
   takeover: (botId: string) => ["stage", "takeover", botId] as const,
   desktopApps: (botId: string) => ["stage", "apps", botId] as const,
   desktopBudget: () => ["stage", "budget"] as const,
+  /** L02 a bot's chat's jobs (`jobs.list {session_id}`), and its browser's tabs. */
+  botJobs: (sid: string) => ["stage", "jobs", sid] as const,
+  browserTabs: (botId: string) => ["stage", "browserTabs", botId] as const,
+  /** L02 the Browser stage: its page (status and a screenshot), read every 2 s while shown. */
+  browserView: (botId: string) => ["stage", "browser", botId] as const,
+  /** L02 the Page drawer: what on the page can be clicked or typed into. */
+  browserPage: (botId: string) => ["stage", "browserPage", botId] as const,
   onboarding: () => ["onboarding"] as const,
   /** Core's settings (`settings.get`, S12); a security change applied reads them again. */
   coreSettings: () => ["settings"] as const,

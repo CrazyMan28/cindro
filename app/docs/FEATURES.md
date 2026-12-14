@@ -373,6 +373,13 @@ Totals: A 31 · C 35 · N 51 · P 48 · M 13 = **178 items**.
 | No budget event; budget enforced only on a Linux server | A.agent-desktops-takeover | Limits read again after a change; elsewhere they say why and are disabled (L01) |
 | `session.create` answers an `agent_desktop` block with host internals | N.coworker-session | Never kept or shown (L01) |
 | Phones get no `desktop.changed` | C.live-mirror-remote-drive | The phone reads who holds the controls every 5 s (L01) |
+| CLI jobs send no terminal byte stream and no incremental steps | P.coding-workers | The terminal is drawn from `jobs.get {last:200}`, read again when `step_count` moves (L02) |
+| `jobs.message` answers `sent` before the laptop has it and never reports a failed delivery | P.coding-workers, A.jobs-workers | What you said shows pending until a `user` step carries it; after 15 s "may not have got that" (L02) |
+| No jobs-by-bot read | P.coding-workers | The bot's coding tasks are its chat's jobs with an agent (L02) |
+| No diff, file-change or test results for CLI jobs; no resume from the app | P.coding-workers | Not shown; ended tasks have no message box (L02) |
+| No browser events; every `desktop.browser` read wakes the computer and writes an audit row | N.in-app-browser | Read every 2 s (tabs 10 s) only while the Browser tab is shown (L02) |
+| `desktop.browser` reads fail while someone else holds the controls | N.in-app-browser | "Someone else has the controls"; the last picture stays (L02) |
+| `desktop.browser` checks the desktop before the operation (an unknown op on a bot with no computer is `no_agent_desktop`) | N.in-app-browser | The app sends only known operations (L02) |
 | `phone.http` forwards any path with the phone server's admin token, and turns audio into text | C.phone-calls, M.call-voice-profiles | The app allows only four paths; no voice samples (P09) |
 | No `phone.policy.changed`, setup or config events | C.phone-calls, P.phone-calls | Read again after each change, on `onboarding.changed`, and every 5 s while setting up (P09) |
 | Quiet hours and call limits are constants (`PhoneCallGate.h`) | A.phone-calls | Shown as read-only words (P09) |

@@ -1,7 +1,8 @@
 /**
  * L01 the Computer view: the bot's live picture on the glass (the same canvas the peek showed),
  * what it says while it isn't live, and the controls. While you hold them the picture is an
- * application: pointer, wheel, keys and touch go to the computer (PLAN L01 Input).
+ * application: pointer, wheel, keys and touch go to the computer (PLAN L01 Input). The Stage holds
+ * the controls (L02), so they stay yours across its tabs.
  */
 import { motion as m } from "motion/react";
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
@@ -18,7 +19,6 @@ import {
   pictureWords,
   portalKeyFor,
   typedChar,
-  useControls,
   useDeskInput,
   useLaunchApp,
   useMirrorFrames,
@@ -26,6 +26,7 @@ import {
 import { useReducedMotion } from "../../shell/useReducedMotion";
 import { CanvasSlot } from "../../ui/CanvasPortal";
 import { AppsDrawer } from "./AppsDrawer";
+import { ControlsButton, type Controls } from "./ControlsButton";
 import * as s from "./stage.css";
 
 type Button = "left" | "right" | "middle";
@@ -70,13 +71,12 @@ function MirrorFeed({ botId, name, sessionId, width, children }: { botId: string
   return children(st);
 }
 
-export function ComputerView({ botId, name, info, takeover, role }: { botId: string; name: string; info: DeskInfo | undefined; takeover: Takeover | undefined; role: LinkRole | undefined }) {
+export function ComputerView({ botId, name, info, takeover, role, controls }: { botId: string; name: string; info: DeskInfo | undefined; takeover: Takeover | undefined; role: LinkRole | undefined; controls: Controls }) {
   const [well, setWell] = useState<HTMLDivElement | null>(null);
   const cssWidth = useWellWidth(well);
   const width = liveWidth(cssWidth, window.devicePixelRatio || 1);
   const held = takeover?.held_by_you === true;
   const someoneElse = takeover?.user_control === true && !held;
-  const controls = useControls(botId, held);
   const input = useDeskInput(botId, held);
   const { launch, said } = useLaunchApp(botId);
   const [appsWanted, setAppsWanted] = useState(false);
@@ -279,24 +279,7 @@ export function ComputerView({ botId, name, info, takeover, role }: { botId: str
             {t.apps.button}
           </button>
         )}
-        {held ? (
-          <button type="button" className={s.quiet} aria-busy={controls.busy === "giving"} onClick={() => { void controls.handBack(); }}>
-            {t.controls.handBack}
-          </button>
-        ) : (
-          <button
-            type="button"
-            className={s.primary}
-            aria-disabled={someoneElse || controls.busy !== undefined}
-            aria-busy={controls.busy !== undefined}
-            onClick={() => {
-              if (someoneElse || controls.busy) return;
-              void controls.take();
-            }}
-          >
-            {t.controls.take}
-          </button>
-        )}
+        <ControlsButton held={held} someoneElse={someoneElse} controls={controls} />
       </div>
     </>
   );

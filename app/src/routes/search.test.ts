@@ -24,6 +24,10 @@ describe("search params", () => {
     expect(parseSearch({ intent: "hire" })).toEqual({ intent: "hire" });
     expect(parseSearch({ intent: "delete-everything" })).toEqual({});
   });
+  it("keeps the Code stage's session id (L02) and drops junk", () => {
+    expect(parseSearch({ job: "j_1" })).toEqual({ job: "j_1" });
+    expect(parseSearch({ job: "../x" })).toEqual({});
+  });
   it("caps the ask text", () => {
     expect(parseSearch({ ask: "x".repeat(5000) }).ask).toHaveLength(500);
   });
