@@ -7,7 +7,6 @@ import { globalStyle, keyframes, style } from "@vanilla-extract/css";
 import { vars } from "../../design/theme.css";
 import { tokens } from "../../design/tokens";
 import { Z } from "../../shell/layout";
-import { FLOAT_CLEARANCE } from "../../shell/shell.css";
 import * as ui from "../../ui/ui.css";
 
 const focusRing = { outline: `${vars.size.focus} solid ${vars.color.focus}`, outlineOffset: vars.size.focusGap } as const;
@@ -107,8 +106,7 @@ export const row = style({
   color: vars.color.text,
   position: "relative",
   scrollMarginTop: vars.space.s8,
-  // Clear of the floating ask layer on compact (S09 B2); it costs nothing wider up.
-  scrollMarginBottom: FLOAT_CLEARANCE,
+  // The floating ask layer's room (S09 B2) is the scroll column's scroll padding (shell column.center).
   // `translate` and `scale`, not `transform`: motion owns the row's transform (its arrival).
   transition: `border-color ${vars.duration.card} ${vars.curve.out}, box-shadow ${vars.duration.tap} ${vars.curve.out}, translate ${vars.duration.tap} ${vars.curve.out}, scale ${vars.duration.tap} ${vars.curve.out}`,
   selectors: {

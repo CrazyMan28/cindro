@@ -46,7 +46,14 @@ export const motion = {
   big: springs.big,
   /** Things that arrive: a pill, a born bot, a Done card. One small overshoot. */
   land: springs.land,
+  /** Exits: fade only, about 2/3 of an enter (DESIGN §7.3). */
+  exit: { duration: seconds("exit"), ease: curve(tokens.motion.soft) },
+  /** The needs-you glow settling out once the wait is handled (MOTION §3.8). */
+  settle: { duration: seconds("glowSettle"), ease: curve(tokens.motion.soft) },
 } as const satisfies Record<string, Transition>;
+
+/** DESIGN 7.3's enter: an element arrives from a little below and a little small (y +12, scale .98). */
+export const enter = { opacity: 0, y: tokens.motion.enterY, scale: tokens.motion.enterScale } as const;
 
 /** A layer that grows from the control that opened it starts at this scale (MOTION §3.6). */
 export const growFrom = { opacity: 0, scale: tokens.motion.growFrom } as const;

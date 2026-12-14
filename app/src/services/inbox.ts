@@ -60,7 +60,7 @@ export const allLists = (...lists: ListState[]): ListState => ({
 
 /** The bots by id, for faces and names. */
 export function useBotsById(): ReadonlyMap<string, BotRow> {
-  const rows = useBotRows();
+  const { rows } = useBotRows();
   return useMemo(() => new Map((rows ?? []).map((r) => [r.id, r])), [rows]);
 }
 
@@ -371,7 +371,7 @@ export function useThreads(): ListState & { rows: ThreadRow[] } {
   const { link } = useServices();
   const { state } = useConnection();
   const nameOf = useBotName();
-  const botRows = useBotRows();
+  const { rows: botRows } = useBotRows();
   const q = useCoreQuery(qk.inbox(), (l) => l.call("inbox.list", {}));
   const on = !!link && state === "connected";
   const call = useCallback(<T,>(fn: (l: NonNullable<typeof link>) => Promise<T>) => () => {

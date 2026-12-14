@@ -12,8 +12,11 @@ import type { QueryClient } from "@tanstack/react-query";
 import type { CoreEvent, LinkState } from "../protocol/link/CoreLink";
 import { qk, type QueryKeyName } from "./keys";
 
-export const INVALIDATION: Readonly<Record<string, readonly QueryKeyName[]>> = {
-  "bots.changed": ["bots"],
+/** The key names that take no argument: an event invalidates a whole root, never one id. */
+export type RootKeyName = { [K in QueryKeyName]: Parameters<(typeof qk)[K]>["length"] extends 0 ? K : never }[QueryKeyName];
+
+export const INVALIDATION: Readonly<Record<string, readonly RootKeyName[]>> = {
+  "bots.changed": ["bots", "panels"],
   "devices.changed": ["devices"],
   "policy.changed": ["policy"],
   "models.changed": ["models"],
@@ -23,10 +26,10 @@ export const INVALIDATION: Readonly<Record<string, readonly QueryKeyName[]>> = {
   "profile.changed": ["profile"],
   "mode.changed": ["mode"],
   "proactive.changed": ["proactive", "items", "reviews"],
-  "workspace.changed": ["workspace"],
+  "workspace.changed": ["workspace", "files"],
   "action.updated": ["actions"],
-  "workspace.roots.changed": ["workspace"],
-  "workspace.folders.changed": ["workspace"],
+  "workspace.roots.changed": ["workspace", "files"],
+  "workspace.folders.changed": ["workspace", "files"],
   "coding.changed": ["coding"],
   "desktop.changed": ["desktop"],
   "onboarding.changed": ["onboarding"],
@@ -38,12 +41,13 @@ export const INVALIDATION: Readonly<Record<string, readonly QueryKeyName[]>> = {
   "inbox.delivered": ["inbox"],
   // Core gave up delivering a teammate message for now; it stays in that bot's inbox.
   "inbox.delivery.held": ["inbox"],
-  "ui.manifest.changed": ["manifest"],
+  // Custom commands are part of the manifest (ControlServer command.create/remove).
+  "ui.manifest.changed": ["manifest", "commands"],
   "tui.layout.changed": ["tuiLayout"],
 };
 
 export function invalidationFor(event: string): readonly (readonly string[])[] {
-  return (INVALIDATION[event] ?? []).map((name) => (qk[name] as () => readonly string[])());
+  return (INVALIDATION[event] ?? []).map((name) => qk[name]());
 }
 
 interface EventSource {

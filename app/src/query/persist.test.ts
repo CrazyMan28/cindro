@@ -16,6 +16,10 @@ describe("shouldPersist", () => {
     expect(shouldPersist(["phone", "settings"])).toBe(true);
     for (const k of [["vault"], ["secrets", "x"], ["auth"], ["activity"], ["vault", "items"]]) expect(shouldPersist(k)).toBe(false);
   });
+
+  it("never saves a bot's file listings (paths of private files) — S08", () => {
+    for (const k of [qk.workspaceRoots("forge"), qk.workspaceManifest("forge"), qk.mobileRoots(), qk.mobileEntries("r1", "notes")]) expect(shouldPersist(k)).toBe(false);
+  });
 });
 
 describe("persist and restore", () => {
@@ -69,12 +73,24 @@ describe("persist and restore", () => {
   });
 });
 
+/** A key's root: every key function, with or without an id, takes strings and starts with its root. */
+const rootOf = (name: keyof typeof qk): string => {
+  const make: (...args: string[]) => readonly unknown[] = qk[name];
+  return String(make("x")[0]);
+};
+
 describe("every query key root is decided (persist or never)", () => {
   it("each qk root is in exactly one of PERSIST_ROOTS and NEVER_PERSIST", () => {
     for (const name of Object.keys(qk) as (keyof typeof qk)[]) {
-      const root = (qk[name] as (id: string) => readonly string[])("x")[0] ?? "";
+      const root = rootOf(name);
       expect(PERSIST_ROOTS.has(root) !== NEVER_PERSIST.has(root), `${name} → ${root}`).toBe(true);
     }
+  });
+
+  it("never saves a warmed bot panel (live tasks and state) or the live subagents (S03)", () => {
+    expect(shouldPersist(qk.botPanel("forge"))).toBe(false);
+    expect(shouldPersist(qk.agents())).toBe(false);
+    expect(shouldPersist(qk.bots())).toBe(true);
   });
 
   it("is an allowlist: a root nobody listed is never written", () => {
@@ -84,8 +100,8 @@ describe("every query key root is decided (persist or never)", () => {
   });
 
   it("names only real roots as never-persisted", () => {
-    const roots = new Set(Object.values(qk).map((k) => (k as (id: string) => readonly string[])("x")[0]));
-    for (const r of NEVER_PERSIST) expect(roots.has(r as never), r).toBe(true);
+    const roots = new Set((Object.keys(qk) as (keyof typeof qk)[]).map(rootOf));
+    for (const r of NEVER_PERSIST) expect(roots.has(r), r).toBe(true);
   });
 });
 
@@ -233,10 +249,10 @@ describe("a save over its budget drops the biggest roots, not everything (S09)",
 
 describe("fromAgo", () => {
   it("says how old a restored view is", () => {
-    expect(fromAgo(0, 30_000)).toBe("From just now");
-    expect(fromAgo(0, 60_000)).toBe("From 1 min ago");
-    expect(fromAgo(0, 12 * 60_000 + 5)).toBe("From 12 min ago");
-    expect(fromAgo(0, 3 * 3_600_000)).toBe("From 3 h ago");
-    expect(fromAgo(0, 2 * 86_400_000)).toBe("From 2 days ago");
+    expect(fromAgo(0, 30_000)).toBe("Updated just now");
+    expect(fromAgo(0, 60_000)).toBe("Updated 1 min ago");
+    expect(fromAgo(0, 12 * 60_000 + 5)).toBe("Updated 12 min ago");
+    expect(fromAgo(0, 3 * 3_600_000)).toBe("Updated 3 h ago");
+    expect(fromAgo(0, 2 * 86_400_000)).toBe("Updated 2 days ago");
   });
 });

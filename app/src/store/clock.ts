@@ -102,3 +102,84 @@ let shared: Clock | undefined;
 
 /** The one clock the app's timers subscribe to (created on first use). */
 export const sharedClock = (): Clock => (shared ??= browserClock());
+
+/**
+ * The minute clock (S02): for what changes once a minute (countdowns, "Updated N min ago").
+ * One timer to the next wall-clock minute, re-armed after each tick; never an animation frame.
+ * When the window comes back it ticks at once, since a hidden window's timers run late.
+ */
+export const MINUTE_MS = 60_000;
+
+export interface MinuteClockEnv {
+  now(): number;
+  setTimeout(fn: () => void, ms: number): unknown;
+  clearTimeout(handle: unknown): void;
+  onVisibility(fn: () => void): () => void;
+}
+
+export function createMinuteClock(env: MinuteClockEnv): Clock {
+  const subs = new Set<(now: number) => void>();
+  let timer: unknown;
+  let offVisibility: (() => void) | undefined;
+
+  const tick = () => {
+    const t = env.now();
+    for (const fn of [...subs]) {
+      if (!subs.has(fn)) continue;
+      try {
+        fn(t);
+      } catch (err) {
+        console.error("minute clock subscriber failed", err);
+      }
+    }
+  };
+  const arm = () => {
+    if (timer !== undefined) env.clearTimeout(timer);
+    const now = env.now();
+    timer = env.setTimeout(() => {
+      timer = undefined;
+      tick();
+      if (subs.size > 0) arm();
+    }, MINUTE_MS - (now % MINUTE_MS));
+  };
+  const stop = () => {
+    if (timer !== undefined) env.clearTimeout(timer);
+    timer = undefined;
+    offVisibility?.();
+    offVisibility = undefined;
+  };
+
+  return {
+    now: () => env.now(),
+    subscribe(fn) {
+      subs.add(fn);
+      if (subs.size === 1) {
+        offVisibility = env.onVisibility(() => {
+          tick();
+          if (subs.size > 0) arm();
+        });
+        arm();
+      }
+      return () => {
+        if (!subs.delete(fn) || subs.size > 0) return;
+        stop();
+      };
+    },
+  };
+}
+
+let sharedMinute: Clock | undefined;
+
+/** The one minute clock (created on first use). */
+export const sharedMinuteClock = (): Clock =>
+  (sharedMinute ??= createMinuteClock({
+    now: () => Date.now(),
+    // The global timers (not window.*), so a test's fake timers drive this clock too.
+    setTimeout: (fn, ms) => setTimeout(fn, ms),
+    clearTimeout: (h) => { clearTimeout(h as ReturnType<typeof setTimeout>); },
+    onVisibility: (fn) => {
+      const onChange = () => { if (document.visibilityState === "visible") fn(); };
+      document.addEventListener("visibilitychange", onChange);
+      return () => { document.removeEventListener("visibilitychange", onChange); };
+    },
+  }));

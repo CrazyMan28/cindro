@@ -4,151 +4,206 @@
  * `/word` runs, plan mode, a co-worker session, and whether the running brain sees images.
  */
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { pages } from "../copy/strings";
+import { wait } from "../design/motion";
+import type { StoreApi } from "zustand/vanilla";
+import type { AppStore } from "../store/ingest";
 import { platformOf } from "../native/connect";
-import type { OutboxItem } from "../protocol/outbox";
 import { qk } from "../query/keys";
-import type { SlashAction, SlashSources } from "../screens/chat/slash";
-import type { Row } from "../store/ingest";
+import type { SlashAction, SlashSources } from "./slash";
 import { useBotRows } from "./bots";
 import { useCoreQuery } from "./coreQuery";
-import { haptic } from "./haptics";
-import type { PreparedImage } from "./images";
-import { useConnection, useServices, useToasts } from "./services";
+import { type BubbleImage, type BubbleStatus, ONE_QUEUED, statusOf } from "./bubbles";
+import { type Sender, senderFor, type SenderSnapshot } from "./sender";
+import { useAppData, useConnection, useServices, useToasts } from "./services";
 
 // ------------------------------------------------------------------ drafts
 
-const drafts = new Map<string, string>();
-const draftListeners = new Set<() => void>();
+/** Drafts are kept per chat across restarts (MOTION §4), in localStorage like the outbox file. */
+export const DRAFTS_KEY = "cindro.composer.drafts";
 
-/**
- * Puts text in a chat's composer from elsewhere (S08: the panel's "Tell Forge something"), and
- * focuses that composer if it is on screen.
- */
-export function setDraft(sid: string, text: string): void {
-  if (text) drafts.set(sid, text);
-  else drafts.delete(sid);
-  for (const l of draftListeners) l();
+function readDrafts(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(DRAFTS_KEY);
+    const v = raw ? (JSON.parse(raw) as unknown) : undefined;
+    return v && typeof v === "object" ? (v as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
 }
 
-/** This chat's draft, kept in memory while the app runs (leaving and coming back keeps it). */
-export function useDraft(sid: string | undefined): [string, (text: string) => void] {
-  const key = sid ?? "";
-  const text = useSyncExternalStore(
-    useCallback((on: () => void) => {
-      draftListeners.add(on);
-      return () => { draftListeners.delete(on); };
-    }, []),
-    () => drafts.get(key) ?? "",
-  );
-  const set = useCallback((next: string) => { setDraft(key, next); }, [key]);
+function saveDraft(sid: string, text: string) {
+  const rest = Object.fromEntries(Object.entries(readDrafts()).filter(([k]) => k !== sid));
+  const all = text ? { ...rest, [sid]: text } : rest;
+  try {
+    localStorage.setItem(DRAFTS_KEY, JSON.stringify(all));
+  } catch {
+    // Full or blocked storage: the draft still lives for this run.
+  }
+}
+
+const savedDraft = (sid: string): string => {
+  const v = readDrafts()[sid];
+  return typeof v === "string" ? v : "";
+};
+
+/** Mounted composers, told when a chat's draft is started from elsewhere. */
+const draftListeners = new Set<(sid: string, text: string) => void>();
+
+/** `text` in front of a draft, once. */
+const prefixed = (had: string, text: string) => (had.startsWith(text) ? had : `${text}${had}`);
+
+/**
+ * Starts a chat's draft from elsewhere (S08: the panel's "Tell Forge something"): the words go in
+ * front of whatever is already typed there, which is never thrown away.
+ */
+export function prefillDraft(sid: string, text: string): void {
+  saveDraft(sid, prefixed(savedDraft(sid), text));
+  for (const l of draftListeners) l(sid, text);
+}
+
+/**
+ * This chat's draft, saved per session. Before the session is known it is saved under `early`
+ * (`bot:<id>` for a bot's one chat, which is that chat whatever Core names it), else not at all,
+ * so it can't show up in another chat; what you typed then carries over once the session is known.
+ */
+export function useDraft(sid: string | undefined, early?: string): [string, (text: string) => void] {
+  const key = sid ?? early;
+  const [state, setState] = useState(() => ({ key, text: readDraft(sid, early) }));
+  let text = state.text;
+  const carried = state.key !== key && (state.key === undefined || state.key === early) && state.text !== "";
+  if (state.key !== key) text = carried ? state.text : readDraft(sid, early);
+  useEffect(() => {
+    if (!carried || !sid) return;
+    saveDraft(sid, text);
+    if (early) saveDraft(early, "");
+  }, [carried, sid, early, text]);
+  const set = useCallback((next: string) => {
+    if (sid) {
+      saveDraft(sid, next);
+      if (early) saveDraft(early, "");
+    } else if (early) {
+      saveDraft(early, next);
+    }
+    setState({ key, text: next });
+  }, [sid, early, key]);
+  // A draft started from elsewhere (prefillDraft) shows in this composer at once, in front of
+  // what it shows now (which may still be the early draft, not yet carried over).
+  const shown = useRef(text);
+  useEffect(() => { shown.current = text; }, [text]);
+  useEffect(() => {
+    if (!sid) return;
+    const on = (at: string, words: string) => {
+      if (at !== sid) return;
+      const next = prefixed(shown.current, words);
+      saveDraft(sid, next);
+      if (early) saveDraft(early, "");
+      setState({ key: sid, text: next });
+    };
+    draftListeners.add(on);
+    return () => { draftListeners.delete(on); };
+  }, [sid, early]);
   return [text, set];
 }
 
+/** The session's own draft, else (for a bot's one chat) what was typed before it was known. */
+const readDraft = (sid: string | undefined, early: string | undefined): string =>
+  (sid ? savedDraft(sid) : "") || (early ? savedDraft(early) : "");
+
 // ------------------------------------------------------------------ sends and their bubbles
 
-interface Pending {
-  /** The outbox request_id (= client_message_id). */
-  id: string;
-  sid: string;
-  text: string;
-  /** The session's last seq when it was sent: the echo is a user message after it. */
-  after: number;
-  /** Sent while a turn ran: "Will send after this step". */
-  queued: boolean;
-}
-
-let pending: readonly Pending[] = [];
-const listeners = new Set<() => void>();
-const setPending = (next: readonly Pending[]) => {
-  pending = next;
-  for (const fn of listeners) fn();
-};
-const subscribePending = (fn: () => void) => {
-  listeners.add(fn);
-  return () => { listeners.delete(fn); };
-};
-const readPending = () => pending;
-
-export type BubbleStatus = "sending" | "queued" | "waiting" | "failed";
+export type { BubbleStatus };
 export interface Bubble {
   key: string;
   text: string;
+  images: readonly BubbleImage[];
   status: BubbleStatus;
   why?: string;
+  /** A reply chip sent it (the chip morphs into the bubble). */
+  fromChip: boolean;
+  /** Says its status under it: a run of waiting (or queued) bubbles says it once, under the last. */
+  note: boolean;
   retry: () => void;
   remove: () => void;
 }
 
-function useOutboxItems(): readonly OutboxItem[] {
-  const { link } = useServices();
-  // Each update is tagged with its link, so a new link reads its own outbox until it reports.
-  const [seen, setSeen] = useState<{ link: typeof link; items: readonly OutboxItem[] }>(() => ({ link, items: link ? link.outbox() : [] }));
-  useEffect(() => (link ? link.onOutbox((items) => { setSeen({ link, items }); }) : undefined), [link]);
-  return seen.link === link ? seen.items : (link ? link.outbox() : []);
+const NO_SNAPSHOT: SenderSnapshot = { entries: [], items: [] };
+const noSubscribe = () => () => undefined;
+const noSnapshot = () => NO_SNAPSHOT;
+
+function useSender(): Sender | undefined {
+  const { link, app } = useServices();
+  return link ? senderFor(link, app) : undefined;
 }
 
-/** The ids of sends Core has echoed: each user message after a send's seq, matched in order by text. */
-function echoedIds(list: readonly Pending[], rows: readonly Row[]): Set<string> {
-  const used = new Set<number>();
-  const out = new Set<string>();
-  for (const p of list) {
-    const hit = rows.find((r) => r.seq > p.after && !used.has(r.seq) && r.ev.kind === "message" && r.ev.role === "user" && r.ev.text === p.text);
-    if (hit) {
-      used.add(hit.seq);
-      out.add(p.id);
-    }
-  }
-  return out;
-}
+/** Core's reason for a refusal, in plain words where the app knows it. */
+const whyNot = (f: { code: string; message: string }) => (f.message === ONE_QUEUED ? pages.chat.bubble.onlyOne : f.message || f.code);
 
-/** This chat's bubbles for what you sent and Core hasn't echoed yet. */
-export function useBubbles(sid: string | undefined, rows: readonly Row[]): Bubble[] {
-  const { link } = useServices();
+/** This chat's bubbles: what you sent that Core hasn't echoed yet, in the order you sent it. */
+export function useBubbles(sid: string | undefined): Bubble[] {
+  const sender = useSender();
+  const snap = useSyncExternalStore(sender?.subscribe ?? noSubscribe, sender?.snapshot ?? noSnapshot);
   const { state } = useConnection();
-  const all = useSyncExternalStore(subscribePending, readPending);
-  const items = useOutboxItems();
-  const mine = useMemo(() => all.filter((p) => p.sid === sid), [all, sid]);
-  const echoed = useMemo(() => echoedIds(mine, rows), [mine, rows]);
-  useEffect(() => {
-    if (echoed.size > 0) setPending(readPending().filter((p) => !echoed.has(p.id)));
-  }, [echoed]);
-  return mine.filter((p) => !echoed.has(p.id)).map((p) => {
-    const item = items.find((i) => i.request_id === p.id);
-    const status: BubbleStatus = item?.failed ? "failed" : state !== "connected" ? "waiting" : p.queued ? "queued" : "sending";
-    return {
-      key: p.id,
-      text: p.text,
-      status,
-      ...(item?.failed ? { why: item.failed.message || item.failed.code } : {}),
-      retry: () => { void link?.retrySend(p.id); },
-      remove: () => {
-        link?.discardSend(p.id);
-        setPending(readPending().filter((x) => x.id !== p.id));
-      },
-    };
-  });
+  const working = useAppData((d) => (sid ? d.sessions[sid]?.working === true : false));
+  return useMemo(() => {
+    if (!sid || !sender) return [];
+    const connected = state === "connected";
+    const list = snap.entries
+      .filter((e) => e.sid === sid)
+      .sort((a, b) => a.order - b.order)
+      .map((e): Bubble => {
+        const failed = e.phase === "outbox" ? snap.items.find((i) => i.request_id === e.id)?.failed : undefined;
+        return {
+          key: e.id,
+          text: e.text,
+          images: e.images,
+          status: statusOf(e, { failed: failed !== undefined, connected, working }),
+          ...(failed ? { why: whyNot(failed) } : {}),
+          fromChip: e.fromChip,
+          note: true,
+          retry: () => { sender.retry(e.id); },
+          remove: () => { sender.remove(e.id); },
+        };
+      });
+    // A run of bubbles waiting the same way says it once, under the last (review UI #4).
+    const quiet = (b: Bubble, next: Bubble | undefined) => (b.status === "waiting" || b.status === "queued") && next?.status === b.status;
+    return list.map((b, i) => (quiet(b, list[i + 1]) ? { ...b, note: false } : b));
+  }, [sid, sender, snap, state, working]);
 }
 
-/** Sends a message (and images) through the outbox; its bubble shows until Core echoes it. */
-export function useSendMessage(sid: string | undefined, lastSeq: number, working: boolean): (text: string, images?: readonly PreparedImage[]) => void {
-  const { link } = useServices();
+/** Sends a message (and images) to this chat; its bubble shows until Core echoes it. */
+export function useSendMessage(sid: string | undefined): (text: string, images?: readonly BubbleImage[], opts?: { fromChip?: boolean }) => void {
+  const sender = useSender();
+  return useCallback((text: string, images?: readonly BubbleImage[], opts?: { fromChip?: boolean }) => {
+    if (!sender || !sid) return;
+    sender.send(sid, text, images ?? [], opts?.fromChip === true);
+  }, [sender, sid]);
+}
+
+/**
+ * Sends a tapped reply chip (S04): it shows as your bubble while on its way, but one Core refuses
+ * doesn't stay as your message. Its bubble goes, the chips come back, and a toast offers Try again.
+ */
+export function useSendReply(sid: string | undefined): (text: string) => void {
+  const sender = useSender();
   const { show } = useToasts();
-  return useCallback((text: string, images?: readonly PreparedImage[]) => {
-    if (!link || !sid) return;
-    const id = crypto.randomUUID();
-    setPending([...readPending(), { id, sid, text, after: lastSeq, queued: working }]);
-    haptic("send");
-    const msg = { session_id: sid, text, client_message_id: id, ...(images && images.length > 0 ? { images: images.map((i) => ({ mime: i.mime, b64: i.b64 })) } : {}) };
-    link.send(msg).catch(() => {
-      // A refusal stays in the outbox and its bubble says why; anything else is a toast.
-      if (!link.outbox().some((i) => i.request_id === id)) {
-        setPending(readPending().filter((p) => p.id !== id));
-        show(pages.chat.sendFailed);
+  return useCallback(function reply(text: string) {
+    if (!sender || !sid) return;
+    const id = sender.send(sid, text, [], true);
+    const off = sender.subscribe(() => {
+      const { entries, items } = sender.snapshot();
+      if (!entries.some((e) => e.id === id)) {
+        off();
+        return;
+      }
+      if (items.some((i) => i.request_id === id && i.failed)) {
+        off();
+        sender.remove(id);
+        show(pages.chat.sendFailed, { label: pages.chat.tryAgain, run: () => { reply(text); } });
       }
     });
-  }, [link, sid, lastSeq, working, show]);
+  }, [sender, sid, show]);
 }
 
 // ------------------------------------------------------------------ the / menu
@@ -163,7 +218,7 @@ export function useSlashSources(): SlashSources {
   const skills = useCoreQuery(qk.skills(), (l) => l.call("skills.list", {}));
   const agents = useCoreQuery(qk.agentDefs(), (l) => l.call("agents.list", {}));
   const brains = useCoreQuery(qk.brains(), (l) => l.call("model.list", {}));
-  const bots = useBotRows();
+  const bots = useBotRows().rows;
   return useMemo(() => {
     if (!manifest.data && !commands.data && !skills.data && !agents.data && !brains.data && !bots) return NO_SOURCES;
     return {
@@ -177,57 +232,173 @@ export function useSlashSources(): SlashSources {
   }, [manifest.data, commands.data, skills.data, agents.data, brains.data, bots]);
 }
 
-/** Runs a sent `/word`: a command or skill sends what Core returns, an agent is dispatched. */
-export function useRunSlash(sid: string | undefined, send: (text: string) => void, stop: () => void): (a: Exclude<SlashAction, { kind: "text" }>) => void {
+/** Skills and agents have no Core event: the menu reads them again each time it opens. */
+export function useRefreshSlash(open: boolean): void {
+  const client = useQueryClient();
+  useEffect(() => {
+    if (!open) return;
+    void client.invalidateQueries({ queryKey: qk.skills() });
+    void client.invalidateQueries({ queryKey: qk.agentDefs() });
+  }, [open, client]);
+}
+
+/** Which models see images, from `models.capabilities` (undefined: Core doesn't list it). */
+export function useVision(): (model: string) => boolean | undefined {
+  const q = useCoreQuery(qk.capabilities(), (l) => l.call("models.capabilities", {}));
+  const models = q.data?.models;
+  return useCallback((model: string) => models?.find((x) => x.id === model)?.vision, [models]);
+}
+
+/**
+ * Runs a sent `/word`: a command or skill sends what Core returns, an agent is dispatched.
+ * Resolves true once it worked, so the composer clears only then (a failure keeps the text).
+ */
+export function useRunSlash(sid: string | undefined, send: (text: string) => void, stop: () => void): (a: Exclude<SlashAction, { kind: "text" }>) => Promise<boolean> {
   const { link } = useServices();
   const { show } = useToasts();
-  return useCallback((a: Exclude<SlashAction, { kind: "text" }>) => {
-    if (!link || !sid) return;
-    const fail = () => { show(pages.chat.composer.actionFailed); };
-    switch (a.kind) {
-      case "stop":
-        stop();
-        return;
-      case "goal":
-        link.call("session.set_goals", { session_id: sid, goals: a.args }).catch(fail);
-        return;
-      case "command":
-        link.call("command.invoke", { name: a.name, args: a.args }).then((r) => { send(r.prompt); }, fail);
-        return;
-      case "skill":
-        link.call("skills.invoke", { name: a.name, args: a.args }).then((r) => { send(r.message); }, fail);
-        return;
-      case "agent":
-        link.call("agents.dispatch", { agent: a.name, task: a.args, parent_session_id: sid }).catch(fail);
-        return;
+  return useCallback(async (a: Exclude<SlashAction, { kind: "text" }>) => {
+    if (!link || !sid) return false;
+    try {
+      switch (a.kind) {
+        case "stop":
+          stop();
+          return true;
+        case "goal":
+          await link.call("session.set_goals", { session_id: sid, goals: a.args });
+          return true;
+        case "command": {
+          const r = await link.call("command.invoke", { name: a.name, args: a.args });
+          send(r.prompt);
+          return true;
+        }
+        case "skill": {
+          const r = await link.call("skills.invoke", { name: a.name, args: a.args });
+          send(r.message);
+          return true;
+        }
+        case "agent":
+          await link.call("agents.dispatch", { agent: a.name, task: a.args, parent_session_id: sid });
+          return true;
+      }
+    } catch {
+      show(pages.chat.composer.actionFailed);
+      return false;
     }
   }, [link, sid, send, stop, show]);
 }
 
-/** Switches this chat's brain at once (a Brains pick in the / menu). */
+/** A brain switch this app made: the model, and the chat's last seq then (older usage rows are the old model's). */
+export interface Switched { model: string; after: number }
+
+class Switches {
+  private map = new Map<string, Switched>();
+  private readonly fns = new Set<() => void>();
+  readonly subscribe = (fn: () => void) => {
+    this.fns.add(fn);
+    return () => { this.fns.delete(fn); };
+  };
+  get(sid: string): Switched | undefined {
+    return this.map.get(sid);
+  }
+  set(sid: string, s: Switched) {
+    this.map = new Map(this.map).set(sid, s);
+    for (const fn of [...this.fns]) fn();
+  }
+}
+const switchesByApp = new WeakMap<StoreApi<AppStore>, Switches>();
+function switchesFor(app: StoreApi<AppStore>): Switches {
+  let s = switchesByApp.get(app);
+  if (!s) {
+    s = new Switches();
+    switchesByApp.set(app, s);
+  }
+  return s;
+}
+
+/** The last brain switch made here for this chat, so the model chip and the image hint follow it at once. */
+export function useSwitched(sid: string | undefined): Switched | undefined {
+  const { app } = useServices();
+  const sw = switchesFor(app);
+  return useSyncExternalStore(sw.subscribe, () => (sid ? sw.get(sid) : undefined));
+}
+
+/** Switches this chat's brain at once (a Brains pick in the / menu). Core refuses while a turn runs. */
 export function useSwitchBrain(sid: string | undefined): (brain: string, model: string) => void {
-  const { link } = useServices();
+  const { link, app } = useServices();
   const { show } = useToasts();
   const client = useQueryClient();
   return useCallback((brain: string, model: string) => {
     if (!link || !sid) return;
     link.call("session.switch_brain", { session_id: sid, brain, model }).then(
-      () => { void client.invalidateQueries({ queryKey: qk.history(sid) }); },
-      () => { show(pages.chat.composer.actionFailed); },
+      () => {
+        switchesFor(app).set(sid, { model, after: app.getState().data.sessions[sid]?.lastSeq ?? -1 });
+        void client.invalidateQueries({ queryKey: qk.history(sid) });
+      },
+      (e: unknown) => { show((e as { code?: unknown }).code === "busy" ? pages.chat.composer.switchBusy : pages.chat.composer.actionFailed); },
     );
-  }, [link, sid, client, show]);
+  }, [link, app, sid, client, show]);
+}
+
+// ------------------------------------------------------------------ Stop
+
+/**
+ * Stop, Ctrl+. and `/stop` freeze the turn (DESIGN §8.2): "Stopping…" until Core's `final`, one
+ * `session.cancel` however often you press, and Stop again if no final comes within stopWait.
+ * `held` is the store's word that Core already took a stop for this turn (S04): it reads
+ * Stopping… too, say on a chat reopened mid-stop, under the same stopWait.
+ */
+export function useStopping(working: boolean, stop: () => void, held = false): { stopping: boolean; stop: () => void } {
+  const [asked, setAsked] = useState(false);
+  const [lapsed, setLapsed] = useState(false);
+  // The turn ended: the next one starts with a plain Stop.
+  if ((asked || lapsed) && !working) {
+    setAsked(false);
+    setLapsed(false);
+  }
+  const stopping = working && !lapsed && (asked || held);
+  useEffect(() => {
+    if (!stopping) return undefined;
+    const t = setTimeout(() => {
+      setAsked(false);
+      setLapsed(true);
+    }, wait("stopWait"));
+    return () => { clearTimeout(t); };
+  }, [stopping]);
+  const busy = useRef(false);
+  useEffect(() => { busy.current = stopping; }, [stopping]);
+  const freeze = useCallback(() => {
+    if (busy.current) return;
+    busy.current = true;
+    setLapsed(false);
+    setAsked(true);
+    stop();
+  }, [stop]);
+  return { stopping, stop: freeze };
 }
 
 // ------------------------------------------------------------------ mode pill
 
 export type ChatMode = "chat" | "plan";
 
-/** Plan mode for this chat: what Core says, and setting it (`plan.enter` / `plan.exit`). */
-export function usePlanMode(sid: string | undefined): { mode: ChatMode; everywhere: boolean; set: (m: ChatMode) => void; busy: boolean } {
+/** Where plan mode comes from when this chat can't leave it: its parent chat, or every chat. */
+export type PlanFrom = "parent" | "everywhere";
+
+/**
+ * Plan mode for this chat: what Core says, and setting it (`plan.enter` / `plan.exit`). Core
+ * sends no event when the brain (`plan.exit` as a tool) or another place changes it, so it is
+ * read again when a turn ends (and on every reconnect).
+ */
+export function usePlanMode(sid: string | undefined): { mode: ChatMode; everywhere: boolean; from: PlanFrom | undefined; set: (m: ChatMode) => void; busy: boolean } {
   const { link } = useServices();
   const { show } = useToasts();
   const client = useQueryClient();
   const q = useCoreQuery(qk.plan(sid ?? ""), (l) => l.call("plan.status", { session_id: sid ?? "" }), { when: !!sid });
+  const working = useAppData((d) => (sid ? d.sessions[sid]?.working === true : false));
+  const wasWorking = useRef(working);
+  useEffect(() => {
+    if (wasWorking.current && !working && sid) void client.invalidateQueries({ queryKey: qk.plan(sid) });
+    wasWorking.current = working;
+  }, [working, sid, client]);
   const change = useMutation({
     mutationFn: async (m: ChatMode) => {
       if (!link || !sid) return;
@@ -238,21 +409,32 @@ export function usePlanMode(sid: string | undefined): { mode: ChatMode; everywhe
     onError: () => { show(pages.chat.composer.modeFailed); },
   });
   const restricted = q.data?.restricted === true;
-  const everywhere = restricted && (q.data?.source ?? "self") !== "self";
-  return { mode: restricted ? "plan" : "chat", everywhere, set: change.mutate, busy: change.isPending };
+  const source = q.data?.source ?? "self";
+  const everywhere = restricted && source !== "self";
+  const from: PlanFrom | undefined = everywhere ? (source === "parent" ? "parent" : "everywhere") : undefined;
+  return { mode: restricted ? "plan" : "chat", everywhere, from, set: change.mutate, busy: change.isPending };
 }
 
-/** Starts a co-worker on its own desktop (`session.create{profile:coworker,target:agent}`). */
-export function useStartCoworker(): (onStarted: (sid: string) => void) => void {
+/** Starts a co-worker on its own desktop (`session.create{profile:coworker,target:agent}`), once at a time. */
+export function useStartCoworker(): { start: (onStarted: (sid: string) => void) => void; starting: boolean } {
   const { link } = useServices();
   const { show } = useToasts();
-  return useCallback((onStarted: (sid: string) => void) => {
-    if (!link) return;
+  const [starting, setStarting] = useState(false);
+  const start = useCallback((onStarted: (sid: string) => void) => {
+    if (!link || starting) return;
+    setStarting(true);
     link.call("session.create", { profile: "coworker", target: "agent" }).then(
-      (r) => { onStarted(r.session_id); },
-      () => { show(pages.chat.composer.coworkerFailed); },
+      (r) => {
+        setStarting(false);
+        onStarted(r.session_id);
+      },
+      () => {
+        setStarting(false);
+        show(pages.chat.composer.coworkerFailed);
+      },
     );
-  }, [link, show]);
+  }, [link, show, starting]);
+  return { start, starting };
 }
 
 /** Co-worker runs on a desktop (Windows, Linux), not on the phone. */

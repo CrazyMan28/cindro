@@ -15,9 +15,10 @@ describe("intent table (S05)", () => {
   it("matches whole words only", () => {
     expect(matchIntent("reopen my inboxes")).toBeUndefined();
   });
-  it("every entry has a chip label starting with ↵ and a place to go", () => {
+  it("every entry has a chip label (the chip draws the Tab key, so no ↵) and a place to go", () => {
     for (const i of INTENTS) {
-      expect(i.label.startsWith("↵ ")).toBe(true);
+      expect(i.label).toMatch(/^Open /);
+      expect(i.label).not.toContain("↵");
       expect(i.to.startsWith("/")).toBe(true);
       expect(i.phrases.length).toBeGreaterThan(0);
     }

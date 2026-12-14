@@ -116,6 +116,34 @@ export function outboxConformance(name: string, make: (opts: { store: OutboxStor
       expect(s.of("session.subscribe")[0]).toEqual({ session_ids: ["s"], mode: "replace", since_seq: { s: 41 } });
     });
 
+    it("a watch that says what it holds is replayed from there, even when the union is unchanged and the cursor moved past it", async () => {
+      const { link, core, s } = await start();
+      const offFirst = link.watchSessions(["s"]);
+      const seqs: unknown[] = [];
+      link.onEvent((e) => { if (e.event === "session.event") seqs.push((e.data as { seq?: number }).seq); });
+      await link.connect();
+      await until(() => s.of("session.subscribe").length === 1);
+      // Event 4 landed before this link subscribed (lost); 5 arrived live.
+      core.emit("session.event", { session_id: "s", seq: 5, ev: { kind: "message" } });
+      await until(() => seqs.length === 1);
+      s.on("session.subscribe", (p) => {
+        const since = (p.since_seq as Record<string, number> | undefined)?.s;
+        if (since === 3) {
+          core.emit("session.event", { session_id: "s", seq: 4, ev: { kind: "message" } });
+          core.emit("session.event", { session_id: "s", seq: 5, ev: { kind: "message" } });
+          core.emit("session.replayed", { session_id: "s", last_seq: 5 });
+        }
+        return { subscribed: p.session_ids };
+      });
+      // The page this caller loaded reached seq 3: the same session, watched again from there.
+      offFirst();
+      link.watchSessions(["s"], { s: 3 });
+      await until(() => s.of("session.subscribe").length === 2);
+      expect(s.of("session.subscribe")[1]).toEqual({ session_ids: ["s"], mode: "replace", since_seq: { s: 3 } });
+      await until(() => seqs.length === 3);
+      expect(seqs).toEqual([5, 4, 5]);
+    });
+
     it("re-emits session.replayed with how many new events came back", async () => {
       const { link, core, s } = await start();
       link.watchSessions(["s"], { s: 1 });

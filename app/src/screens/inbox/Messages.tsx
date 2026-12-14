@@ -172,7 +172,7 @@ function CaptureGlyph({ c }: { c: Capture }) {
 export function CaptureItem({ c, view, now, index }: { c: Capture; view: CaptureView; now: number; index: number }) {
   const bots = useBotsById();
   const nameOf = useBotName();
-  const rows = useBotRows();
+  const { rows } = useBotRows();
   const [picking, setPicking] = useState(c.botId === undefined);
   const bot = c.botId ? bots.get(c.botId) : undefined;
   const work = useChatWork(bot?.sessionId);

@@ -1,7 +1,7 @@
 /** S08 bot panel methods: shapes as a live jarvisd answers them (PLAN S08 build notes). */
 import { beforeEach, describe, expect, it } from "vitest";
 import { FakeCore, FakeLink } from "../../link/FakeLink";
-import { methodNames } from "../registry";
+import { methodMeta, methodNames } from "../registry";
 import "./index";
 
 describe("bot panel methods", () => {
@@ -68,7 +68,37 @@ describe("bot panel methods", () => {
     core.handle("notes.put", () => ({ id: "n2" }));
     await link.call("notes.put", { title: "New", body: "" });
     await link.call("notes.put", { id: "n2", title: "New", body: "more" });
-    expect(core.seen("notes.put")).toEqual([{ title: "New", body: "" }, { id: "n2", title: "New", body: "more" }]);
+    expect(core.seen("notes.put")).toEqual([
+      { title: "New", body: "", request_id: expect.any(String) as string },
+      { id: "n2", title: "New", body: "more", request_id: expect.any(String) as string },
+    ]);
+  });
+
+  it("every change carries a request_id, so a retry after a drop is applied once (FEATURES X4)", () => {
+    for (const m of ["bots.suggestion.hide", "notes.put", "notes.remove", "action.cancel", "task.create", "task.cancel", "workspace.write"]) {
+      expect(methodMeta(m)?.mutating, m).toBe(true);
+    }
+    // Core answers a mobile upload by name and refuses a clash, so a retry cannot write twice.
+    expect(methodMeta("workspace.mobile.upload")?.mutating).toBeFalsy();
+  });
+
+  it("file reads and writes have no deadline: a big file can take longer than a call", () => {
+    for (const m of ["workspace.read", "workspace.write", "workspace.mobile.read", "workspace.mobile.upload"]) {
+      expect(methodMeta(m)?.timeoutMs, m).toBeNull();
+    }
+  });
+
+  it("task.create takes an idempotency_key, so a retried give is one task", async () => {
+    core.handle("task.create", () => ({ id: "t1", task: { id: "t1" } }));
+    await link.call("task.create", { title: "x", prompt: "x", owner_agent: "forge", idempotency_key: "k1" });
+    expect(core.seen("task.create")[0]).toMatchObject({ idempotency_key: "k1" });
+  });
+
+  it("workspace.manifest says how a synced tree travels", async () => {
+    core.handle("workspace.manifest", () => ({ root: "/x", files: [], truncated: false, transport: "syncthing" }));
+    const r = await link.call("workspace.manifest", { bot: "forge" });
+    expect(r.transport).toBe("syncthing");
+    expect(r.skipped).toEqual([]);
   });
 
   it("workspace.manifest is the whole tree, flat", async () => {
