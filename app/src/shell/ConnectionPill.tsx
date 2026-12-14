@@ -13,7 +13,8 @@ export interface PillProps {
   waiting: number;
   now: number;
   onRetry: () => void;
-  onConnect: () => void;
+  /** Opens Connect; left out where Connect is already open (no redundant action). */
+  onConnect?: (() => void) | undefined;
   /** Compact (the phone strip): the shorter offline line. */
   compact?: boolean;
 }
@@ -41,12 +42,12 @@ function describe(p: PillProps): Described {
       return { text: base + waiting, spoken: shell.reconnecting + waiting, tone: "busy", action: { label: shell.retryNow, run: p.onRetry } };
     }
     case "no_token":
-      return { text: shell.keyRefused, tone: "bad", action: { label: shell.repair, run: p.onConnect } };
+      return { text: shell.keyRefused, tone: "bad", ...(p.onConnect ? { action: { label: shell.repair, run: p.onConnect } } : {}) };
     case "blocked":
-      return { text: shell.blocked, tone: "bad", action: { label: shell.pairAgain, run: p.onConnect } };
+      return { text: shell.blocked, tone: "bad", ...(p.onConnect ? { action: { label: shell.pairAgain, run: p.onConnect } } : {}) };
     case "idle":
     case "none":
-      return { text: shell.notConnected, tone: "off", action: { label: shell.connect, run: p.onConnect } };
+      return { text: shell.notConnected, tone: "off", ...(p.onConnect ? { action: { label: shell.connect, run: p.onConnect } } : {}) };
   }
 }
 

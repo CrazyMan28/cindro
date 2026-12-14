@@ -1,6 +1,8 @@
 /**
- * Which link the app runs on (PLAN F09, ARCHITECTURE 9). In Tauri it is always the TauriLink:
- * Rust holds the admin key and the socket. A browser build has no link at all, except a
+ * Which link the app runs on (PLAN F09, ARCHITECTURE 9). In Tauri it is the TauriLink to this
+ * computer's Core (Rust holds the admin key and the socket), or, once this app is paired with
+ * another computer's Core (S01), the TauriDeviceLink to it (Rust holds the device key, the pin
+ * and the socket). A browser build has no link at all, except a
  * VITE_DEV_LINK=1 build (tests and local dev), which reads `#core=…&key=…` once and wipes it
  * from the address bar at once so the key never lands in history. Any fragment with a key is
  * wiped, read or refused, at start and on every later hashchange.
@@ -16,6 +18,8 @@ import {
 import type { CoreLink } from "../protocol/link/CoreLink";
 import { TauriLink, type TauriIpc } from "../protocol/link/TauriLink";
 import { WsLink } from "../protocol/link/WsLink";
+import { browserStore } from "../protocol/outbox";
+import type { Platform } from "../screens/connect/machine";
 
 export interface DevLink {
   url: string;
@@ -57,12 +61,26 @@ const tauriIpc: TauriIpc = {
   listen: (event, fn) => listen(event, fn),
 };
 
+/** Where a dev-link WsLink keeps its outbox and resume cursor (F06 Outcome: S01 wires it). */
+export const OUTBOX_KEY = "cindro.outbox";
+
 export function createLink(env: LinkEnv): CoreLink | null {
   if (env.tauri) return new TauriLink(tauriIpc);
   if (!env.devLink) return null;
   const dev = readDevLink(env.hash);
   if (hasKey(env.hash)) env.clearHash();
-  return dev ? new WsLink({ url: dev.url, token: dev.key }) : null;
+  return dev ? new WsLink({ url: dev.url, token: dev.key, outbox: browserStore(OUTBOX_KEY, localStorage) }) : null;
+}
+
+/**
+ * The link the app starts on (S01): in Tauri, the paired Core's device link when Rust has a saved
+ * pairing (`device_saved`), else this computer's Core. A pairing that can't be read starts local.
+ */
+export async function startLink(env: LinkEnv, ipc: TauriIpc = tauriIpc, platform: Platform = "linux"): Promise<CoreLink | null> {
+  if (!env.tauri) return createLink(env);
+  const saved = await ipc.invoke("device_saved", {}).catch(() => null);
+  const native = tauriConnect(ipc, platform, "");
+  return (saved ? native.remoteLink() : native.localLink()) ?? new TauriLink(ipc);
 }
 
 /**

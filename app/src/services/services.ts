@@ -169,16 +169,22 @@ export function useAppData<T>(select: (d: AppState) => T): T {
   return useStore(useServices().app, (s) => select(s.data));
 }
 
-const NO_LINK: Pick<ConnectionState, "state" | "nextRetryAt" | "waiting"> = { state: "idle", nextRetryAt: undefined, waiting: 0 };
+const NO_LINK: Pick<ConnectionState, "state" | "nextRetryAt" | "waiting" | "blockedReason"> = { state: "idle", nextRetryAt: undefined, waiting: 0, blockedReason: undefined };
 const noLinkStore = createStore(() => NO_LINK);
 
 /** The link's state for the pill; `none` when this build has no link at all. */
-export function useConnection(): { state: ConnectionState["state"] | "none"; nextRetryAt: number | undefined; waiting: number } {
+export function useConnection(): {
+  state: ConnectionState["state"] | "none";
+  nextRetryAt: number | undefined;
+  waiting: number;
+  blockedReason: string | undefined;
+} {
   const { connection } = useServices();
   const state = useStore(connection ?? noLinkStore, (s) => s.state);
   const nextRetryAt = useStore(connection ?? noLinkStore, (s) => s.nextRetryAt);
   const waiting = useStore(connection ?? noLinkStore, (s) => s.waiting);
-  return { state: connection ? state : "none", nextRetryAt, waiting };
+  const blockedReason = useStore(connection ?? noLinkStore, (s) => s.blockedReason);
+  return { state: connection ? state : "none", nextRetryAt, waiting, blockedReason };
 }
 
 /**

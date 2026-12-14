@@ -210,7 +210,7 @@ export const tokens = {
   "wakeHaloSpread": 6,
   "wakeRimInset": 8,
   "connectCard": 576,
-  "connectTiles": 560,
+  "connectTiles": 520,
   "codeCellW": 44,
   "codeCellH": 52,
   "codeGap": 8,
