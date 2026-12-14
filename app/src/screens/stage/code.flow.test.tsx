@@ -8,10 +8,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cliJob, cliSteps, codeCore } from "../../../tests/unit/harness/codeCore";
 import { openStage } from "../../../tests/unit/harness/stageCore";
 
-const term = vi.hoisted(() => ({ written: [] as string[] }));
+const term = vi.hoisted(() => {
+  const opts: Record<string, unknown> = {};
+  return { written: [] as string[], opts };
+});
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
     options: Record<string, unknown> = {};
+    constructor(opts: Record<string, unknown> = {}) { term.opts = opts; this.options = { ...opts }; }
     cols = 80;
     rows = 24;
     open() { /* drawn by xterm in a browser */ }
@@ -179,6 +183,40 @@ describe("the Code stage", () => {
     await waitFor(() => { expect(c.seen("jobs.get")).toHaveLength(2); });
     await act(() => vi.advanceTimersByTimeAsync(15_000));
     expect(within(s).queryByText("Claude Code may not have got that.")).toBeNull();
+  });
+
+  it("what you said shows cleaned, like every other line (no escapes, one line per line)", async () => {
+    const c = codeCore();
+    openStage("/team/forge/task/code", c);
+    const s = await code();
+    const box = await within(s).findByRole("textbox", { name: "Tell Claude Code something…" });
+    fireEvent.change(box, { target: { value: "use\u009b2J pnpm\nand bun" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => { expect(c.seen("jobs.message")).toHaveLength(1); });
+    const log = await terminal();
+    expect(await within(log).findByText("› use2J pnpm")).toBeInTheDocument();
+    expect(within(log).getByText("and bun")).toBeInTheDocument();
+    await waitFor(() => { expect(term.written.join("")).toContain("use2J pnpm"); });
+    expect(term.written.join("")).not.toContain("\u009b");
+  });
+
+  it("the permission's summary and the status line are cleaned of bidi and C1 controls", async () => {
+    openStage("/team/forge/task/code", codeCore({ jobs: [cliJob({ state: "needs_input", status: "Asking\u009b2J", permission: { summary: "Run \u202Enpm\u202C install" } })] }));
+    const s = await code();
+    expect(await within(s).findByText("Claude Code wants to: Run npm install")).toBeInTheDocument();
+    expect(s.textContent).not.toMatch(/[\u0080-\u009f\u202a-\u202e]/);
+  });
+
+  it("the terminal never opens a link a tool's output wrote", async () => {
+    const open = vi.spyOn(window, "open").mockImplementation(() => null);
+    openStage("/team/forge/task/code", codeCore());
+    await waitFor(() => { expect(term.written.join("")).toContain("▸ Running tests"); });
+    const handler = term.opts.linkHandler as { activate: (e: unknown, uri: string) => void; allowNonHttpProtocols?: boolean } | undefined;
+    expect(handler).toBeDefined();
+    expect(handler?.allowNonHttpProtocols).toBe(false);
+    handler?.activate(new MouseEvent("click"), "https://evil.example/");
+    expect(open).not.toHaveBeenCalled();
+    open.mockRestore();
   });
 
   it("a refusal is said in words, never Core's", async () => {

@@ -8,6 +8,19 @@ describe("cleanText", () => {
   it("strips every control character but newline and tab", () => {
     expect(cleanText("a\x1b[31mred\x1b]0;title\x07\tb\r\nc\x00\x7f")).toBe("a[31mred]0;title\tb\nc");
   });
+
+  it("strips C1 controls too (8-bit CSI, OSC, DCS, SOS/PM/APC, NEL), so nothing reaches xterm as an escape", () => {
+    expect(cleanText("a\u009b2J\u009d8;;https://evil.example\u009cclick\u0090q\u0098\u009e\u009f\u0085z")).toBe("a2J8;;https://evil.exampleclickqz");
+  });
+
+  it("strips bidi overrides and isolates, and makes line separators newlines", () => {
+    expect(cleanText("ok\u202Eevil\u202C \u202A\u202B\u202D\u2066x\u2067\u2068\u2069\u200E\u200F\u061C\uFFF9a\uFFFAb\uFFFB")).toBe("okevil xab");
+    expect(cleanText("b\u2028c\u2029d")).toBe("b\nc\nd");
+  });
+
+  it("keeps ordinary text, emoji joins and non-Latin scripts", () => {
+    expect(cleanText("caf\u00e9 \u{1F468}\u200D\u{1F4BB} \u0634\u0643\u0631\u0627 \u65e5\u672c")).toBe("caf\u00e9 \u{1F468}\u200D\u{1F4BB} \u0634\u0643\u0631\u0627 \u65e5\u672c");
+  });
 });
 
 describe("folderName", () => {
@@ -57,6 +70,11 @@ describe("termLines", () => {
     const lines = termLines(steps, false);
     expect(lines[0]).toBe("I'll run the tests first.");
     expect(lines.at(-1)).toBe("bad[2Jline");
+  });
+
+  it("cleans C1 and bidi out of a tool's status, output and input", () => {
+    const lines = termLines([{ seq: 1, tool: "Bash", status: "Run\u009b2J\u202Eing", args: { command: "ls\u009d8;;x" }, output: "out\u009b1;1Hput" }], true);
+    expect(lines).toEqual(["▸ Running", "  $ ls8;;x", "  output"]);
   });
 });
 
