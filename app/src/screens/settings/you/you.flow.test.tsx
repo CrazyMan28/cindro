@@ -309,6 +309,55 @@ describe("Look (ui.prefs)", () => {
   });
 });
 
+describe("Look: quick changes in a row", () => {
+  it("a refused first change does not undo a second one still on its way", async () => {
+    const t = core();
+    t.c.handle("ui.prefs.set", () => t.c.defer());
+    const { panel } = await you(t.c);
+    const look = await section(panel, "Look");
+    await waitFor(() => {
+      expect(within(look).getByRole("radio", { name: "Dark" })).toBeChecked();
+    });
+    fireEvent.click(within(look).getByRole("radio", { name: "Light" }));
+    fireEvent.click(within(look).getByRole("radio", { name: "System" }));
+    await waitFor(() => {
+      expect(t.c.seen("ui.prefs.set")).toHaveLength(2);
+    });
+    act(() => {
+      t.c.settle("ui.prefs.set", { error: { code: "bad_request", message: "No." } });
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(within(look).getByRole("radio", { name: "System" })).toBeChecked();
+    act(() => {
+      t.c.settle("ui.prefs.set", { theme: "system", detail: "simple", motion: "full", screens: {}, pins: [], rev: 3 });
+    });
+    await waitFor(() => {
+      expect(document.documentElement.dataset.theme).toBe("system");
+    });
+    expect(within(look).getByRole("radio", { name: "System" })).toBeChecked();
+  });
+
+  it("the first answer does not flash back while a later change is on its way", async () => {
+    const t = core();
+    t.c.handle("ui.prefs.set", () => t.c.defer());
+    const { panel } = await you(t.c);
+    const look = await section(panel, "Look");
+    await waitFor(() => {
+      expect(within(look).getByRole("radio", { name: "Dark" })).toBeChecked();
+    });
+    fireEvent.click(within(look).getByRole("radio", { name: "Light" }));
+    fireEvent.click(within(look).getByRole("radio", { name: "System" }));
+    await waitFor(() => {
+      expect(t.c.seen("ui.prefs.set")).toHaveLength(2);
+    });
+    act(() => {
+      t.c.settle("ui.prefs.set", { theme: "light", detail: "simple", motion: "full", screens: {}, pins: [], rev: 2 });
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(within(look).getByRole("radio", { name: "System" })).toBeChecked();
+  });
+});
+
 describe("Names", () => {
   it("shows Core's names and saves a change on Enter", async () => {
     const t = core();

@@ -963,4 +963,11 @@ export const you = {
   lockToggle: "Ask for my phone and fingerprint to open Cindro",
   lockWhy: "Turning this off needs a second OK, so nobody at this computer can switch it off alone.",
   more: "More about you",
+  offline: "Cindro isn't connected right now. Try again when it's back.",
+  codes: {
+    voice_create_failed: "Cindro couldn't read that file. Try a WAV or MP3 clip.",
+    voice_rename_failed: "Cindro couldn't rename that voice. Try again.",
+    voice_delete_failed: "Cindro couldn't remove that voice. Try again.",
+    save_failed: "Cindro couldn't save that. Try again.",
+  } as Readonly<Record<string, string>>,
 } as const;

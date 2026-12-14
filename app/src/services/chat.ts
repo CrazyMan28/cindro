@@ -14,6 +14,7 @@ import { sharedClock } from "../store/clock";
 import type { Row, SessionView } from "../store/ingest";
 import type { DetailLevel } from "../store/view";
 import { useCoreQuery } from "./coreQuery";
+import { prefsPatchHandlers } from "./prefsPatch";
 import { useAppData, useConnection, useServices, useToasts } from "./services";
 
 type Prefs = Record<string, unknown> & { detail?: unknown; screens?: unknown };
@@ -108,21 +109,14 @@ export function useDetail(screen: string): [DetailLevel, (next: DetailLevel) => 
   const screens = prefs?.screens && typeof prefs.screens === "object" ? (prefs.screens as Record<string, unknown>) : {};
   const current = level(screens[screen]) ?? level(prefs?.detail) ?? "simple";
   const set = useMutation({
+    ...prefsPatchHandlers<DetailLevel>(client, (next, p) => {
+      const old = p?.screens && typeof p.screens === "object" ? (p.screens as Record<string, unknown>) : {};
+      return { screens: { ...old, [screen]: next } };
+    }),
     mutationFn: async (next: DetailLevel) => {
       if (!link) throw new Error("no link");
       return link.call("ui.prefs.set", { screens: { [screen]: next } });
     },
-    onMutate: async (next) => {
-      await client.cancelQueries({ queryKey: qk.prefs() });
-      const before = client.getQueryData<Prefs>(qk.prefs());
-      client.setQueryData<Prefs>(qk.prefs(), (p) => {
-        const old = p?.screens && typeof p.screens === "object" ? (p.screens as Record<string, unknown>) : {};
-        return { ...p, screens: { ...old, [screen]: next } };
-      });
-      return { before };
-    },
-    onError: (_e, _next, ctx) => { client.setQueryData(qk.prefs(), ctx?.before); },
-    onSuccess: (r) => { client.setQueryData(qk.prefs(), r); },
   });
   const { mutate } = set;
   return [current, useCallback((next: DetailLevel) => { mutate(next); }, [mutate])];

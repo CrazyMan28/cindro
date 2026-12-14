@@ -15,6 +15,7 @@ import { useLiveNow } from "./chat";
 import { sharedClock } from "../store/clock";
 import type { AppState } from "../store/ingest";
 import { useCoreQuery } from "./coreQuery";
+import { prefsPatchHandlers } from "./prefsPatch";
 import { useAppData, useServices, useToasts } from "./services";
 import { pages } from "../copy/strings";
 
@@ -48,21 +49,10 @@ export function usePinSaver(): PinSaver {
   const { link } = useServices();
   const client = useQueryClient();
   const m = useMutation({
+    ...prefsPatchHandlers<string[]>(client, (pins) => ({ pins })),
     mutationFn: (pins: string[]) => {
       if (!link) throw new Error("no link");
       return link.call("ui.prefs.set", { pins });
-    },
-    onMutate: async (pins: string[]) => {
-      await client.cancelQueries({ queryKey: qk.prefs() });
-      const before = client.getQueryData<Prefs>(qk.prefs());
-      client.setQueryData<Prefs>(qk.prefs(), { ...before, pins });
-      return { before };
-    },
-    onError: (_e, _pins, ctx) => {
-      client.setQueryData(qk.prefs(), ctx?.before);
-    },
-    onSuccess: (prefs) => {
-      client.setQueryData(qk.prefs(), prefs);
     },
   });
   const { mutate, variables } = m;

@@ -7,13 +7,29 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useState } from "react";
 import type { z } from "zod";
 import type { modeRulesSet } from "../protocol/contractA/methods/you";
+import { you as t } from "../copy/strings";
+import { CoreError } from "../protocol/contractA/errors";
 import { qk } from "../query/keys";
 import { useCoreQuery } from "./coreQuery";
 import { unMojibake } from "./mojibake";
 import { coreWords } from "./onboarding";
+import { prefsPatchHandlers } from "./prefsPatch";
 import { useServices } from "./services";
 
 type Obj = Record<string, unknown>;
+
+/**
+ * Core's refusals in plain words (DESIGN §9, P01 review minor 21): the codes Core answers in
+ * developer words are mapped; anything else is Core's own sentence.
+ */
+export function youWords(e: unknown): string {
+  if (e instanceof Error && e.message === "no link") return t.offline;
+  if (e instanceof CoreError) {
+    const w = t.codes[e.code];
+    if (w) return w;
+  }
+  return coreWords(e);
+}
 
 export type Theme = "dark" | "light" | "system";
 export type Detail = "simple" | "detailed";
@@ -36,24 +52,20 @@ export function useSetLook(): {
   const { link } = useServices();
   const client = useQueryClient();
   const [error, setError] = useState<string | undefined>(undefined);
+  const handlers = prefsPatchHandlers<LookPatch>(client, (patch) => ({ ...patch }));
   const m = useMutation({
+    ...handlers,
     mutationFn: (patch: LookPatch) => {
       if (!link) return Promise.reject(new Error("no link"));
       return link.call("ui.prefs.set", { ...patch });
     },
-    onMutate: async (patch) => {
+    onMutate: (patch) => {
       setError(undefined);
-      await client.cancelQueries({ queryKey: qk.prefs() });
-      const before = client.getQueryData<Obj>(qk.prefs());
-      client.setQueryData<Obj>(qk.prefs(), (p) => ({ ...p, ...patch }));
-      return { before };
+      return handlers.onMutate(patch);
     },
-    onError: (e, _patch, ctx) => {
-      client.setQueryData(qk.prefs(), ctx?.before);
-      setError(coreWords(e));
-    },
-    onSuccess: (r) => {
-      client.setQueryData(qk.prefs(), r);
+    onError: (e, patch, ctx) => {
+      handlers.onError(e, patch, ctx);
+      setError(youWords(e));
     },
   });
   const { mutate } = m;

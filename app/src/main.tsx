@@ -3,6 +3,7 @@ import { StrictMode, lazy, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./app";
 import { applyTheme, initialTheme } from "./design/applyTheme";
+import { THEME_KEY } from "./shell/PrefsSync";
 import { browserLinkEnv, createConnectNative, createLink, watchBrowserKeyFragments } from "./services/linkFactory";
 import "./design/global.css";
 import "./design/tokens.css";
@@ -13,7 +14,15 @@ if (!container) {
 }
 
 const params = new URLSearchParams(window.location.search);
-applyTheme(initialTheme(window.location.search));
+// The theme Core gave last time on this device (PrefsSync), so a light user never sees a dark frame.
+const savedTheme = (() => {
+  try {
+    return localStorage.getItem(THEME_KEY);
+  } catch {
+    return null;
+  }
+})();
+applyTheme(initialTheme(window.location.search, savedTheme));
 
 // Read (and wipe) the dev-link fragment before the router sees the URL.
 const linkEnv = browserLinkEnv();
