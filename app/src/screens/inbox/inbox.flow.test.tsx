@@ -129,14 +129,68 @@ describe("Needs you", () => {
     expect(within(rows).getByText("Which repo should I watch?")).toBeInTheDocument();
   });
 
-  it("an approval opens its sheet; a question goes to its bot's chat", async () => {
-    const { history } = await open("/inbox/needs-you", core({ approvals: [APPROVAL], questions: [QUESTION] }));
+  it("an approval opens in place as its card, with Approve and Deny there", async () => {
+    await open("/inbox/needs-you", core({ approvals: [APPROVAL], questions: [QUESTION] }));
     const rows = await list("Needs you");
-    fireEvent.click(within(rows).getByRole("button", { name: /Delete the old build folder\?/ }));
-    await waitFor(() => { expect(history.location.search).toMatch(/approval=ap_1/); });
-    act(() => { history.back(); });
+    const btn = within(rows).getByRole("button", { name: /Delete the old build folder\?/ });
+    expect(btn).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(btn);
+    expect(btn).toHaveAttribute("aria-expanded", "true");
+    const row = btn.closest("li") as HTMLElement;
+    expect(await within(row).findByRole("button", { name: /^Approve/ })).toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: /^Deny/ })).toBeInTheDocument();
+  });
+
+  it("a question goes to its bot's chat and marks its card there", async () => {
+    const { history } = await open("/inbox/needs-you", core({ approvals: [APPROVAL], questions: [QUESTION] }));
     fireEvent.click(within(await list("Needs you")).getByRole("button", { name: /Which repo should I watch\?/ }));
     await waitFor(() => { expect(history.location.pathname).toBe("/team/scout"); });
+    expect(history.location.search).toMatch(/row=question(%3A|:)q_1/);
+  });
+
+  it("a question from a side chat goes to that chat, not the bot's main one", async () => {
+    const c = core({ questions: [{ ...QUESTION, question_id: "q_2", session_id: "s_side", bot_id: "forge" }] });
+    const { history } = await open("/inbox/needs-you", c);
+    fireEvent.click(within(await list("Needs you")).getByRole("button", { name: /Which repo should I watch\?/ }));
+    await waitFor(() => { expect(history.location.pathname).toBe("/team/forge/s/s_side"); });
+    expect(history.location.search).toMatch(/row=question(%3A|:)q_2/);
+  });
+
+  it("a row says how long it has really waited (Core's created_at)", async () => {
+    await open("/inbox/needs-you", core({ approvals: [{ ...APPROVAL, created_at: Date.now() - 9 * 60_000 }] }));
+    const row = within(await list("Needs you")).getByText("Delete the old build folder?").closest("li") as HTMLElement;
+    expect(row).toHaveTextContent("9 min");
+  });
+
+  it("waiting bots wear the glow; only the newest breathes", async () => {
+    await open("/inbox/needs-you", core({ approvals: [APPROVAL], questions: [{ ...QUESTION, created_at: Date.now() }] }));
+    const rows = within(await list("Needs you")).getAllByRole("listitem");
+    expect(rows.map((r) => r.querySelector("[data-glow]")?.getAttribute("data-glow"))).toEqual(["breathe", "still"]);
+  });
+
+  it("the count says what it counts", async () => {
+    await open("/inbox/needs-you", core({ approvals: [APPROVAL], questions: [QUESTION] }));
+    const segs = await within(main()).findByRole("navigation", { name: "Inbox" });
+    expect(await within(segs).findByRole("link", { name: "Needs you, 2 waiting" })).toBeInTheDocument();
+  });
+
+  it("empty says what was handled today, and Updates lists it under Handled", async () => {
+    const c = core({ approvals: [APPROVAL], questions: [QUESTION] });
+    const { history } = await open("/inbox/needs-you", c);
+    await list("Needs you");
+    act(() => {
+      c.emit("approval.resolved", { approval_id: "ap_1", session_id: "s_forge", decision: "approved", by_device: "admin" });
+      c.emit("question.resolved", { question_id: "q_1", session_id: "s_scout", reason: "answered" });
+    });
+    expect(await within(main()).findByRole("heading", { name: "Nothing needs you" })).toBeInTheDocument();
+    expect(within(main()).getByText("2 handled today")).toBeInTheDocument();
+    fireEvent.click(within(main()).getByRole("button", { name: "See what was handled" }));
+    await waitFor(() => { expect(history.location.pathname).toBe("/inbox/updates"); });
+    const filters = await within(main()).findByRole("group", { name: "Filter" });
+    fireEvent.click(within(filters).getByRole("button", { name: "Handled" }));
+    const rows = await list("Updates");
+    expect(within(rows).getByText("Delete the old build folder?").closest("li")).toHaveTextContent("Forge · Approved");
+    expect(within(rows).getByText("Which repo should I watch?").closest("li")).toHaveTextContent("Scout · Answered");
   });
 
   it("empty: Nothing needs you, with See what was handled", async () => {
@@ -564,6 +618,11 @@ describe("Messages & calls", () => {
 });
 
 describe("deep link (#10)", () => {
+  it("a question's card in its chat is marked when the chat opens with ?row=", async () => {
+    await open("/team/scout?row=question:q_1", core({ questions: [QUESTION] }));
+    await waitFor(() => { expect(document.querySelector('[data-row="question:q_1"]')).toHaveAttribute("data-pulse", "true"); }, { timeout: 4_000 });
+  });
+
   it("?row= scrolls to that row and pulses it", async () => {
     const scroll = vi.fn();
     Element.prototype.scrollIntoView = scroll;
