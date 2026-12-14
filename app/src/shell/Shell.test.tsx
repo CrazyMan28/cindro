@@ -5,7 +5,7 @@
  */
 import { createMemoryHistory } from "@tanstack/react-router";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../app";
 import { FakeCore, FakeLink } from "../protocol/link/FakeLink";
 import { memoryStore } from "../protocol/outbox";
@@ -298,12 +298,13 @@ describe("the frame on compact (Android and the Dock)", () => {
     expect(screen.getByRole("button", { name: "Cindro" })).toBeInTheDocument();
   });
 
-  it("the Now pill sits in the floating ask area, above the bottom bar", async () => {
+  it("the Now pill sits in the top strip, clear of the floating ask bar and any composer", async () => {
     const { c } = renderApp("/home", 390);
     await waitFor(() => { expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Connected"); });
     act(() => { c.emit("job.changed", { id: "j1", session_id: "s_exec", bot_id: "exec", state: "running", active: true }); });
     const now = await nowPill("1 task running");
-    expect(now.closest("[data-region='ask']")).not.toBeNull();
+    expect(now.closest("[data-region='strip']")).not.toBeNull();
+    expect(now.closest("[data-region='ask']")).toBeNull();
   });
 });
 
@@ -317,7 +318,8 @@ describe("the Now pill and sheet (S07)", () => {
     await waitFor(() => { expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Connected"); });
     busy(c);
     const pill = await screen.findByRole("button", { name: /^Now/ });
-    await waitFor(() => { expect(pill).toHaveTextContent(/^Reading CI logs · \d+:\d\d$/); });
+    // Away from the bot's own page, the pill says whose line it is.
+    await waitFor(() => { expect(pill).toHaveTextContent(/^Cindro · Reading CI logs · \d+:\d\d$/); });
     expect(pill).not.toHaveAttribute("data-needs", "true");
     act(() => { c.emit("approval.requested", { approval_id: "ap_1", session_id: "s_exec", question: "Delete the build folder?" }); });
     await waitFor(() => { expect(pill).toHaveAttribute("data-needs", "true"); });
@@ -360,6 +362,126 @@ describe("the Now pill and sheet (S07)", () => {
     const side = await waitFor(() => document.querySelector<HTMLElement>('[data-region="side"]') ?? Promise.reject(new Error("no side")));
     await waitFor(() => { expect(within(side).getByText(/^Reading CI logs · \d+:\d\d$/)).toBeInTheDocument(); });
     expect(side).toHaveTextContent("Cindro");
+  });
+});
+
+describe("the Now pill's words (S07)", () => {
+  const two = () => {
+    const c = core();
+    c.handle("bots.list", () => ({ bots: [{ id: "exec", name: "Cindro", standing_session_id: "s_exec" }, { id: "forge", name: "Forge", standing_session_id: "s_forge" }] }));
+    return c;
+  };
+  const connected = () => waitFor(() => { expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Connected"); });
+  const turn = (c: FakeCore, sid: string, seq: number) => {
+    act(() => { c.emit("session.event", { session_id: sid, seq, ts: Date.now(), ev: { kind: "turn_started" } }); });
+  };
+
+  it("two bots thinking with no task read 2 bots working, never 0 tasks running", async () => {
+    const c = two();
+    renderApp("/home", 1280, c);
+    await connected();
+    turn(c, "s_exec", 1);
+    turn(c, "s_forge", 1);
+    const pill = await screen.findByRole("button", { name: /^Now/ });
+    await waitFor(() => { expect(pill).toHaveTextContent("2 bots working"); });
+    expect(pill).not.toHaveTextContent("0 tasks");
+  });
+
+  it("when a bot needs you, the pill says who and what, even with others busy", async () => {
+    const c = two();
+    renderApp("/home", 1280, c);
+    await connected();
+    turn(c, "s_exec", 1);
+    act(() => { c.emit("approval.requested", { approval_id: "ap_1", session_id: "s_forge", question: "Delete the build folder?" }); });
+    const pill = await screen.findByRole("button", { name: /^Now/ });
+    await waitFor(() => { expect(pill).toHaveTextContent("Forge needs you: Delete the build folder?"); });
+    expect(pill).toHaveAttribute("data-needs", "true");
+  });
+
+  it("on the bot's own page the pill reads just its line", async () => {
+    const { c } = renderApp("/team/exec", 1280);
+    await connected();
+    act(() => { c.emit("job.changed", { id: "j1", session_id: "s_exec", title: "Fix CI", state: "running", status: "Reading CI logs", active: true }); });
+    const pill = await screen.findByRole("button", { name: /^Now/ });
+    await waitFor(() => { expect(pill).toHaveTextContent(/^Reading CI logs · \d+:\d\d$/); });
+  });
+
+  it("stays the same control (focus kept) as one busy bot becomes two", async () => {
+    const c = two();
+    renderApp("/home", 1280, c);
+    await connected();
+    turn(c, "s_exec", 1);
+    const pill = await screen.findByRole("button", { name: /^Now/ });
+    pill.focus();
+    turn(c, "s_forge", 1);
+    await waitFor(() => { expect(screen.getByRole("button", { name: /^Now/ })).toHaveTextContent("2 bots working"); });
+    expect(screen.getByRole("button", { name: /^Now/ })).toBe(pill);
+    expect(document.activeElement).toBe(pill);
+  });
+
+  it("holding Done, the pill is green, not live blue", async () => {
+    const { c } = renderApp("/home", 1280);
+    await connected();
+    turn(c, "s_exec", 1);
+    const pill = await screen.findByRole("button", { name: /^Now/ });
+    act(() => { c.emit("session.event", { session_id: "s_exec", seq: 2, ts: Date.now(), ev: { kind: "final" } }); });
+    await waitFor(() => { expect(pill).toHaveTextContent("Done"); });
+    expect(pill).toHaveAttribute("data-tone", "done");
+  });
+
+  it("where there is no side column (the connect page), it still opens Now, as a sheet", async () => {
+    const { c } = renderApp("/connect", 1280);
+    await connected();
+    act(() => { c.emit("job.changed", { id: "j1", session_id: "s_exec", title: "Fix CI", state: "running", status: "Reading CI logs", active: true }); });
+    const pill = await screen.findByRole("button", { name: /^Now/ });
+    expect(pill).toBeEnabled();
+    fireEvent.click(pill);
+    expect(await screen.findByRole("dialog", { name: "Now" })).toBeInTheDocument();
+  });
+});
+
+describe("the Now sheet (S07)", () => {
+  const busy = (c: FakeCore) => {
+    act(() => { c.emit("job.changed", { id: "j1", session_id: "s_exec", title: "Fix CI", state: "running", status: "Reading CI logs", active: true }); });
+  };
+  const connected = () => waitFor(() => { expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Connected"); });
+
+  it("grows from the pill and gives focus back to it when it closes", async () => {
+    const { c, history } = renderApp("/home", 900);
+    await connected();
+    busy(c);
+    const pill = await screen.findByRole("button", { name: /^Now/ });
+    pill.focus();
+    fireEvent.click(pill);
+    const sheet = await screen.findByRole("dialog", { name: "Now" });
+    expect(sheet.style.transformOrigin).not.toBe("");
+    act(() => { history.back(); });
+    await waitFor(() => { expect(screen.queryByRole("dialog", { name: "Now" })).toBeNull(); });
+    await waitFor(() => { expect(document.activeElement).toBe(screen.getByRole("button", { name: /^Now/ })); });
+  });
+
+  it("says Now once: its title, not a second Now heading", async () => {
+    const { c } = renderApp("/home", 900);
+    await connected();
+    busy(c);
+    fireEvent.click(await screen.findByRole("button", { name: /^Now/ }));
+    const sheet = await screen.findByRole("dialog", { name: "Now" });
+    await waitFor(() => { expect(sheet).toHaveTextContent("Coming up"); });
+    expect(within(sheet).getAllByText("Now").filter((el) => !el.closest("[class*='srOnly']"))).toHaveLength(1);
+  });
+
+  it("widening the window closes it once, however many resize events come", async () => {
+    const { c, history } = renderApp("/home", 900);
+    await connected();
+    busy(c);
+    fireEvent.click(await screen.findByRole("button", { name: /^Now/ }));
+    await screen.findByRole("dialog", { name: "Now" });
+    // A browser's Back lands later; until then the URL still says ?now.
+    const back = vi.spyOn(history, "back").mockImplementation(() => undefined);
+    for (const w of [1100, 1150, 1200]) act(() => { setWidth(w); });
+    await act(async () => { await Promise.resolve(); });
+    expect(back).toHaveBeenCalledTimes(1);
+    back.mockRestore();
   });
 });
 
