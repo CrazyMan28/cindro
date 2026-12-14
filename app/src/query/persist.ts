@@ -41,8 +41,11 @@ const DECIDED: Record<Root, boolean> = {
   auth: false,
   // Live subagents: a saved list would claim work Core hasn't confirmed (X9).
   agents: false,
-  // Chat pages are S04's to decide; prefetched ones stay in memory for now.
+  // Chat pages (S04): a page holds up to 60 rows of 16k characters each, too big for the
+  // saved cache; reopening is instant from memory, and the store keeps every row seen.
   history: false,
+  // Image bytes: memory only.
+  attachment: false,
   // A warmed bot panel holds live tasks and state: a saved one would claim what Core hasn't said (X9).
   panel: false,
 };

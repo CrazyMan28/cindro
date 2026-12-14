@@ -27,6 +27,7 @@ import { motion, reduced, stagger, wait } from "../../design/motion";
 import { tokens } from "../../design/tokens";
 import { Face } from "../../face/Face";
 import { clientFaceState, toFaceState } from "../../face/faceState";
+import { SharedFace } from "../../face/SharedFace";
 import { Page, Ready } from "../../routes/pages";
 import {
   type BotsQuery,
@@ -418,7 +419,9 @@ function PinnedFace({ row, tabbable, keys, reducedMotion, onFocus, onPress }: Fa
       >
         <NeedsYouGlow on={act.needsYou}>
           <span aria-hidden="true" className={s.faceArt}>
-            <Face name={row.name} body={row.body} color={row.color || tokens.botPalette[0]} state={state} activity={act.text} size={tokens.size.facePin} botId={row.id} />
+            <SharedFace botId={row.id}>
+              <Face name={row.name} body={row.body} color={row.color || tokens.botPalette[0]} state={state} activity={act.text} size={tokens.size.facePin} botId={row.id} />
+            </SharedFace>
           </span>
         </NeedsYouGlow>
         <span aria-hidden="true" className={s.faceName}>{row.name}</span>
@@ -589,7 +592,10 @@ const ChatRow = memo(function ChatRow({ row, index, pinned, pinDisabled, pinFull
         <Link to="/team/$botId" params={{ botId: row.id }} data-row="" aria-label={name} className={s.open} {...prefetch}>
           <NeedsYouGlow on={act.needsYou}>
             <span aria-hidden="true" className={s.faceArt}>
-              <Face name={row.name} body={row.body} color={row.color || tokens.botPalette[0]} state={state} activity={act.text} size={tokens.size.faceRow} botId={row.id} />
+              {/* A pinned bot's face above carries the shared id; only one copy may. */}
+              <SharedFace botId={row.id} shared={!pinned}>
+                <Face name={row.name} body={row.body} color={row.color || tokens.botPalette[0]} state={state} activity={act.text} size={tokens.size.faceRow} botId={row.id} />
+              </SharedFace>
             </span>
           </NeedsYouGlow>
           <span className={s.who} aria-hidden="true">

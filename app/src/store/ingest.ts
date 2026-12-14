@@ -28,8 +28,35 @@ export interface ToolNow {
   title?: string;
 }
 
+/** One sequenced session event as Core stored it (session.event / session.history rows). */
+export interface Row {
+  seq: number;
+  /** Core's timestamp (display, and differences between two Core times). */
+  ts: number;
+  /** When this app heard a live row (its own clock): live counters use it, never Core's ts. */
+  at?: number;
+  ev: Obj;
+}
+
+/** A file Core pushed to the session (Contract C `file.offer`; the bytes are fetched on Save). */
+export interface FileOffer {
+  file_id: string;
+  name: string;
+  size?: number;
+  mime?: string;
+}
+
 export interface SessionView {
   messages: Message[];
+  /** Every sequenced event, once each, in seq order: what the thread is drawn from (S04). */
+  rows: Row[];
+  /** The lowest seq loaded, for the next history page's before_seq. */
+  oldestSeq?: number;
+  /** Whether Core may hold older rows: the last history page came back full. */
+  hasOlder?: boolean;
+  /** The model the session asked for (session.history `session.model`). */
+  model?: string;
+  offers?: FileOffer[];
   /** The highest seq seen; -1 before any (Core's seqs start at 0). */
   lastSeq: number;
   // Liveness times are this app's receipt times (`Input.at`), never Core's ts: one clock, so a
@@ -44,6 +71,13 @@ export interface SessionView {
   finishedAt?: number;
   /** When this app saw the last turn stopped (final{cancelled:true}; live only). */
   stoppedAt?: number;
+  /** Core accepted session.cancel and the turn has not ended yet: shown as "Stopping…". */
+  stopping?: true;
+  /**
+   * What was streaming when a turn was stopped, by the stop's seq: Core keeps no deltas, so
+   * this is the only copy of the reply the user was reading (live only, memory only).
+   */
+  partials?: Record<number, string>;
   error?: string;
 }
 
@@ -155,7 +189,23 @@ const slice = <K extends keyof AppState>(s: AppState, key: K, next: AppState[K])
 // ── sessions ─────────────────────────────────────────────────────────────────
 
 /** Core numbers a session's events from 0, so "nothing seen" is -1. */
-const emptySession = (): SessionView => ({ messages: [], lastSeq: -1, working: false, thinking: false, streaming: "" });
+const emptySession = (): SessionView => ({ messages: [], rows: [], lastSeq: -1, working: false, thinking: false, streaming: "" });
+
+/** `rows` with `add` merged in by seq; a row already held wins. Linear when `add` is all newer. */
+function mergeRows(rows: readonly Row[], add: readonly Row[]): Row[] {
+  if (add.length === 0) return rows as Row[];
+  const last = rows.at(-1)?.seq ?? -Infinity;
+  const sorted = [...add].sort((a, b) => a.seq - b.seq);
+  if ((sorted[0]?.seq ?? 0) > last) {
+    const out = [...rows];
+    for (const r of sorted) if (r.seq > (out.at(-1)?.seq ?? -Infinity)) out.push(r);
+    return out;
+  }
+  const bySeq = new Map<number, Row>();
+  for (const r of sorted) bySeq.set(r.seq, r);
+  for (const r of rows) bySeq.set(r.seq, r);
+  return [...bySeq.values()].sort((a, b) => a.seq - b.seq);
+}
 
 function toMessage(ev: Obj, seq: number | undefined, ts: number | undefined): Message | undefined {
   const role = str(ev.role);
@@ -188,6 +238,7 @@ function applyEvent(next: SessionView, ev: Obj, seq: number | undefined, ts: num
       delete next.error;
       delete next.finishedAt;
       delete next.stoppedAt;
+      delete next.stopping;
       next.turnStartedAt = at;
       return true;
     case "thinking":
@@ -220,6 +271,9 @@ function applyEvent(next: SessionView, ev: Obj, seq: number | undefined, ts: num
       delete next.tool;
       return true;
     case "final":
+      if (!replay && ev.cancelled === true && next.streaming && seq !== undefined) {
+        next.partials = { ...next.partials, [seq]: next.streaming };
+      }
       endTurn(next);
       if (!replay) {
         // Stop publishes final{cancelled:true}; a turn that had an error did not finish well.
@@ -242,12 +296,45 @@ function endTurn(next: SessionView): void {
   next.thinking = false;
   next.streaming = "";
   delete next.tool;
+  delete next.stopping;
+}
+
+/** Whether `rows` (in seq order) holds `seq`: a binary search. */
+function holds(rows: readonly Row[], seq: number): boolean {
+  let lo = 0;
+  let hi = rows.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const at = rows[mid]?.seq ?? 0;
+    if (at === seq) return true;
+    if (at < seq) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return false;
+}
+
+/**
+ * A row below the cursor that is not held: a replay filled a gap (it landed before this app was
+ * subscribed). It joins the thread and the messages in seq order; the turn state, already past
+ * it, is not replayed.
+ */
+function lateRow(s: SessionView, ev: Obj, seq: number, ts: number | undefined, at: number): SessionView {
+  if (holds(s.rows, seq)) return s;
+  const next: SessionView = { ...s, rows: mergeRows(s.rows, [{ seq, ts: ts ?? at, at, ev }]) };
+  if (str(ev.kind) === "message") {
+    const m = toMessage(ev, seq, ts);
+    if (m) next.messages = mergeBySeq(s.messages, [m]);
+  }
+  if (next.oldestSeq === undefined || seq < next.oldestSeq) next.oldestSeq = seq;
+  return next;
 }
 
 /** One live brain event into one session. Returns the same object when nothing changed. */
 function sessionStep(s: SessionView, ev: Obj, seq: number | undefined, ts: number | undefined, at: number): SessionView {
-  if (seq !== undefined && seq <= s.lastSeq) return s;
+  if (seq !== undefined && seq <= s.lastSeq) return lateRow(s, ev, seq, ts, at);
   const next: SessionView = { ...s };
+  if (seq !== undefined) next.rows = mergeRows(s.rows, [{ seq, ts: ts ?? at, at, ev }]);
+  if (next.oldestSeq === undefined && seq !== undefined) next.oldestSeq = seq;
   return applyEvent(next, ev, seq, ts, at, false) ? next : s;
 }
 
@@ -294,6 +381,24 @@ function sessionHistory(st: AppState, params: unknown, result: unknown, at: numb
     if (m) older.push(m);
   }
   const next: SessionView = { ...live, messages: mergeBySeq(live.messages, older) };
+  const sequenced: Row[] = [];
+  for (const r of rows) if (r.seq !== undefined) sequenced.push({ seq: r.seq, ts: r.ts ?? 0, ev: r.ev });
+  sequenced.sort((a, b) => a.seq - b.seq);
+  next.rows = mergeRows(foldedThinking(live.rows, sequenced, num(result.last_seq)), sequenced);
+  const pageOldest = sequenced[0]?.seq;
+  const firstPage = !isObj(params) || params.before_seq === undefined;
+  // A page that reaches further back than what is held (or the first page, when nothing has said
+  // yet) says whether there is more before it: Core's has_more, else whether it came back full.
+  if (pageOldest !== undefined && (live.oldestSeq === undefined || pageOldest <= live.oldestSeq || (firstPage && live.hasOlder === undefined))) {
+    const limit = isObj(params) ? num(params.limit) : undefined;
+    next.hasOlder = typeof result.has_more === "boolean" ? result.has_more : limit !== undefined && rows.length >= limit;
+  } else if (sequenced.length === 0 && !firstPage) {
+    next.hasOlder = false;
+  }
+  const first = next.rows[0]?.seq;
+  if (first !== undefined) next.oldestSeq = first;
+  const model = str(sess.model);
+  if (model) next.model = model;
 
   // Newer rows: replayed on top of the live turn.
   let histLast = num(result.last_seq) ?? -1;
@@ -306,6 +411,25 @@ function sessionHistory(st: AppState, params: unknown, result: unknown, at: numb
   const state = str(sess.state);
   if (state !== undefined && !RUNNING_STATES.has(state) && histLast >= live.lastSeq && next.working) endTurn(next);
   return slice(out, "sessions", put(out.sessions, sid, next));
+}
+
+/**
+ * Held rows without the thinking chunks a compact page folded: Core merges a run of thinking
+ * chunks into one row at the run's first seq, with the whole text. Held thinking rows from that
+ * seq up to the page's next row (or its last_seq, for the page's newest row) are covered by it;
+ * the page's row replaces them, so the text is not doubled.
+ */
+function foldedThinking(held: readonly Row[], page: readonly Row[], lastSeq: number | undefined): readonly Row[] {
+  const spans: [number, number][] = [];
+  page.forEach((r, i) => {
+    if (str(r.ev.kind) !== "thinking") return;
+    const end = page[i + 1]?.seq ?? (lastSeq === undefined ? r.seq : lastSeq + 1);
+    spans.push([r.seq, end]);
+  });
+  if (spans.length === 0) return held;
+  const covered = (seq: number) => spans.some(([from, to]) => seq >= from && seq < to);
+  const out = held.filter((r) => str(r.ev.kind) !== "thinking" || !covered(r.seq));
+  return out.length === held.length ? held : out;
 }
 
 /**
@@ -326,6 +450,21 @@ function mergeBySeq(live: readonly Message[], older: readonly Message[]): Messag
   }
   while (i < add.length) out.push(add[i++] as Message);
   return out;
+}
+
+function fileOffer(st: AppState, d: Obj): AppState {
+  const sid = str(d.session_id);
+  const file_id = str(d.file_id);
+  if (!sid || !file_id) return st;
+  const cur = st.sessions[sid] ?? emptySession();
+  if (cur.offers?.some((o) => o.file_id === file_id)) return st;
+  // The inline bytes (b64) are not kept: Save fetches them with file.get.
+  const offer: FileOffer = { file_id, name: str(d.name) ?? file_id };
+  const size = num(d.size);
+  if (size !== undefined) offer.size = size;
+  const mime = str(d.mime);
+  if (mime) offer.mime = mime;
+  return slice(st, "sessions", put(st.sessions, sid, { ...cur, offers: [...(cur.offers ?? []), offer] }));
 }
 
 function botsList(st: AppState, result: unknown): AppState {
@@ -554,6 +693,8 @@ function onEvent(st: AppState, e: CoreEvent, at: number): AppState {
     }
     case "security.configuration_applied":
       return securityApplied(st, d, at);
+    case "file.offer":
+      return fileOffer(st, d);
     default:
       return st;
   }
@@ -563,6 +704,13 @@ function onResult(st: AppState, method: string, params: unknown, result: unknown
   switch (method) {
     case "session.history":
       return sessionHistory(st, params, result, at);
+    case "session.cancel": {
+      // Core took the stop; its final{cancelled} follows. Freeze the turn meanwhile.
+      const sid = isObj(params) ? str(params.session_id) : undefined;
+      const cur = sid ? st.sessions[sid] : undefined;
+      if (!sid || !cur?.working || cur.stopping) return st;
+      return slice(st, "sessions", put(st.sessions, sid, { ...cur, stopping: true }));
+    }
     case "bots.list":
       return botsList(st, result);
     case "jobs.list":

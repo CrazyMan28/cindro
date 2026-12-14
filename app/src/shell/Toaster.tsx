@@ -1,12 +1,11 @@
-/** Toasts (BRIEF §4): short, bottom centre, a polite live region; Undo where a change can be undone. */
+/** Toasts (BRIEF §4): short, bottom centre, a polite live region; Undo where a change can be undone, Try again on a failure. */
 import { AnimatePresence, motion as m } from "motion/react";
 import { motion } from "../design/motion";
 import { useToasts } from "../services/services";
 import * as s from "./shell.css";
 
 export function Toaster() {
-  const store = useToasts();
-  const { toasts } = store;
+  const { toasts, dismiss } = useToasts();
   return (
     <div className={s.toaster} role="log" aria-live="polite">
       <AnimatePresence>
@@ -19,7 +18,7 @@ export function Toaster() {
                 className={s.toastAction}
                 onClick={() => {
                   t.action?.run();
-                  store.dismiss(t.id);
+                  dismiss(t.id);
                 }}
               >
                 {t.action.label}

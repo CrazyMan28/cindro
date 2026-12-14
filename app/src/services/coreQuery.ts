@@ -7,11 +7,11 @@ import { useConnection, useServices } from "./services";
 export interface CoreQueryOpts {
   /** Refetch this often (ms) while connected; for data Core changes without an event. */
   refetchInterval?: number;
-  /** False holds the query (it still shows what it has). */
-  enabled?: boolean;
+  /** False holds the read back, still showing what it has (S04: until the chat knows its session; S02: once onboarding is done). */
+  when?: boolean;
 }
 
-export function useCoreQuery<T>(key: readonly unknown[], fetch: (link: CoreLink) => Promise<T>, opts: CoreQueryOpts = {}) {
+export function useCoreQuery<T>(key: readonly unknown[], fetch: (link: CoreLink) => Promise<T>, { when = true, ...opts }: CoreQueryOpts = {}) {
   const { link } = useServices();
   const { state } = useConnection();
   const live = !!link && state === "connected";
@@ -21,7 +21,7 @@ export function useCoreQuery<T>(key: readonly unknown[], fetch: (link: CoreLink)
       if (!link) throw new Error("no link");
       return fetch(link);
     },
-    enabled: live && opts.enabled !== false,
+    enabled: when && live,
     refetchInterval: live && opts.refetchInterval !== undefined ? opts.refetchInterval : false,
   });
 }

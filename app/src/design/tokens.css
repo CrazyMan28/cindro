@@ -87,6 +87,7 @@
   --radius-modal: 26px;
   --radius-sheet: 30px;
   --radius-pill: 999px;
+  --radius-tail: 6px;
   --space-s1: 4px;
   --space-s2: 6px;
   --space-s3: 8px;
@@ -134,6 +135,11 @@
   --size-face-pin: 56px;
   --size-face-pin-dock: 44px;
   --size-face-row: 32px;
+  --size-face-sub: 20px;
+  --size-thread-row: 88px;
+  --size-diff-max: 360px;
+  --size-image-max: 280px;
+  --size-caret: 2px;
   --size-spark: 12px;
   --size-icon-stroke: 1.5px;
   --size-drag-slop: 4px;
@@ -163,6 +169,7 @@
   --size-popover: 280px;
   --opacity-disabled: 0.5;
   --opacity-track: 0.22;
+  --opacity-waiting: 0.72;
   --opacity-breathe-low: 0.55;
   --opacity-wake-glow-rest: 0.22;
   --opacity-wake-glow-peak: 0.55;
@@ -220,6 +227,13 @@
   --type-body-line: 1.5;
   --type-body-transform: none;
   --type-body-numeric: normal;
+  --type-said-family: var(--font-sans);
+  --type-said-size: 16.5px;
+  --type-said-weight: 400;
+  --type-said-tracking: 0px;
+  --type-said-line: 1.6;
+  --type-said-transform: none;
+  --type-said-numeric: normal;
   --type-small-family: var(--font-sans);
   --type-small-size: 13px;
   --type-small-weight: 400;
@@ -322,6 +336,7 @@
   --dur-undo-hold: 6000ms;
   --dur-copied: 1500ms;
   --dur-shimmer: 1600ms;
+  --dur-caret: 800ms;
   --press-scale: 0.97;
   --press-scale-wide: 0.99;
   --tint-scrim: 0.55;

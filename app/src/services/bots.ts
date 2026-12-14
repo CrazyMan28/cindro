@@ -14,7 +14,6 @@ import { useShallow } from "zustand/react/shallow";
 import { errors, pages } from "../copy/strings";
 import { motion, wait } from "../design/motion";
 import { tokens } from "../design/tokens";
-import type { CoreLink } from "../protocol/link/CoreLink";
 import { qk } from "../query/keys";
 import {
   botRows,
@@ -26,12 +25,12 @@ import {
   type SubagentTree,
 } from "../screens/bots/model";
 import { sharedClock } from "../store/clock";
-import type { AppStore, Message, SessionView } from "../store/ingest";
+import type { Message, SessionView } from "../store/ingest";
 import { EXEC_BOT, formatActivity, makeActivitySelector, type ActivityKind } from "../store/selectors/activity";
 import { detailLevel, type DetailLevel } from "../store/view";
+import { fetchHistoryPage } from "./chat";
 import { useCoreQuery } from "./coreQuery";
 import { useAppData, useReadiness, useServices, useToasts } from "./services";
-import type { StoreApi } from "zustand/vanilla";
 
 type Prefs = Record<string, unknown> & { pins?: string[] | undefined; detail?: unknown; screens?: unknown };
 
@@ -62,21 +61,10 @@ function usePrefsQuery() {
   return useCoreQuery(qk.prefs(), (link) => link.call("ui.prefs.get", {}));
 }
 
-const LEVELS: ReadonlySet<string> = new Set(["simple", "detailed"]);
-const level = (v: unknown): DetailLevel | undefined => (typeof v === "string" && LEVELS.has(v) ? (v as DetailLevel) : undefined);
-
-/** Team's detail level: `screens.team`, else the global `detail`, else Simple (`ui.prefs`). */
+/** Team's detail level: `screens.team`, else the global `detail`, else Simple (`ui.prefs`, through F08's one lookup on Core's keys). */
 export function useTeamDetail(): DetailLevel {
   const prefs = usePrefsQuery().data as Prefs | undefined;
-  const screens: Record<string, DetailLevel> = {};
-  if (prefs?.screens && typeof prefs.screens === "object") {
-    for (const [k, v] of Object.entries(prefs.screens as Record<string, unknown>)) {
-      const l = level(v);
-      if (l) screens[k] = l;
-    }
-  }
-  const global = level(prefs?.detail);
-  return detailLevel(global ? { level: global, screens } : { screens }, "team");
+  return detailLevel(prefs ?? {}, "team");
 }
 
 /** A change to the pins: the next list from the shown one. */
@@ -265,16 +253,6 @@ export function useNeedsYouBots(rows: readonly BotRow[] | undefined): ReadonlySe
   return useMemo(() => new Set(ids), [ids]);
 }
 
-/** The first page of a chat, the same windowed one S04's chat opens with (never the whole log). */
-export const firstHistoryPage = (sid: string) => ({ session_id: sid, compact: true, limit: 60, max_field_chars: 16000 });
-
-async function loadFirstPage(link: CoreLink, app: StoreApi<AppStore>, sid: string) {
-  const params = firstHistoryPage(sid);
-  const r = await link.call("session.history", params);
-  app.getState().applyResult("session.history", params, r);
-  return r;
-}
-
 /**
  * While Team is shown: every bot's chat is watched (so its line is live) and its first page is
  * loaded once (its last reply and time). Until Core's bots.list carries each chat's last line
@@ -292,7 +270,7 @@ export function useWatchBots(rows: readonly BotRow[] | undefined): void {
   useEffect(() => {
     if (!link || !ready || key === "") return;
     for (const sid of key.split(" ")) {
-      client.query({ queryKey: qk.history(sid), queryFn: () => loadFirstPage(link, app, sid) }).catch(() => undefined);
+      client.query({ queryKey: qk.history(sid), queryFn: () => fetchHistoryPage(link, app, sid) }).catch(() => undefined);
     }
   }, [link, app, client, ready, key]);
 }
@@ -355,7 +333,8 @@ export function usePrefetchBot(row: BotRow): PrefetchHandlers {
     if (!link || !ready) return;
     client.query({ queryKey: qk.botPanel(row.id), queryFn: () => link.call("bots.panel", { id: row.id }) }).catch(() => undefined);
     const sid = row.sessionId;
-    if (sid) client.query({ queryKey: qk.history(sid), queryFn: () => loadFirstPage(link, app, sid) }).catch(() => undefined);
+    // The chat's own windowed page, through the chat's one fetcher (S04), so it lands in the store.
+    if (sid) client.query({ queryKey: qk.history(sid), queryFn: () => fetchHistoryPage(link, app, sid) }).catch(() => undefined);
   }, [client, link, app, ready, row.id, row.sessionId]);
   useEffect(() => () => { clearTimeout(timer.current); }, []);
   const later = useCallback(() => {
@@ -396,6 +375,8 @@ export function useHireBot(execName: string): { hire: () => void; busy: boolean 
     link.call("bots.standing", { id: EXEC_BOT }).then(
       (r) => {
         done();
+        // The chat it opens reads the same answer (S04 useChatSession), so it isn't asked twice.
+        client.setQueryData(qk.standing(EXEC_BOT), r);
         void client.invalidateQueries({ queryKey: qk.bots(), exact: true });
         void navigate({ to: "/team/$botId/s/$sessionId", params: { botId: EXEC_BOT, sessionId: r.session_id }, search: { intent: "hire" } });
       },

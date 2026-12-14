@@ -88,7 +88,8 @@ export class TauriLink extends BaseLink {
 
   override watchSessions(ids: readonly string[], seen?: SeqMap): () => void {
     const holder = `watch-${String(++this.windowWatchers)}`;
-    if (seen) for (const [sid, seq] of Object.entries(seen)) this.seenToSend[sid] = Math.max(seq, this.seenToSend[sid] ?? seq);
+    // Two watchers in one tick: the lower seq, so neither misses a replay.
+    if (seen) for (const [sid, seq] of Object.entries(seen)) this.seenToSend[sid] = Math.min(seq, this.seenToSend[sid] ?? seq);
     const changed = this.watched.set(holder, ids);
     if (changed || seen) this.scheduleWatch();
     return () => {

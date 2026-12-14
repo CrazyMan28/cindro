@@ -31,7 +31,7 @@ export const SEED_CALLS = [
   ["phone.calls.list", {}],
 ] as const;
 
-/** A toast's one action, Undo for a reversible change (BRIEF §4). */
+/** A toast's one action: Undo for a reversible change (BRIEF §4), or a failure's Try again. */
 export interface ToastAction {
   label: string;
   run: () => void;

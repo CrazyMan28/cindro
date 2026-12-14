@@ -98,7 +98,7 @@ export function useComingUp(now: number): ComingUp {
 function useOnboarding() {
   const client = useQueryClient();
   const done = client.getQueryData<OnboardingState>(qk.onboarding())?.done === true;
-  return useCoreQuery(qk.onboarding(), (link) => link.call("onboarding.get", {}), { enabled: !done });
+  return useCoreQuery(qk.onboarding(), (link) => link.call("onboarding.get", {}), { when: !done });
 }
 
 /**

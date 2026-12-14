@@ -6,7 +6,7 @@ import { Button } from "./Button";
 type CopyState = "idle" | "copied" | "failed";
 
 /** Copies the full text (even when the screen caps a message at 12k characters). */
-export function CopyButton({ text }: { text: string }) {
+export function CopyButton({ text, className }: { text: string; className?: string }) {
   const [state, setState] = useState<CopyState>("idle");
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
@@ -21,6 +21,7 @@ export function CopyButton({ text }: { text: string }) {
   return (
     <Button
       variant="quiet"
+      className={className}
       aria-live="polite"
       onClick={() => {
         navigator.clipboard.writeText(text).then(

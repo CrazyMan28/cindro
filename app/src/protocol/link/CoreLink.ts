@@ -85,7 +85,9 @@ export interface CoreLink {
   setRetryDelays(ms: readonly number[]): void;
   /**
    * F06 (ARCHITECTURE 4.4): one caller's share of the watched sessions. Core is subscribed to
-   * the union of every share; `seen` seeds the resume cursor from a loaded session.history.
+   * the union of every share. `seen` is what the caller already holds (a loaded session.history
+   * page, -1 for none): the cursor is set there and Core is asked again to replay after it, even
+   * when the union is unchanged, so nothing that landed before the watch is lost (S04).
    */
   watchSessions(ids: readonly string[], seen?: SeqMap): () => void;
   /**

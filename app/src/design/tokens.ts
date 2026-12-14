@@ -158,7 +158,8 @@ export const tokens = {
   "tile": 16,
   "modal": 26,
   "sheet": 30,
-  "pill": 999
+  "pill": 999,
+  "tail": 6
  },
  "space": {
   "s1": 4,
@@ -210,6 +211,11 @@ export const tokens = {
   "facePin": 56,
   "facePinDock": 44,
   "faceRow": 32,
+  "faceSub": 20,
+  "threadRow": 88,
+  "diffMax": 360,
+  "imageMax": 280,
+  "caret": 2,
   "spark": 12,
   "iconStroke": 1.5,
   "dragSlop": 4,
@@ -241,6 +247,7 @@ export const tokens = {
  "opacity": {
   "disabled": 0.5,
   "track": 0.22,
+  "waiting": 0.72,
   "breatheLow": 0.55,
   "wakeGlowRest": 0.22,
   "wakeGlowPeak": 0.55,
@@ -302,6 +309,13 @@ export const tokens = {
    "weight": 400,
    "tracking": 0,
    "line": 1.5
+  },
+  "said": {
+   "family": "sans",
+   "size": 16.5,
+   "weight": 400,
+   "tracking": 0,
+   "line": 1.6
   },
   "small": {
    "family": "sans",
@@ -430,7 +444,8 @@ export const tokens = {
   "hoverLift": 1,
   "nudge": 2,
   "rise": 8,
-  "growFrom": 0.6
+  "growFrom": 0.6,
+  "caret": 800
  },
  "durations": [
   "tap",
@@ -461,7 +476,8 @@ export const tokens = {
   "handledHold",
   "undoHold",
   "copied",
-  "shimmer"
+  "shimmer",
+  "caret"
  ],
  "springs": {
   "card": {
@@ -488,6 +504,7 @@ export const tokens = {
   "canvasFree": 5000,
   "prefetchHover": 120,
   "agentsPoll": 5000,
+  "downloadRevoke": 60000,
   "dragPress": 350,
   "schedulesRefetch": 300000,
   "scheduleSettle": 5000,

@@ -1,0 +1,201 @@
+{
+ "version": 1,
+ "name": "app-chat-turn",
+ "frames": [
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":1,\"method\":\"ping\",\"params\":{}}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":1,\"ok\":true,\"result\":{\"pong\":true,\"ts\":1797228175582},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":2,\"method\":\"bots.list\",\"params\":{}}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":3,\"method\":\"jobs.list\",\"params\":{}}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":4,\"method\":\"approval.pending\",\"params\":{}}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":5,\"method\":\"question.list\",\"params\":{}}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":6,\"method\":\"phone.calls.list\",\"params\":{}}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":7,\"method\":\"session.subscribe\",\"params\":{\"session_ids\":[],\"mode\":\"replace\",\"since_seq\":{}}}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":2,\"ok\":true,\"result\":{\"bots\":[{\"archived\":false,\"created\":1797228175263,\"face\":{\"body\":\"blob\",\"colour\":\"#E8EAED\",\"state\":\"happy\"},\"id\":\"exec\",\"identity\":{\"body\":\"blob\",\"colour\":\"#E8EAED\",\"name\":\"Cindro\",\"personality\":\"Calm, direct chief of staff who keeps the whole picture\"},\"kind\":\"executive\",\"memory_scope\":\"bot:exec\",\"name\":\"Cindro\",\"parent_id\":\"\",\"profile_ref\":\"\",\"slug\":\"\",\"stage\":\"trusted\",\"stage_source\":\"global\",\"standing_session_id\":\"sess_e93d0f149dc1dcfc0fb0a353eaaaf965\",\"trust_domain\":\"personal\",\"updated\":1797228175263,\"voice_id\":\"\",\"workspace_root\":\"\"}]},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":3,\"ok\":true,\"result\":{\"jobs\":[]},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":4,\"ok\":true,\"result\":{\"approvals\":[],\"daemon_fp\":\"a17724e48d1c7f7e\"},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":5,\"ok\":true,\"result\":{\"questions\":[]},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":6,\"ok\":true,\"result\":{\"bots\":[],\"live\":[],\"reachable\":false,\"recent\":[]},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":7,\"ok\":true,\"result\":{\"subscribed\":[]},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":8,\"method\":\"mode.get_active\",\"params\":{}}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":9,\"method\":\"devices.overview\",\"params\":{}}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":8,\"ok\":true,\"result\":{\"label\":\"Normal\",\"mode\":\"normal\",\"next_mode\":\"\",\"next_transition\":0,\"reason\":\"\",\"rule_id\":\"\",\"source\":\"default\",\"until\":0},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":9,\"ok\":true,\"result\":{\"devices\":[],\"machines\":[],\"server\":{\"emergency_stop\":false,\"face_state\":\"happy\",\"id\":\"server\",\"kind\":\"server\",\"name\":\"vm\",\"online\":true,\"tasks_running\":0},\"work_waiting\":0},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":10,\"method\":\"ping\",\"params\":{}}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":11,\"method\":\"bots.list\",\"params\":{}}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":12,\"method\":\"bots.standing\",\"params\":{\"id\":\"exec\"}}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":13,\"method\":\"ui.prefs.get\",\"params\":{}}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":14,\"method\":\"schedule.list\",\"params\":{}}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":10,\"ok\":true,\"result\":{\"pong\":true,\"ts\":1797228175595},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":11,\"ok\":true,\"result\":{\"bots\":[{\"archived\":false,\"created\":1797228175263,\"face\":{\"body\":\"blob\",\"colour\":\"#E8EAED\",\"state\":\"happy\"},\"id\":\"exec\",\"identity\":{\"body\":\"blob\",\"colour\":\"#E8EAED\",\"name\":\"Cindro\",\"personality\":\"Calm, direct chief of staff who keeps the whole picture\"},\"kind\":\"executive\",\"memory_scope\":\"bot:exec\",\"name\":\"Cindro\",\"parent_id\":\"\",\"profile_ref\":\"\",\"slug\":\"\",\"stage\":\"trusted\",\"stage_source\":\"global\",\"standing_session_id\":\"sess_e93d0f149dc1dcfc0fb0a353eaaaf965\",\"trust_domain\":\"personal\",\"updated\":1797228175263,\"voice_id\":\"\",\"workspace_root\":\"\"}]},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":12,\"ok\":true,\"result\":{\"bot\":{\"archived\":false,\"created\":1797228175263,\"face\":{\"body\":\"blob\",\"colour\":\"#E8EAED\",\"state\":\"happy\"},\"id\":\"exec\",\"identity\":{\"body\":\"blob\",\"colour\":\"#E8EAED\",\"name\":\"Cindro\",\"personality\":\"Calm, direct chief of staff who keeps the whole picture\"},\"kind\":\"executive\",\"memory_scope\":\"bot:exec\",\"name\":\"Cindro\",\"parent_id\":\"\",\"profile_ref\":\"\",\"slug\":\"\",\"stage\":\"trusted\",\"stage_source\":\"global\",\"trust_domain\":\"personal\",\"updated\":1797228175263,\"voice_id\":\"\",\"workspace_root\":\"\"},\"bot_id\":\"exec\",\"session_id\":\"sess_e93d0f149dc1dcfc0fb0a353eaaaf965\"},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":13,\"ok\":true,\"result\":{\"accent\":\"\",\"ambient\":false,\"animation_intensity\":100,\"boot\":true,\"chat_scale\":100,\"density\":\"comfortable\",\"detail\":\"simple\",\"motion\":\"full\",\"pins\":[],\"rev\":0,\"screens\":{},\"theme\":\"dark\",\"track\":true},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":14,\"ok\":true,\"result\":{\"schedules\":[{\"bot_id\":\"exec\",\"catchup\":\"within:90\",\"created\":1797228175295,\"cron\":\"07:00\",\"enabled\":true,\"id\":\"sched_ec379dbaeb101ed6\",\"kind\":\"briefing\",\"last_run\":0,\"name\":\"Morning briefing\",\"next_run\":1797231600000,\"next_run_display\":\"Mon, Dec 14 at 7:00 AM UTC\",\"next_run_local\":\"2026-12-14T07:00:00.000+00:00\",\"next_run_utc\":\"2026-12-14T07:00:00.000Z\",\"prompt\":\"(built-in briefing)\",\"tz\":\"Etc/UTC\"},{\"bot_id\":\"exec\",\"catchup\":\"within:90\",\"created\":1797228175296,\"cron\":\"18:30\",\"enabled\":false,\"id\":\"sched_00b5387023b02311\",\"kind\":\"recap\",\"last_run\":0,\"name\":\"Evening recap\",\"next_run\":0,\"prompt\":\"(built-in recap)\",\"tz\":\"Etc/UTC\"},{\"bot_id\":\"exec\",\"catchup\":\"within:90\",\"created\":1797228175296,\"cron\":\"21:30\",\"enabled\":false,\"id\":\"sched_35685878d21e2201\",\"kind\":\"prep\",\"last_run\":0,\"name\":\"Tomorrow prep\",\"next_run\":0,\"prompt\":\"(built-in prep)\",\"tz\":\"Etc/UTC\"}]},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":15,\"method\":\"home.summary\",\"params\":{}}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":15,\"ok\":true,\"result\":{\"bots_awake\":1,\"devices\":{\"devices\":[],\"machines\":[],\"server\":{\"emergency_stop\":false,\"face_state\":\"happy\",\"id\":\"server\",\"kind\":\"server\",\"name\":\"vm\",\"online\":true,\"tasks_running\":0},\"work_waiting\":0},\"executive\":{\"face\":{\"body\":\"blob\",\"colour\":\"#E8EAED\",\"state\":\"happy\"},\"name\":\"Cindro\"},\"memory_facts\":0,\"memory_lessons\":0,\"mode\":{\"label\":\"Normal\",\"mode\":\"normal\",\"next_mode\":\"\",\"next_transition\":0,\"reason\":\"\",\"rule_id\":\"\",\"source\":\"default\",\"until\":0},\"needs_you\":0,\"proposals\":[],\"server\":{\"emergency_stop\":false,\"face_state\":\"happy\",\"id\":\"server\",\"kind\":\"server\",\"name\":\"vm\",\"online\":true,\"tasks_running\":0},\"sessions_live\":1,\"team\":[]},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":16,\"method\":\"events.since\",\"params\":{\"gseq\":0,\"limit\":1}}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":16,\"ok\":true,\"result\":{\"events\":[{\"data\":{\"kind\":\"message\"},\"gseq\":1,\"seq\":0,\"session_id\":\"sess_e93d0f149dc1dcfc0fb0a353eaaaf965\",\"topic\":\"session.event\",\"ts\":1797228175372}],\"has_more\":true,\"last_gseq\":7},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":17,\"method\":\"session.history\",\"params\":{\"session_id\":\"sess_e93d0f149dc1dcfc0fb0a353eaaaf965\",\"compact\":true,\"limit\":60,\"max_field_chars\":16000}}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":17,\"ok\":true,\"result\":{\"compact\":true,\"events\":[{\"ev\":{\"kind\":\"message\",\"role\":\"user\",\"text\":\"CASSETTE_HELLO, say hi\"},\"seq\":0,\"ts\":1797228175372},{\"ev\":{\"kind\":\"turn_started\"},\"seq\":1,\"ts\":1797228175380},{\"ev\":{\"args\":{\"text\":\"Hello from the recorded turn.\"},\"call_id\":\"call_mock_1\",\"kind\":\"tool_call\",\"label\":\"Replying\",\"name\":\"send_message\",\"server\":\"computer-use\",\"status\":\"Replying\"},\"seq\":3,\"ts\":1797228175388},{\"ev\":{\"kind\":\"message\",\"role\":\"assistant\",\"text\":\"Hello from the recorded turn.\",\"via\":\"send_message\"},\"seq\":4,\"ts\":1797228175390},{\"ev\":{\"args\":{\"status\":\"Replying\",\"text\":\"Hello from the recorded turn.\"},\"call_id\":\"call_mock_1\",\"detail\":{\"duration_ms\":4,\"evidence\":[\"event:sess_e93d0f149dc1dcfc0fb0a353eaaaf965/call_mock_1\"],\"model\":\"mock-model\",\"policy\":{\"layer\":\"brain\",\"note\":\"decided inside the brain's own tool loop\"},\"provider\":\"api\",\"route\":{\"brain\":\"api\",\"reason\":\"session default\"},\"tokens\":{}},\"kind\":\"tool_result\",\"label\":\"send_message\",\"name\":\"send_message\",\"ok\":true,\"output\":\"Sent.\",\"server\":\"computer-use\"},\"seq\":5,\"ts\":1797228175391},{\"ev\":{\"kind\":\"final\"},\"seq\":6,\"ts\":1797228175394}],\"has_more\":false,\"last_seq\":6,\"oldest_seq\":0,\"session\":{\"agent\":\"\",\"brain\":\"api\",\"continuation_count\":0,\"created\":1797228175366,\"goals\":\"\",\"id\":\"sess_e93d0f149dc1dcfc0fb0a353eaaaf965\",\"model\":\"mock-model\",\"parent_session_id\":\"\",\"profile\":\"coder\",\"standing_bot_id\":\"exec\",\"state\":\"idle\",\"target_ref\":\"\",\"thread_id\":\"api_dafee56c7620eaff\",\"title\":\"Cindro\",\"updated\":1797228175394}},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":18,\"method\":\"session.subscribe\",\"params\":{\"session_ids\":[\"sess_e93d0f149dc1dcfc0fb0a353eaaaf965\"],\"mode\":\"replace\",\"since_seq\":{}}}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":18,\"ok\":true,\"result\":{\"subscribed\":[\"sess_e93d0f149dc1dcfc0fb0a353eaaaf965\"]},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":19,\"method\":\"session.subscribe\",\"params\":{\"session_ids\":[\"sess_e93d0f149dc1dcfc0fb0a353eaaaf965\"],\"mode\":\"replace\",\"since_seq\":{\"sess_e93d0f149dc1dcfc0fb0a353eaaaf965\":6}}}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"data\":{\"last_seq\":6,\"session_id\":\"sess_e93d0f149dc1dcfc0fb0a353eaaaf965\"},\"event\":\"session.replayed\",\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":19,\"ok\":true,\"result\":{\"replaying\":{\"sess_e93d0f149dc1dcfc0fb0a353eaaaf965\":6},\"subscribed\":[\"sess_e93d0f149dc1dcfc0fb0a353eaaaf965\"]},\"v\":1}",
+   "conn": 0
+  }
+ ]
+}

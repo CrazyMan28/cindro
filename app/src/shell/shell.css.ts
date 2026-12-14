@@ -53,6 +53,9 @@ export const column = styleVariants({
       // The page's last row (Team's Hire a bot) can always scroll clear of the floating bars, and
       // a focused row is never left under them.
       [at("compact")]: { paddingBottom: floatClearance, scrollPaddingBottom: floatClearance },
+      // The chat scrolls its own thread and keeps that room under its last row itself (S04
+      // chat.css endSpace), so the column adds none there: the thread runs to the screen's foot.
+      [`${app}[data-size='compact'][data-screen='bot'] &`]: { paddingBottom: 0, scrollPaddingBottom: 0 },
       // Scrolled content slides under the top bar through a short fade (S02 UI 22).
       "&[data-scrolled='true']": {
         maskImage: `linear-gradient(to bottom, transparent, black ${vars.space.s5})`,
@@ -580,6 +583,23 @@ export const toast = style({
   fontSize: vars.type.small.size,
   fontWeight: vars.weight.medium,
   boxShadow: vars.elevation.e3.shadow,
+  display: "flex",
+  alignItems: "center",
+  gap: vars.space.s5,
+});
+
+/** A toast's one action (Undo, or a failure's Try again): a quiet link in the toast's own ink. */
+export const toastAction = style({
+  border: "none",
+  background: "transparent",
+  padding: 0,
+  color: "inherit",
+  font: "inherit",
+  fontWeight: vars.weight.semibold,
+  textDecoration: "underline",
+  textUnderlineOffset: vars.size.underline,
+  cursor: "pointer",
+  selectors: { "&:focus-visible": focusRing },
 });
 
 export const section = style({
@@ -810,21 +830,6 @@ export const popoverTitle = style({ margin: 0, fontSize: vars.type.body.size, fo
 export const popoverHint = style({ margin: 0, fontSize: vars.type.small.size, lineHeight: vars.type.small.line, color: vars.color.mut });
 
 export const popoverAction = style([pillAction, { marginTop: vars.space.s1 }]);
-
-/** A toast's Undo. */
-export const toastAction = style({
-  marginLeft: vars.space.s4,
-  padding: 0,
-  border: "none",
-  background: "transparent",
-  color: vars.color.inkFg,
-  font: "inherit",
-  fontWeight: vars.weight.semibold,
-  textDecoration: "underline",
-  textUnderlineOffset: vars.size.underline,
-  cursor: "pointer",
-  selectors: { "&:focus-visible": focusRing },
-});
 
 /** The Cindro face's own box, exactly the face: the wake's face lands on it (S01). */
 export const faceLanding = style({ display: "inline-flex", lineHeight: 0 });

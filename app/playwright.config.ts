@@ -7,12 +7,14 @@ const BASE_URL = `http://127.0.0.1:${PORT}`;
 
 /**
  * Playwright layers:
- * - e2e:    the built app (vite preview); `@live` excluded. F09's specs need no Core: no link,
- *           or a dev link to a closed port. F07's fake daemon (tests/fake-daemon/server.ts) is
- *           not wired yet: it needs a cassette of the app's own connect (S04, see PLAN F07).
+ * - e2e:    the built app (vite preview); `@live` and `@record` excluded. Specs need no Core: no
+ *           link, a dev link to a closed port, or F07's cassette daemon playing a recording of
+ *           the app's own connect (tests/fake-daemon/server.ts; S04's chat.cassette.spec.ts).
  * - live:   the same specs tagged `@live`, against a real jarvisd. F07 built the harness
  *           (tests/contract/harness); F09 wires it here with its first `@live` spec.
  * - visual: screenshot specs (`*.visual.spec.ts`, from F02).
+ * - record: `@record` specs that drive the app against a live jarvisd through F07's recorder and
+ *           save a cassette for the e2e layer (S04: `bun run cassettes:record-app`). Never in CI.
  *
  * The webServer builds the app and serves it with `vite preview`, so the smoke covers the
  * production bundle (under the production CSP, see vite.config.ts), not the dev server.
@@ -33,7 +35,7 @@ export default defineConfig({
       name: "e2e",
       testMatch: /.*\.spec\.ts$/,
       testIgnore: /.*\.visual\.spec\.ts$/,
-      grepInvert: /@live/,
+      grepInvert: /@live|@record/,
       use: { ...devices["Desktop Chrome"] },
     },
     {
@@ -41,6 +43,13 @@ export default defineConfig({
       testMatch: /.*\.spec\.ts$/,
       testIgnore: /.*\.visual\.spec\.ts$/,
       grep: /@live/,
+      use: { ...devices["Desktop Chrome"] },
+    },
+    {
+      name: "record",
+      testMatch: /.*\.spec\.ts$/,
+      testIgnore: /.*\.visual\.spec\.ts$/,
+      grep: /@record/,
       use: { ...devices["Desktop Chrome"] },
     },
     {

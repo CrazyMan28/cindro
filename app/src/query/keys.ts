@@ -9,7 +9,11 @@ export const qk = {
   botPanel: (id: string) => ["panel", id] as const,
   /** The live subagents (`agents.running`); polled while shown, as Core sends no event for them (S03). */
   agents: () => ["agents"] as const,
+  /** A bot's one chat (`bots.standing`); under `bots`, kept for offline opens (S04). */
+  standing: (id: string) => ["bots", id, "standing"] as const,
   history: (sid: string) => ["history", sid] as const,
+  /** An image attachment's bytes (S04); memory only. */
+  attachment: (sid: string, fileId: string) => ["attachment", sid, fileId] as const,
   devices: () => ["devices"] as const,
   policy: () => ["policy"] as const,
   models: () => ["models"] as const,

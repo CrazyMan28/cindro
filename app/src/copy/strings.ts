@@ -196,6 +196,13 @@ export const freshness = {
   offline: (age: string) => `Offline · ${age}`,
 } as const;
 
+/** A count in a few characters: 912, 18.2k, 1.3M. */
+const short = (n: number): string => {
+  if (n < 1000) return String(n);
+  if (n < 1_000_000) return `${String(Math.round(n / 100) / 10)}k`;
+  return `${String(Math.round(n / 100_000) / 10)}M`;
+};
+
 /**
  * The places (PLAN F09): frames M1 fills in. A page claims nothing before Core has said it (X9),
  * and every empty state has one next step (DESIGN §0 rule 4).
@@ -305,8 +312,66 @@ export const pages = {
       days: (n: number) => `${String(n)} d`,
     },
   },
-  bot: { title: "Bot", lede: "This bot's chat, its work and its settings." },
-  chat: { title: "Chat", lede: "A side chat with this bot." },
+  chat: {
+    title: "Chat",
+    /** The header's line on a side chat (`/s/$sessionId`) while the bot is quiet. */
+    lede: "A side chat with this bot.",
+    log: (name: string) => `Chat with ${name}`,
+    empty: {
+      title: "Nothing here yet",
+      body: (name: string) => `${name} will show its work here.`,
+    },
+    /** Offline with no page of this chat on hand: Core hasn't said what's in it. */
+    offline: {
+      title: "Can't load this chat",
+      body: "Cindro Core isn't reachable. The chat shows once it's back.",
+    },
+    standingFailed: {
+      title: "Couldn't open this chat",
+      body: "Cindro Core didn't give this bot's chat.",
+    },
+    loadEarlier: "Load earlier",
+    loadingEarlier: "Loading earlier…",
+    stop: "Stop",
+    /** The chat's Stop, named apart from the top bar's STOP (which stops everything). */
+    stopReply: "Stop this reply",
+    stopping: "Stopping…",
+    stopped: "Stopped",
+    stoppedHere: "Stopped here",
+    stopFailed: "Couldn't stop it.",
+    sendFailed: "Couldn't send that.",
+    saveFailed: "Couldn't get that file.",
+    tryAgain: "Try again",
+    sending: "Sending…",
+    imageLoading: "Image loading",
+    cut: "Showing the first 12,000 characters. Copy gets all of it.",
+    you: "You",
+    simple: "Simple",
+    detailed: "Detailed",
+    detail: "Detail level",
+    replies: "Suggested replies",
+    model: "Model",
+    instead: (running: string, asked: string) => `Running ${running} instead of ${asked}`,
+    /** The chip's tap: why it isn't the model asked for (Core sends no reason yet). */
+    insteadWhy: (running: string, asked: string) => `Running ${running} instead of ${asked}. Cindro Core doesn't say why yet.`,
+    thinking: (secs: number) => `Thinking… ${String(secs)}s`,
+    thought: (secs: number) => `Thought for ${String(secs)}s`,
+    tool: { ok: "Done", failed: "Failed", running: "Running", args: "Args", output: "Output" },
+    usage: (input: number, output: number) => `${short(input)} in · ${short(output)} out`,
+    caughtUp: (n: number) => `Caught up · ${String(n)} new`,
+    save: "Save",
+    card: "Card",
+    diffLabel: (path: string, added: number, removed: number) => `${path}, ${String(added)} added, ${String(removed)} removed`,
+    today: {
+      title: "Today",
+      needsYou: (n: number) => `${String(n)} needs you`,
+      running: (n: number) => `${String(n)} ${n === 1 ? "task" : "tasks"} running`,
+      next: (at: string) => `next routine at ${at}`,
+      hide: "Hide today",
+      show: "Show today",
+    },
+    size: { b: (n: number) => `${String(n)} B`, kb: (n: number) => `${String(n)} KB`, mb: (n: string) => `${n} MB` },
+  },
   task: { title: "Task", lede: "Watch the work up close." },
   inbox: {
     title: "Inbox",
