@@ -1,6 +1,7 @@
 /**
  * The phone's state, reduced from inbound frames (ARCHITECTURE 4.6). Pure: every change makes
- * new objects and a frame that changes nothing returns the same state.
+ * new objects and a frame that changes nothing returns the same state. The local changes the
+ * bridges make (my own lines, listed messages, a resync after a gap) are pure functions here too.
  */
 import { CALL_STATES, knownCallState, type CallRecord, type CallState, type InFrame, type PhoneMessage } from "./frames";
 
@@ -10,6 +11,12 @@ export const TERMINAL_STATES: ReadonlySet<CallState> = new Set<CallState>(["ende
 export const isTerminal = (s: CallState): boolean => TERMINAL_STATES.has(s);
 const RINGING: ReadonlySet<CallState> = new Set<CallState>(["created", "ringing"]);
 const MAX_LINES = 200;
+/** Calls kept (live ones are never dropped; the oldest ended go first). */
+export const MAX_CALLS = 100;
+/** Messages kept, oldest dropped. */
+export const MAX_MESSAGES = 500;
+/** Screening sessions kept, oldest dropped. */
+export const MAX_SCREENING = 50;
 
 export interface CallLine {
   from: string;
@@ -45,6 +52,12 @@ export interface ScreeningSession {
 
 export type PhoneLinkState = "idle" | "connecting" | "online" | "offline";
 
+/** The hub's last `{type:"error"}`: it refused one of this client's frames (they are not correlated). */
+export interface PhoneHubError {
+  code?: string;
+  message: string;
+}
+
 export interface PhoneState {
   connection: PhoneLinkState;
   calls: Readonly<Record<string, PhoneCall>>;
@@ -55,7 +68,9 @@ export interface PhoneState {
   /** The newest call that is up (accepted and not ended). */
   active?: string;
   screening: Readonly<Record<string, ScreeningSession>>;
+  /** By id, oldest first. */
   messages: Readonly<Record<string, PhoneMessage>>;
+  lastError?: PhoneHubError;
 }
 
 export const emptyPhone = (): PhoneState => ({ connection: "idle", calls: {}, order: [], screening: {}, messages: {} });
@@ -80,8 +95,9 @@ function fromRecord(r: CallRecord, me: string): PhoneCall {
 }
 
 /** Recomputes `incoming` and `active` from the calls, newest first. */
-function derive(s: Omit<PhoneState, "incoming" | "active">): PhoneState {
+function derive(s: PhoneState): PhoneState {
   const out: PhoneState = { connection: s.connection, calls: s.calls, order: s.order, screening: s.screening, messages: s.messages };
+  if (s.lastError) out.lastError = s.lastError;
   for (let i = s.order.length - 1; i >= 0; i--) {
     const key = s.order[i];
     const c = key === undefined ? undefined : s.calls[key];
@@ -92,10 +108,32 @@ function derive(s: Omit<PhoneState, "incoming" | "active">): PhoneState {
   return out;
 }
 
-function putCall(s: PhoneState, call: PhoneCall): PhoneState {
-  const order = s.calls[call.id] ? s.order : [...s.order, call.id];
-  return derive({ ...s, calls: { ...s.calls, [call.id]: call }, order });
+/** Drops the oldest ended calls while there are more than MAX_CALLS. */
+function bound(calls: Record<string, PhoneCall>, order: string[]): { calls: Record<string, PhoneCall>; order: string[] } {
+  let extra = order.length - MAX_CALLS;
+  if (extra <= 0) return { calls, order };
+  const kept: string[] = [];
+  const next: Record<string, PhoneCall> = {};
+  for (const id of order) {
+    const c = calls[id];
+    if (!c) continue;
+    if (extra > 0 && isTerminal(c.state)) {
+      extra--;
+      continue;
+    }
+    kept.push(id);
+    next[id] = c;
+  }
+  return { calls: next, order: kept };
 }
+
+function putCall(s: PhoneState, call: PhoneCall): PhoneState {
+  const isNew = !s.calls[call.id];
+  const { calls, order } = isNew ? bound({ ...s.calls, [call.id]: call }, [...s.order, call.id]) : { calls: { ...s.calls, [call.id]: call }, order: [...s.order] };
+  return derive({ ...s, calls, order });
+}
+
+const sameCall = (a: PhoneCall, b: PhoneCall) => a.state === b.state && a.reason === b.reason;
 
 function callFrame(s: PhoneState, f: InFrame & { callId: string; call?: CallRecord | undefined }, me: string): PhoneState {
   const existing = s.calls[f.callId];
@@ -112,22 +150,67 @@ function callFrame(s: PhoneState, f: InFrame & { callId: string; call?: CallReco
   else return s;
   const next: PhoneCall = { ...base, state };
   if (record && typeof record.reason === "string") next.reason = record.reason;
-  if (existing === next) return s;
+  if (existing && sameCall(existing, next)) return s;
   return putCall(s, next);
 }
 
-function addLine(s: PhoneState, callId: string, line: CallLine, echo: boolean): PhoneState {
+function addLine(s: PhoneState, callId: string, line: CallLine): PhoneState {
   const c = s.calls[callId];
   if (!c) return s;
-  const last = c.lines.at(-1);
-  // Speech to text arrives twice (transcript_final and a call_message with source "stt").
-  if (echo && last?.from === line.from && last.text === line.text) return s;
   const lines = [...c.lines, line].slice(-MAX_LINES);
   return { ...s, calls: { ...s.calls, [callId]: { ...c, lines } } };
 }
 
+/** My own words in a call (the hub sends them only to the other side). Blank text adds nothing. */
+export function addMyLine(s: PhoneState, callId: string, me: string, text: string): PhoneState {
+  const words = text.trim();
+  return words === "" ? s : addLine(s, callId, { from: me, text: words, mine: true });
+}
+
+/** Keeps the newest `max` keys of a record (insertion order is age). */
+function newest<T>(r: Record<string, T>, max: number): Record<string, T> {
+  const keys = Object.keys(r);
+  if (keys.length <= max) return r;
+  const out: Record<string, T> = {};
+  for (const k of keys.slice(-max)) {
+    const v = r[k];
+    if (v !== undefined) out[k] = v;
+  }
+  return out;
+}
+
 function putMessage(s: PhoneState, m: PhoneMessage): PhoneState {
-  return { ...s, messages: { ...s.messages, [m.id]: { ...s.messages[m.id], ...m } } };
+  return { ...s, messages: newest({ ...s.messages, [m.id]: { ...s.messages[m.id], ...m } }, MAX_MESSAGES) };
+}
+
+/** Merges listed (or REST-returned) messages; never an event. */
+export function putMessages(s: PhoneState, list: readonly PhoneMessage[]): PhoneState {
+  return list.reduce(putMessage, s);
+}
+
+function putScreening(s: PhoneState, session: ScreeningSession): PhoneState {
+  return { ...s, screening: newest({ ...s.screening, [session.callId]: session }, MAX_SCREENING) };
+}
+
+/** The calls that are not over, oldest first (to resync after a gap). */
+export function liveCallIds(s: PhoneState): string[] {
+  return s.order.filter((id) => {
+    const c = s.calls[id];
+    return c !== undefined && !isTerminal(c.state);
+  });
+}
+
+/**
+ * Brings one call in line with the server's record after a gap (GET /api/calls/:id). A record
+ * that is over ends the call here too; `undefined` (the server has no such call) fails it.
+ */
+export function syncCall(s: PhoneState, callId: string, record: CallRecord | undefined, me: string): PhoneState {
+  const existing = s.calls[callId];
+  if (!existing || isTerminal(existing.state)) return s;
+  const state = record ? (knownCallState(record.state) ?? existing.state) : "failed";
+  if (state === existing.state) return s;
+  const base = record ? { ...fromRecord(record, me), lines: existing.lines } : existing;
+  return putCall(s, { ...base, state });
 }
 
 /** Applies one inbound frame for extension `me`. */
@@ -146,24 +229,31 @@ export function reducePhone(s: PhoneState, f: InFrame, me: string): PhoneState {
       // A dial the hub refused before any call existed names no call.
       return f.callId === undefined ? s : callFrame(s, { ...f, callId: f.callId }, me);
     case "call_message":
-      return addLine(s, f.callId, { from: f.fromExtension, text: f.content, mine: f.fromExtension === me }, f.source === "stt");
+      // Speech to text comes twice: transcript_final (kept) and a call_message with source
+      // "stt" (dropped, as Core's bridge does). Never dedupe by text: words can repeat.
+      if (f.source === "stt") return s;
+      return addLine(s, f.callId, { from: f.fromExtension, text: f.content, mine: f.fromExtension === me });
     case "transcript_final":
-      return addLine(s, f.callId, { from: f.fromExtension, text: f.text, mine: f.fromExtension === me }, true);
+      return addLine(s, f.callId, { from: f.fromExtension, text: f.text, mine: f.fromExtension === me });
+    case "error": {
+      const lastError: PhoneHubError = { message: f.message ?? f.code ?? "the phone server refused a request" };
+      if (f.code !== undefined) lastError.code = f.code;
+      return { ...s, lastError };
+    }
     case "screening_started": {
-      const session: ScreeningSession = { callId: f.callId, status: "live", lastSeq: f.seq, lines: [] };
+      const cur = s.screening[f.callId];
+      const session: ScreeningSession = cur ? { ...cur, status: "live", lastSeq: Math.max(cur.lastSeq, f.seq) } : { callId: f.callId, status: "live", lastSeq: f.seq, lines: [] };
       if (typeof f.callerNumber === "string") session.callerNumber = f.callerNumber;
-      return { ...s, screening: { ...s.screening, [f.callId]: session } };
+      return putScreening(s, session);
     }
     case "screening_update": {
       const cur = s.screening[f.callId] ?? { callId: f.callId, status: "live", lastSeq: -1, lines: [] };
       if (f.seq <= cur.lastSeq) return s;
-      const session: ScreeningSession = { ...cur, lastSeq: f.seq, lines: [...cur.lines, { seq: f.seq, speaker: f.speaker, text: f.text }] };
-      return { ...s, screening: { ...s.screening, [f.callId]: session } };
+      return putScreening(s, { ...cur, lastSeq: f.seq, lines: [...cur.lines, { seq: f.seq, speaker: f.speaker, text: f.text }] });
     }
     case "screening_ended": {
       const cur = s.screening[f.callId] ?? { callId: f.callId, status: "live", lastSeq: -1, lines: [] };
-      const session: ScreeningSession = { ...cur, lastSeq: Math.max(cur.lastSeq, f.seq), status: f.outcome === "taken_over" ? "taken_over" : "ended" };
-      return { ...s, screening: { ...s.screening, [f.callId]: session } };
+      return putScreening(s, { ...cur, lastSeq: Math.max(cur.lastSeq, f.seq), status: f.outcome === "taken_over" ? "taken_over" : "ended" });
     }
     case "message_new":
     case "message_updated":

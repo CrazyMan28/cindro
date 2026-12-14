@@ -45,24 +45,64 @@ export interface AgentPhoneClient {
   markRead(messageId: string): Promise<void>;
 }
 
-/** Codes: phone_not_configured, phone_unreachable, http_<status>, unsupported, bad_frame, bad_state. */
+/**
+ * Every code a PhoneError carries, plus `http_<status>` for a phone server REST answer:
+ * - bad_frame: this client built something the server would refuse (a blank reply, a bad frame).
+ * - bad_request: Core refused the frame (not on the phone.ws.send allow-list).
+ * - bad_state: the action does not fit the call's state.
+ * - blocked_by_phone_policy, phone_tool_error: Core's phone policy, or the phone server's tool refused.
+ * - forbidden: Core's phone.http allow-list refused the route.
+ * - offline: the device socket is down (Android).
+ * - phone_not_configured, phone_not_connected, phone_unreachable: no phone, the socket is not
+ *   up yet, or the server could not be reached.
+ * - ptt_too_long: a push to talk recording over the upload cap.
+ * - timeout, unsupported: no answer in time, or this Core or plugin lacks the method.
+ */
+export const PHONE_ERROR_CODES = [
+  "bad_frame",
+  "bad_request",
+  "bad_state",
+  "blocked_by_phone_policy",
+  "forbidden",
+  "offline",
+  "phone_not_configured",
+  "phone_not_connected",
+  "phone_tool_error",
+  "phone_unreachable",
+  "ptt_too_long",
+  "timeout",
+  "unsupported",
+] as const;
+export type PhoneErrorCode = (typeof PHONE_ERROR_CODES)[number] | `http_${string}`;
+
+const KNOWN_CODES: ReadonlySet<string> = new Set(PHONE_ERROR_CODES);
+const isKnownCode = (code: string): code is PhoneErrorCode => KNOWN_CODES.has(code) || /^http_\d{3}$/.test(code);
+
 export class PhoneError extends Error {
   override name = "PhoneError";
+  /** Set when push to talk heard words but sending them failed: the words are not lost. */
+  heard?: string;
   constructor(
-    readonly code: string,
+    readonly code: PhoneErrorCode,
     message: string,
   ) {
     super(message);
   }
 }
 
-/** Keeps a thrown error's `code` (CoreError, a plugin rejection); anything else is unreachable. */
+/**
+ * Maps any thrown error to a PhoneError with a documented code. A Core or plugin without the
+ * method is `unsupported`; an unknown code is `phone_unreachable` and the message names it.
+ */
 export function toPhoneError(e: unknown): PhoneError {
   if (e instanceof PhoneError) return e;
   if (e instanceof PhoneFrameError) return new PhoneError("bad_frame", e.message);
   const message = e instanceof Error ? e.message : String(e);
-  const code = typeof e === "object" && e !== null && "code" in e && typeof e.code === "string" ? e.code : "phone_unreachable";
-  return new PhoneError(code, message);
+  const code = typeof e === "object" && e !== null && "code" in e && typeof e.code === "string" ? e.code : undefined;
+  if (code === undefined) return new PhoneError("phone_unreachable", message);
+  if (isKnownCode(code)) return new PhoneError(code, message);
+  if (code === "unknown_method" || code === "not_implemented" || code === "unimplemented") return new PhoneError("unsupported", message);
+  return new PhoneError("phone_unreachable", `${code}: ${message}`);
 }
 
 export interface HttpReply {
@@ -83,10 +123,14 @@ export const messagesPath = (extension: string) => `/api/messages?extension=${en
 export const callPath = (callId: string, verb: "accept" | "reject" | "end") => `/api/calls/${encodeURIComponent(callId)}/${verb}`;
 export const messagePath = (messageId: string, verb: "reply" | "read") => `/api/messages/${encodeURIComponent(messageId)}/${verb}`;
 
+/** The REST reply body: trimmed text and/or the chosen option; neither is refused. */
 export function replyBody(input: ReplyInput): Record<string, string> {
   const body: Record<string, string> = {};
-  if (input.text !== undefined) body.response_text = input.text;
-  if (input.option !== undefined) body.selected_option = input.option;
+  const text = input.text?.trim() ?? "";
+  const option = input.option?.trim() ?? "";
+  if (text !== "") body.response_text = text;
+  if (option !== "") body.selected_option = option;
+  if (text === "" && option === "") throw new PhoneError("bad_frame", "a reply needs text or an option");
   return body;
 }
 
@@ -96,11 +140,13 @@ export function messageList(data: unknown): PhoneMessage[] {
   return Array.isArray(list) ? list.filter((m): m is PhoneMessage => typeof m === "object" && m !== null && typeof (m as { id?: unknown }).id === "string") : [];
 }
 
-/** State + listeners shared by both bridges. */
+/** State + listeners shared by both bridges. A listener that throws never breaks the others. */
 export class PhoneStore {
   private s: PhoneState = emptyPhone();
   private readonly stateFns = new Set<(s: PhoneState) => void>();
   private readonly frameFns = new Set<(f: InFrame) => void>();
+  /** Listener throws caught so far (a UI bug, never the phone's). */
+  listenerErrors = 0;
 
   constructor(private readonly me: string) {}
 
@@ -126,7 +172,12 @@ export class PhoneStore {
 
   ingest(f: InFrame): void {
     this.set(reducePhone(this.s, f, this.me));
-    for (const fn of [...this.frameFns]) fn(f);
+    for (const fn of [...this.frameFns]) this.call(fn, f);
+  }
+
+  /** A local change (my own line, a listed message, a resync): state listeners only, no event. */
+  update(fn: (s: PhoneState) => PhoneState): void {
+    this.set(fn(this.s));
   }
 
   setConnection(c: PhoneLinkState): void {
@@ -136,7 +187,15 @@ export class PhoneStore {
   private set(next: PhoneState): void {
     if (next === this.s) return;
     this.s = next;
-    for (const fn of [...this.stateFns]) fn(next);
+    for (const fn of [...this.stateFns]) this.call(fn, next);
+  }
+
+  private call<T>(fn: (v: T) => void, v: T): void {
+    try {
+      fn(v);
+    } catch {
+      this.listenerErrors++;
+    }
   }
 }
 
