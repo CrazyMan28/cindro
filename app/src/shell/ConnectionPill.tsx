@@ -17,6 +17,10 @@ export interface PillProps {
   onConnect?: (() => void) | undefined;
   /** Compact (the phone strip): the shorter offline line. */
   compact?: boolean;
+  /** Connected to another computer's Core (a client link): its name, said instead of "Connected". */
+  peer?: string | undefined;
+  /** The last round trip ("8 ms"), after the connected words; left out where room is short. */
+  latency?: string | undefined;
 }
 
 type Tone = keyof typeof s.dot;
@@ -53,10 +57,33 @@ function describe(p: PillProps): Described {
 
 export function ConnectionPill(props: PillProps) {
   const d = describe(props);
+  const connected = props.state === "connected";
   return (
     <div role="status" aria-live="polite" aria-label={shell.connection} className={d.action ? s.pill : `${s.pill} ${s.pillQuiet}`} data-state={props.state}>
       <span className={s.dot[d.tone]} aria-hidden="true" />
-      {d.spoken === undefined ? (
+      {connected ? (
+        <span className={s.pillText}>
+          {props.peer ? (
+            <>
+              <span className={s.srOnly}>{shell.connectedTo}</span>
+              <span>{props.peer}</span>
+            </>
+          ) : (
+            d.text
+          )}
+          {props.latency !== undefined && (
+            // Shown, not spoken: a number that changes every few seconds isn't news.
+            <>
+              <span className={s.pillSep} aria-hidden="true">
+                {" · "}
+              </span>
+              <span className={s.latency} aria-hidden="true" data-latency="">
+                {props.latency}
+              </span>
+            </>
+          )}
+        </span>
+      ) : d.spoken === undefined ? (
         <span className={s.pillText}>{d.text}</span>
       ) : (
         <>

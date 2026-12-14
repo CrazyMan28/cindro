@@ -5,6 +5,7 @@
  */
 import {
   AppWindow,
+  CircleDot,
   ChevronRight,
   Crosshair,
   Folder,
@@ -43,6 +44,8 @@ export const icons = {
   quiet: Moon,
   /** Away, travelling. */
   away: Plane,
+  /** Any other mode. */
+  mode: CircleDot,
 } as const satisfies Record<string, LucideIcon>;
 
 export type IconName = keyof typeof icons;

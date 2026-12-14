@@ -127,10 +127,22 @@ export const activity = {
 export const shell = {
   modeMinutesLeft: (label: string, n: number) => `${label} · ${String(n)} min left`,
   modeUntil: (label: string, time: string) => `${label} · until ${time}`,
+  /** The chip's short form (medium widths, the phone strip). */
+  modeMinutesShort: (label: string, n: number) => `${label} · ${String(n)}m`,
+  modeUntilShort: (label: string, time: string) => `${label} · ${time}`,
   modeChip: (text: string) => `Mode: ${text}`,
+  /** The popover's first line. */
+  modeUntilTitle: (label: string, time: string) => `${label} until ${time}`,
+  /** A mode a rule or a signal turned on, with no reason given: it isn't yours to end. */
+  modeAuto: "Cindro Core turned this on. It ends by itself.",
   modeEndNow: "End now",
+  modeEnded: (label: string) => `${label} ended`,
+  undo: "Undo",
   devices: "Devices",
+  devicesOpen: (online: number, total: number) => `Devices: ${String(online)} of ${String(total)} online`,
   deviceDot: (name: string, online: boolean) => `${name} · ${online ? "online" : "offline"}`,
+  /** Before the paired Core's name in the pill, for screen readers. */
+  connectedTo: "Connected to ",
   latencyUnder1: "<1 ms",
   latencyMs: (n: number) => `${String(n)} ms`,
   mainNav: "Main",

@@ -19,13 +19,19 @@ export function modeLabel(m: ActiveMode | undefined): string | null {
   return m.mode.charAt(0).toUpperCase() + m.mode.slice(1);
 }
 
-/** Null when hidden (normal or nothing said); a countdown in the last hour, else the end time. */
-export function modeChipText(m: ActiveMode | undefined, now: number, time: Intl.DateTimeFormat): string | null {
+/**
+ * Null when hidden (normal or nothing said); a countdown in the last hour, else the end time.
+ * `short` is the form for medium widths and the phone strip ("Focus · 42m").
+ */
+export function modeChipText(m: ActiveMode | undefined, now: number, time: Intl.DateTimeFormat, short = false): string | null {
   const label = modeLabel(m);
   if (label === null) return null;
   const until = typeof m?.until === "number" ? m.until : 0;
   const left = until - now;
   if (until <= 0 || left <= 0) return label;
-  if (left <= HOUR) return shell.modeMinutesLeft(label, Math.max(1, Math.ceil(left / MINUTE)));
-  return shell.modeUntil(label, time.format(until));
+  if (left <= HOUR) {
+    const n = Math.max(1, Math.ceil(left / MINUTE));
+    return short ? shell.modeMinutesShort(label, n) : shell.modeMinutesLeft(label, n);
+  }
+  return short ? shell.modeUntilShort(label, time.format(until)) : shell.modeUntil(label, time.format(until));
 }

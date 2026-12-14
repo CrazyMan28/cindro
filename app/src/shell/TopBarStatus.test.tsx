@@ -232,9 +232,12 @@ describe("mode chip, finished", () => {
 
   it("shows in the phone's strip, short", async () => {
     renderApp(core(focus()), { width: 412 });
-    const strip = document.querySelector('[data-region="strip"]');
-    expect(strip).not.toBeNull();
-    if (!(strip instanceof HTMLElement)) return;
+    // The router renders the frame after its first load: wait for the strip.
+    const strip = await waitFor(() => {
+      const el = document.querySelector('[data-region="strip"]');
+      if (!(el instanceof HTMLElement)) throw new Error("no strip yet");
+      return el;
+    });
     expect(await within(strip).findByRole("button", { name: /Mode: Focus · 4[12]m$/ })).toBeInTheDocument();
   });
 
