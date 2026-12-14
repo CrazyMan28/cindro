@@ -102,6 +102,17 @@ describe("a restored cache refreshes once Core is back", () => {
     await vi.waitFor(() => { expect(queryFn).toHaveBeenCalledOnce(); });
     off();
   });
+
+  it("a query the caller calls settled stays fresh (a finished setup isn't asked about at every start)", () => {
+    const a = client();
+    a.setQueryData(["onboarding"], { phase: "completed", done: true });
+    a.setQueryData(["bots"], [{ id: "exec" }]);
+    const raw = JSON.stringify({ v: 1, savedAt: 0, state: { queries: a.getQueryCache().getAll().map((q) => ({ queryKey: q.queryKey, queryHash: q.queryHash, state: q.state })), mutations: [] } });
+    const b = client();
+    restoreQueryCache(b, memoryPersistStore(raw), { now: () => 1, settled: (key) => key[0] === "onboarding" });
+    expect(b.getQueryState(["onboarding"])?.isInvalidated).toBe(false);
+    expect(b.getQueryState(["bots"])?.isInvalidated).toBe(true);
+  });
 });
 
 describe("a bad save never stops the app from starting", () => {

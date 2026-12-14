@@ -81,6 +81,8 @@ describe("app/design/gen_tokens.ts (the app's own token generator)", () => {
     expect(css).toContain("--type-body-transform: none;");
     expect(css).toContain("--type-timer-numeric: tabular-nums;");
     expect(css).toContain("--type-body-numeric: normal;");
+    expect(css).toContain("--press-scale: 0.97;");
+    expect(css).toContain("--swell-scale: 1.08;");
   });
 
   it("refuses a duration name that is not a motion number", () => {

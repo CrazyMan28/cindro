@@ -67,6 +67,21 @@ function CindroSheet({ active, compact, from, onClose, onPick }: SheetProps) {
   );
 }
 
+/**
+ * The Cindro sheet's layer, wherever `?sheet=` is set. The bars host it beside the face; a page
+ * with no bars (setup, S11) has Shell host it, so a setup card's place still opens.
+ */
+export function CindroSheetLayer({ compact, from }: { compact: boolean; from: RefObject<HTMLElement | null> }) {
+  const sheet = useUrlLayer("sheet");
+  return (
+    <LayerPortal>
+      <AnimatePresence>
+        {sheet.value && <CindroSheet key="sheet" active={sheet.value} compact={compact} from={from} onClose={sheet.close} onPick={sheet.replace} />}
+      </AnimatePresence>
+    </LayerPortal>
+  );
+}
+
 export function CindroFace({ compact }: { compact: boolean }) {
   const sheet = useUrlLayer("sheet");
   const opener = useRef<HTMLButtonElement>(null);
@@ -76,11 +91,7 @@ export function CindroFace({ compact }: { compact: boolean }) {
       <button ref={opener} type="button" className={s.faceButton} aria-label={shell.cindro} aria-haspopup="dialog" onClick={() => { sheet.open("you"); }}>
         <Face name={shell.cindro} color={CINDRO_COLOR} state="idle" size={32} />
       </button>
-      <LayerPortal>
-        <AnimatePresence>
-          {sheet.value && <CindroSheet key="sheet" active={sheet.value} compact={compact} from={opener} onClose={sheet.close} onPick={sheet.replace} />}
-        </AnimatePresence>
-      </LayerPortal>
+      <CindroSheetLayer compact={compact} from={opener} />
     </>
   );
 }

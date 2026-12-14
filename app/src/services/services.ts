@@ -86,6 +86,13 @@ function createToasts(): StoreApi<ToastStore> {
   return store;
 }
 
+/** A finished setup is final until Core says otherwise (`onboarding.changed`). */
+const setupFinished = (key: readonly unknown[], data: unknown): boolean => {
+  if (key[0] !== "onboarding" || typeof data !== "object" || data === null) return false;
+  const st = data as { done?: unknown; phase?: unknown };
+  return st.done === true || st.phase === "completed";
+};
+
 /**
  * The Query cache is restored from `persist` at once (into this client only, so making services
  * twice, as StrictMode does, leaks nothing); saving starts only with `start()`.
@@ -93,7 +100,7 @@ function createToasts(): StoreApi<ToastStore> {
 export function createServices(link: CoreLink | null, opts: { persist?: PersistStore | null } = {}): Services {
   const query = createQueryClient();
   const persist = opts.persist ?? null;
-  if (persist) restoreQueryCache(query, persist);
+  if (persist) restoreQueryCache(query, persist, { settled: setupFinished });
   const running = new Set<() => void>();
   const app = createAppStore();
   // Seeding for the link's current connection; kept across a re-run of `follow` (StrictMode).

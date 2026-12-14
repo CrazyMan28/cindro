@@ -6,7 +6,8 @@ import { Outlet } from "@tanstack/react-router";
 import { ApprovalSheet } from "../screens/overlays/ApprovalSheet";
 import { BotPanelSheet, SideSlot } from "../screens/panel/BotPanel";
 import { TeamColumn } from "../screens/panel/TeamColumn";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
+import { CindroSheetLayer } from "./CindroFace";
 import { ActivityRail } from "./ActivityRail";
 import { AskBar } from "./AskBar";
 import { BottomBar, CompactStrip } from "./BottomBar";
@@ -29,6 +30,8 @@ export function Shell() {
   useGoKeys();
   useStageRedirect();
   const [host, setHost] = useState<HTMLDivElement | null>(null);
+  const bare = l.bar === "none";
+  const pageTop = useRef<HTMLElement>(null);
   const side = useMemo(() => ({ kind: l.side, open: sideOpen, toggle: () => { setSideOpen((o) => !o); } }), [l.side, sideOpen]);
 
   return (
@@ -40,7 +43,7 @@ export function Shell() {
           <div className={s.centerWrap}>
             {l.columns.map((c) =>
               c.name === "center" ? (
-                <main key="center" className={s.column.center} style={{ width: c.width }} data-region="center">
+                <main key="center" ref={pageTop} className={s.column.center} style={{ width: c.width }} data-region="center">
                   <Outlet />
                 </main>
               ) : (
@@ -56,7 +59,9 @@ export function Shell() {
           <Toaster />
           <ApprovalSheet compact={compact} />
           <NowSheet compact={compact} sheet={l.side === "sheet"} />
-          <BotPanelSheet compact={compact} sheet={l.side === "sheet"} />
+          {/* With no bars (setup), the page itself hosts the Cindro sheet and a bot's panel as sheets. */}
+          <BotPanelSheet compact={compact || (bare && l.cls === "compact")} sheet={l.side === "sheet" || bare} />
+          {bare && <CindroSheetLayer compact={l.cls === "compact"} from={pageTop} />}
           {/* Open sheets and dialogs render here, after every bar, so they sit above them all. */}
           <div ref={setHost} data-region="layers" />
         </div>

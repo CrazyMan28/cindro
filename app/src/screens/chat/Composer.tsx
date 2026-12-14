@@ -139,7 +139,9 @@ export function Composer({ sid, botId, name, working, model, lastSeq, stop, yesN
   // Opening a place keeps the draft: the chat is still there when you come back.
   const openIntent = (i: Intent) => {
     if (i.card && onCard) {
+      // The card is the answer: the words that asked for it go, and so does the chip.
       onCard(i.card);
+      setText("");
       return;
     }
     if (i.sheet) void navigate({ to: i.to, search: { sheet: i.sheet } });

@@ -8,6 +8,8 @@ export interface CoreQueryOpts {
   refetchInterval?: number;
   /** False holds the read back (S04: until the chat knows its session). */
   when?: boolean;
+  /** How long an answer stays fresh (S11: a finished setup is asked about again only on its event). */
+  staleTime?: number | ((query: { state: { data: unknown } }) => number);
 }
 
 export function useCoreQuery<T>(key: readonly unknown[], fetch: (link: CoreLink) => Promise<T>, { when = true, ...opts }: CoreQueryOpts = {}) {

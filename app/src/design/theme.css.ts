@@ -62,6 +62,7 @@ export const vars = createGlobalThemeContract({
   type: typeVars,
   curve: { ease: "ease", out: "out", soft: "soft" },
   pressScale: "press-scale",
+  swellScale: "swell-scale",
   duration: durationVars,
   tint: map(tokens.tint, (k) => `tint-${kebab(k)}`),
   elevation: elevationVars,

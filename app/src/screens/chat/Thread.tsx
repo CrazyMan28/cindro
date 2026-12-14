@@ -188,15 +188,16 @@ function ItemView({ item, botName, sessionId, working, pending, onReply, jobIds,
       );
     case "job":
       return <JobCard item={item} jobId={jobIds.get(item.callId)} detail={detail} />;
-    case "card": {
-      const row = (
+    case "card":
+      // Setup cards resolve through the live onboarding state (SetupCardSlot), not the pure
+      // registry: they need Core's current card, its revision and the user's actions.
+      if (SETUP_CARD_TYPES.has(item.cardType)) return <SetupCardSlot cardId={item.cardId} botName={botName} />;
+      return (
         <div className={s.meta}>
           <span>{pages.chat.card}</span>
           <span className={s.mono}>{item.title || item.cardType}</span>
         </div>
       );
-      return SETUP_CARD_TYPES.has(item.cardType) ? <SetupCardSlot cardId={item.cardId} botName={botName} fallback={row} /> : row;
-    }
     case "attachment":
       return <AttachmentCard sessionId={sessionId} fileId={item.fileId} name={item.name} mime={item.mime} size={item.size} caption={item.caption} />;
     case "diff":

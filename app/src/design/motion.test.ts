@@ -42,6 +42,11 @@ describe("motion (MOTION.md §2: one set of values, everywhere)", () => {
     expect(seconds("big")).toBeCloseTo(0.42);
   });
 
+  it("has a one-second tick for countdown rings and a swell scale for a pick (S11)", () => {
+    expect(durations.tick).toBe(1000);
+    expect((tokens.motion as Record<string, unknown>).swell).toBe(1.08);
+  });
+
   it("has exactly the durations named in tokens.json, nothing more (counts and scales are not durations)", () => {
     expect(Object.keys(durations).sort()).toEqual([...tokens.durations].sort());
     expect(durations.stagger).toBe(40);

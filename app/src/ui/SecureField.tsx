@@ -4,7 +4,7 @@
  * the field is cleared at the same moment. Only its shape (how long, digits only) is reported,
  * so a form can enable its button.
  */
-import { type Ref, useImperativeHandle, useRef } from "react";
+import { type Ref, useEffect, useImperativeHandle, useRef } from "react";
 import * as s from "./ui.css";
 
 export interface SecureShape {
@@ -25,14 +25,20 @@ const DIGITS = /^\d*$/;
 /** A private key for comparing two fields without exposing either value. */
 const READ = Symbol("read");
 
-export function SecureField({ ref, label, numeric = false, disabled = false, onShape }: {
+export function SecureField({ ref, label, numeric = false, disabled = false, placeholder, onShape }: {
   ref: Ref<SecureFieldHandle>;
   label: string;
   numeric?: boolean;
   disabled?: boolean;
+  placeholder?: string;
   onShape?: (shape: SecureShape) => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
+  // Leaving with a value typed in zeroes it: nothing waits in a detached node for the GC.
+  useEffect(() => {
+    const el = input.current;
+    return () => { if (el) el.value = ""; };
+  }, []);
   const peek = useRef(() => input.current?.value ?? "");
   useImperativeHandle(ref, () => {
     const clear = () => {
@@ -61,7 +67,13 @@ export function SecureField({ ref, label, numeric = false, disabled = false, onS
       type="password"
       className={s.secure}
       aria-label={label}
-      autoComplete="off"
+      // A secret is not a login: no browser or password manager offers to keep it.
+      autoComplete="new-password"
+      name="cindro-secret"
+      data-1p-ignore=""
+      data-lpignore="true"
+      data-form-type="other"
+      placeholder={placeholder}
       spellCheck={false}
       inputMode={numeric ? "numeric" : undefined}
       disabled={disabled}

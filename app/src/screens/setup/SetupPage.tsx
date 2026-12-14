@@ -6,7 +6,7 @@
  */
 import { useNavigate } from "@tanstack/react-router";
 import { motion as m } from "motion/react";
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { BrainPickerCard } from "../../cards/BrainPickerCard";
 import { DeviceCodeCard } from "../../cards/DeviceCodeCard";
 import { SecureFieldCard } from "../../cards/SecureFieldCard";
@@ -15,23 +15,32 @@ import { motion, reduced, stagger } from "../../design/motion";
 import { vars } from "../../design/theme.css";
 import { tokens } from "../../design/tokens";
 import { Face } from "../../face/Face";
+import { Ready } from "../../routes/pages";
 import { useLiveNow } from "../../services/chat";
 import {
+  type BrainStatus,
   brainName,
+  brainStatus,
   CODE_LIFE_MS,
   copyAndOpen,
   coreWords,
   type OnboardingState,
   type Provider,
+  SETUP_FACE,
   useDeviceCode,
   useDoItNow,
   useOnboarding,
+  useRefetchWhenSaved,
   useReloadOnboarding,
   useSaveProviderKey,
   useSetupActions,
+  useTalkAbout,
 } from "../../services/onboarding";
+import { useWindowWidth } from "../../shell/hooks";
+import { sizeClass } from "../../shell/layout";
 import { useReducedMotion } from "../../shell/useReducedMotion";
 import { Skeleton } from "../../ui/Skeleton";
+import { WakeParticles } from "../wake/WakeParticles";
 import { ChatSpace } from "../chat/BotSpace";
 import * as s from "./setup.css";
 
@@ -40,33 +49,50 @@ const EXEC = "exec";
 
 export function SetupPage() {
   const st = useOnboarding();
-  const reload = useReloadOnboarding();
-  if (!st) {
-    return (
-      <div className={s.stage}>
-        <div className={s.column}><Skeleton loading onRetry={reload}>{null}</Skeleton></div>
-      </div>
-    );
-  }
+  if (!st) return <SetupLoading />;
   if (st.done === true || st.phase === "completed") return <YoureSet st={st} />;
-  if (st.phase === "suspended") return <Paused />;
+  if (st.phase === "suspended") return <Paused st={st} />;
   if (st.phase === "active") return <SetupChat st={st} />;
   return <Appearance st={st} />;
 }
 
+/** Page-shaped outlines while Core answers; with no Core at all, Ready leads to Connect. */
+function SetupLoading() {
+  const reload = useReloadOnboarding();
+  return (
+    <Ready>
+      <div className={s.stage}>
+        <div className={s.column}>
+          <Skeleton loading onRetry={reload}>{null}</Skeleton>
+        </div>
+      </div>
+    </Ready>
+  );
+}
+
 // ── the look and the brain ─────────────────────────────────────────────────
+
+/** Core starts the executive in a colour outside the palette (#E8EAED): start from the first one. */
+const startColour = (c: string): string => {
+  const hex = c.toLowerCase();
+  return PALETTE.includes(hex) ? hex : (PALETTE[0] ?? hex);
+};
+const PALETTE: readonly string[] = tokens.botPalette.map((h) => h.toLowerCase());
 
 function Appearance({ st }: { st: OnboardingState }) {
   const actions = useSetupActions();
-  const name = st.executive.name || "Cindro";
+  const reload = useReloadOnboarding();
+  const still = useReducedMotion();
+  const name = st.executive.name || t.cindro;
   const [body, setBody] = useState(st.executive.face.body || "blob");
-  const [colour, setColour] = useState((st.executive.face.colour || tokens.botPalette[0]).toLowerCase());
+  const [colour, setColour] = useState(() => startColour(st.executive.face.colour));
   const [personality, setPersonality] = useState(st.executive.personality);
   const [picked, setPicked] = useState<string | undefined>(st.selection?.provider || undefined);
-  const [fixing, setFixing] = useState<string | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
+  const brains = useRef<HTMLDivElement>(null);
   const personalityId = useId();
+  const hintId = useId();
   const provider = st.providers.find((p) => p.id === picked);
   const model = provider?.models[0];
   const canWake = provider?.available === true && model !== undefined && !busy;
@@ -74,9 +100,8 @@ function Appearance({ st }: { st: OnboardingState }) {
   const pick = (id: string) => {
     setPicked(id);
     setError(undefined);
-    const p = st.providers.find((x) => x.id === id);
-    setFixing(p && !p.available ? id : undefined);
   };
+  const another = () => { brains.current?.querySelector<HTMLElement>("[tabindex='0']")?.focus(); };
   const wake = () => {
     if (!provider || !model) return;
     setBusy(true);
@@ -87,12 +112,18 @@ function Appearance({ st }: { st: OnboardingState }) {
       .catch((e: unknown) => { setError(coreWords(e)); })
       .finally(() => { setBusy(false); });
   };
+  const look = { botName: name, botColor: colour, botBody: body };
 
   return (
     <div className={s.stage}>
       <div className={s.column}>
         <header className={s.hero}>
-          <Face name={name} body={body} color={colour} personality={personality} state={busy ? "thinking" : "idle"} size={tokens.size.facePanel} />
+          <span className={s.heroFace}>
+            {busy && !still && <WakeParticles color={colour} />}
+            <m.span layoutId={SETUP_FACE} className={s.faceSlot} animate={{ scale: busy && !still ? tokens.motion.swell : 1 }} transition={reduced(motion.big, still)}>
+              <Face name={name} body={body} color={colour} personality={personality} state={busy ? "thinking" : "idle"} size={tokens.size.facePanel} />
+            </m.span>
+          </span>
           <h1 className={s.h1}>{t.wakeTitle}</h1>
           <p className={s.lede}>{t.wakeLede}</p>
         </header>
@@ -115,31 +146,65 @@ function Appearance({ st }: { st: OnboardingState }) {
         </section>
 
         <section className={s.section}>
-          <label className={s.sectionTitle} htmlFor={personalityId}>{t.personality}</label>
-          <input id={personalityId} className={s.input} maxLength={240} value={personality} placeholder={t.personalityHint} onChange={(e) => { setPersonality(e.target.value); }} />
+          <h2 className={s.sectionTitle}><label htmlFor={personalityId}>{t.personality}</label></h2>
+          <textarea id={personalityId} className={s.textarea} rows={2} maxLength={240} value={personality} placeholder={t.personalityHint} onChange={(e) => { setPersonality(e.target.value); }} />
         </section>
 
         <section className={s.section}>
           <h2 className={s.sectionTitle}>{t.brain}</h2>
-          <BrainPickerCard providers={st.providers} picked={picked} onPick={pick} />
-          {fixing && fixing === picked && provider && <Fix provider={provider} />}
+          <BrainPickerCard providers={st.providers} picked={picked} onPick={pick} onRecheck={reload} groupRef={brains} />
+          {provider && !provider.available && <Fix key={provider.id} provider={provider} look={look} onAnother={another} onRecheck={reload} />}
         </section>
 
-        {error && <p role="alert" className={s.error}>{error}</p>}
-        <button type="button" className={s.wake} disabled={!canWake} onClick={wake}>{busy ? t.waking : t.wake(name)}</button>
+        <div className={s.wakeBar}>
+          {error && <p role="alert" className={s.error}>{error}</p>}
+          {!canWake && !busy && <p id={hintId} className={s.hint}>{t.wakeHint}</p>}
+          <button type="button" className={s.wake} disabled={!canWake} aria-describedby={!canWake && !busy ? hintId : undefined} onClick={wake}>
+            {busy ? t.waking : t.wake(name)}
+          </button>
+        </div>
       </div>
     </div>
   );
 }
 
-/** A provider that isn't ready yet, fixed in place: a ChatGPT code, a vault card, or Core's words. */
-function Fix({ provider }: { provider: Provider }) {
-  if (provider.id === "codex" || provider.id.startsWith("codex")) return <DeviceCodeSlot />;
-  if (provider.id.startsWith("api:")) return <KeySlot provider={provider} />;
-  return <p className={s.note}>{provider.status || t.claudeHere}</p>;
+interface Look {
+  botName: string;
+  botColor: string;
+  botBody: string;
 }
 
-function DeviceCodeSlot() {
+/**
+ * A brain that isn't ready yet, fixed in place with one way on (BRIEF #18): a ChatGPT code, a
+ * vault card, "Pick another brain" or "Check again". Core's own words stay under Details.
+ */
+function Fix({ provider, look, onAnother, onRecheck }: { provider: Provider; look: Look; onAnother: () => void; onRecheck: () => void }) {
+  const status = brainStatus(provider);
+  if (status.fix === "code") return <DeviceCodeSlot look={look} />;
+  if (status.fix === "key") return <KeySlot provider={provider} onRecheck={onRecheck} />;
+  return <FixNote status={status} raw={provider.status} onAnother={onAnother} onRecheck={onRecheck} />;
+}
+
+function FixNote({ status, raw, onAnother, onRecheck }: { status: BrainStatus; raw: string; onAnother: () => void; onRecheck: () => void }) {
+  return (
+    <div className={s.fixNote}>
+      <p className={s.note}>{status.long}</p>
+      {raw && (
+        <details className={s.details}>
+          <summary>{t.coreSaid}</summary>
+          <p className={s.note}>{raw}</p>
+        </details>
+      )}
+      {status.fix === "another" ? (
+        <button type="button" className={s.secondary} onClick={onAnother}>{t.anotherBrain}</button>
+      ) : (
+        <button type="button" className={s.secondary} onClick={onRecheck}>{t.checkAgain}</button>
+      )}
+    </div>
+  );
+}
+
+function DeviceCodeSlot({ look }: { look: Look }) {
   const { state, again } = useDeviceCode();
   const now = useLiveNow(state.step === "code");
   const left = state.step === "code" ? state.until - now : CODE_LIFE_MS;
@@ -148,15 +213,24 @@ function DeviceCodeSlot() {
       state={state}
       leftMs={left}
       lifeMs={CODE_LIFE_MS}
+      {...look}
+      wide
       onCopyOpen={() => { if (state.step === "code") copyAndOpen(state.code, state.url); }}
       onAgain={again}
     />
   );
 }
 
-function KeySlot({ provider }: { provider: Provider }) {
+function KeySlot({ provider, onRecheck }: { provider: Provider; onRecheck: () => void }) {
   const { state, save } = useSaveProviderKey(provider.id);
-  return <SecureFieldCard label={brainName(provider)} state={state} onSave={save} />;
+  useRefetchWhenSaved(state.step === "saved");
+  const after = brainStatus(provider);
+  return (
+    <>
+      <SecureFieldCard label={brainName(provider)} state={state} wide onSave={save} />
+      {state.step === "saved" && after.fix === "recheck" && <FixNote status={after} raw={provider.status} onAnother={onRecheck} onRecheck={onRecheck} />}
+    </>
+  );
 }
 
 interface RadioOption {
@@ -165,7 +239,7 @@ interface RadioOption {
   swatch?: string | undefined;
 }
 
-/** A row of radio buttons (arrow keys move and pick). A swatch has only its colour and a name. */
+/** A row of radio buttons (arrows, Home and End move and pick). A swatch has only its colour and a name. */
 function Radios({ label, options, value, onChange, className, itemClass }: {
   label: string;
   options: readonly RadioOption[];
@@ -174,8 +248,8 @@ function Radios({ label, options, value, onChange, className, itemClass }: {
   className: string;
   itemClass: string;
 }) {
-  const move = (from: number, by: number, el: HTMLElement) => {
-    const i = (from + by + options.length) % options.length;
+  const move = (to: number, el: HTMLElement) => {
+    const i = (to + options.length) % options.length;
     const o = options[i];
     if (!o) return;
     onChange(o.id);
@@ -196,8 +270,10 @@ function Radios({ label, options, value, onChange, className, itemClass }: {
           style={o.swatch ? { background: o.swatch } : undefined}
           onClick={() => { onChange(o.id); }}
           onKeyDown={(e) => {
-            if (e.key === "ArrowRight" || e.key === "ArrowDown") { e.preventDefault(); move(i, 1, e.currentTarget); }
-            if (e.key === "ArrowLeft" || e.key === "ArrowUp") { e.preventDefault(); move(i, -1, e.currentTarget); }
+            const to = { ArrowRight: i + 1, ArrowDown: i + 1, ArrowLeft: i - 1, ArrowUp: i - 1, Home: 0, End: options.length - 1 }[e.key];
+            if (to === undefined) return;
+            e.preventDefault();
+            move(to, e.currentTarget);
           }}
         >
           {o.swatch ? null : o.label}
@@ -218,29 +294,24 @@ const order = (objectives: Readonly<Record<string, string>>): string[] => [
 function SetupChat({ st }: { st: OnboardingState }) {
   const actions = useSetupActions();
   const navigate = useNavigate();
+  const width = useWindowWidth();
+  const compact = sizeClass(width) === "compact";
   const [error, setError] = useState<string | undefined>(undefined);
   const run = (fn: () => Promise<void>, then?: () => void) => {
     setError(undefined);
     fn().then(then, (e: unknown) => { setError(coreWords(e)); });
   };
+  const finishLater = (
+    <button type="button" className={s.quiet} onClick={() => { run(() => actions.suspend(), () => { void navigate({ to: "/home" }); }); }}>{t.finishLater}</button>
+  );
+  const done = <button type="button" className={s.secondary} disabled={st.busy === true} onClick={() => { run(() => actions.finish()); }}>{t.done}</button>;
   return (
     <div className={s.chatPage}>
-      <div className={s.bar}>
-        <ul className={s.glance} aria-label={t.glance}>
-          {order(st.objectives).map((k) => {
-            const state = st.objectives[k] ?? "open";
-            return (
-              <li key={k} className={s.glanceItem} data-state={state}>
-                <span aria-hidden="true">{state === "addressed" ? "✓" : state === "skipped" ? "–" : "○"}</span>
-                <span>{t.objectives[k] ?? k}</span>
-                <span className={s.glanceState}>{t.state[state] ?? state}</span>
-              </li>
-            );
-          })}
-        </ul>
+      <div className={s.bar} data-compact={compact}>
+        <Glance st={st} compact={compact} />
         <div className={s.barActions}>
-          <button type="button" className={s.quiet} onClick={() => { run(() => actions.suspend(), () => { void navigate({ to: "/home" }); }); }}>{t.finishLater}</button>
-          <button type="button" className={s.secondary} disabled={st.busy === true} onClick={() => { run(() => actions.finish()); }}>{t.done}</button>
+          {finishLater}
+          {done}
         </div>
       </div>
       {error && <p role="alert" className={s.error}>{error}</p>}
@@ -249,26 +320,90 @@ function SetupChat({ st }: { st: OnboardingState }) {
           <button type="button" className={s.secondary} onClick={() => { run(() => actions.retry()); }}>{t.retry}</button>
         </div>
       )}
-      <ChatSpace botId={EXEC} sessionId={st.session_id} />
+      <ChatSpace botId={EXEC} sessionId={st.session_id} stage />
     </div>
   );
 }
 
+/**
+ * What's set up so far (BRIEF §6.15): what's done as green pills, then one quiet "N to go" chip
+ * that opens the whole list. Each item puts "Let's set up …" in the setup chat's composer.
+ * On a phone: dots and the chip only.
+ */
+function Glance({ st, compact }: { st: OnboardingState; compact: boolean }) {
+  const [open, setOpen] = useState(false);
+  const listId = useId();
+  const keys = order(st.objectives);
+  const stateOf = (k: string) => st.objectives[k] ?? "open";
+  const done = keys.filter((k) => stateOf(k) === "addressed");
+  const left = keys.length - done.length;
+  const talk = useTalkAbout(st.session_id);
+  return (
+    <nav className={s.glance} aria-label={t.glance}>
+      {compact ? (
+        <span className={s.dots} aria-hidden="true">
+          {keys.map((k) => <span key={k} className={s.dot} data-state={stateOf(k)} />)}
+        </span>
+      ) : (
+        done.map((k) => (
+          <button key={k} type="button" className={s.glanceDone} onClick={() => { talk(k); }}>
+            <span aria-hidden="true">{t.marks.done}</span>
+            {t.objectives[k] ?? k}
+          </button>
+        ))
+      )}
+      <button type="button" className={s.glanceLeft} aria-expanded={open} aria-controls={listId} onClick={() => { setOpen((o) => !o); }}>
+        {left > 0 ? t.toGo(left) : t.allDone}
+      </button>
+      {open && (
+        <ul id={listId} className={s.glancePop} aria-label={t.glanceAll}>
+          {keys.map((k) => (
+            <li key={k}>
+              <button type="button" className={s.glanceItem} data-state={stateOf(k)} onClick={() => { setOpen(false); talk(k); }}>
+                <Tick state={stateOf(k)} />
+                <span>{t.objectives[k] ?? k}</span>
+                <span className={s.glanceState}>{t.state[stateOf(k)] ?? stateOf(k)}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </nav>
+  );
+}
+
+/** ✓ done, – skipped, and an open ring drawn in CSS (DESIGN §4.5). */
+function Tick({ state }: { state: string }) {
+  if (state === "addressed") return <span className={s.tickDone} aria-hidden="true">{t.marks.done}</span>;
+  if (state === "skipped") return <span className={s.tickSkipped} aria-hidden="true">{t.marks.skipped}</span>;
+  return <span className={s.ring} aria-hidden="true" />;
+}
+
 // ── paused ─────────────────────────────────────────────────────────────────
 
-function Paused() {
+function Paused({ st }: { st: OnboardingState }) {
   const actions = useSetupActions();
   const navigate = useNavigate();
   const [error, setError] = useState<string | undefined>(undefined);
+  const name = st.executive.name || t.cindro;
+  const keys = order(st.objectives);
+  const done = keys.filter((k) => st.objectives[k] === "addressed");
   return (
-    <div className={s.stage}>
+    <div className={s.stageCentred}>
       <div className={s.column}>
         <header className={s.hero}>
+          <Face name={name} body={st.executive.face.body || "blob"} color={startColour(st.executive.face.colour)} state="sleeping" size={tokens.size.facePanel} />
           <h1 className={s.h1}>{t.pausedTitle}</h1>
           <p className={s.lede}>{t.pausedLede}</p>
+          <p className={s.progress}>{t.progress(done.length, keys.length)}</p>
+          {done.length > 0 && (
+            <ul className={s.pills} aria-label={t.setList}>
+              {done.map((k) => <li key={k} className={s.donePill}><span aria-hidden="true">{t.marks.done}</span>{t.objectives[k] ?? k}</li>)}
+            </ul>
+          )}
         </header>
         {error && <p role="alert" className={s.error}>{error}</p>}
-        <div className={s.next}>
+        <div className={s.stack}>
           <button type="button" className={s.wake} onClick={() => { actions.resume().catch((e: unknown) => { setError(coreWords(e)); }); }}>{t.resume}</button>
           <button type="button" className={s.quiet} onClick={() => { void navigate({ to: "/home" }); }}>{t.goHome}</button>
         </div>
@@ -283,42 +418,62 @@ function YoureSet({ st }: { st: OnboardingState }) {
   const navigate = useNavigate();
   const doItNow = useDoItNow();
   const still = useReducedMotion();
-  const name = st.executive.name || "Cindro";
+  const name = st.executive.name || t.cindro;
+  const keys = order(st.objectives);
+  const done = keys.filter((k) => st.objectives[k] === "addressed").length;
   return (
     <div className={s.stage}>
       <div className={s.column}>
         <header className={s.hero}>
-          <Face name={name} body={st.executive.face.body || "blob"} color={st.executive.face.colour || tokens.botPalette[0]} state="happy" size={tokens.size.facePanel} />
+          <Face name={name} body={st.executive.face.body || "blob"} color={startColour(st.executive.face.colour)} state="happy" size={tokens.size.facePanel} />
           <h1 className={s.h1}>{t.setTitle}</h1>
-          <p className={s.lede}>{t.setLede}</p>
+          <p className={s.lede}>{done > 0 ? t.setLede(name) : t.setNone}</p>
         </header>
         <ul className={s.list} aria-label={t.setList}>
-          {order(st.objectives).map((k, i) => {
+          {keys.map((k, i) => {
             const state = st.objectives[k] ?? "open";
             const label = t.objectives[k] ?? k;
+            const inner = (
+              <>
+                <m.span
+                  className={s.tickSlot}
+                  initial={{ scale: still ? 1 : 0, opacity: still ? 0 : 1 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  transition={{ ...reduced(motion.land, still), delay: still ? 0 : stagger(i + 1) }}
+                >
+                  <Tick state={state} />
+                </m.span>
+                <span className={s.rowLabel}>{label}</span>
+              </>
+            );
             return (
               <m.li
                 key={k}
-                className={s.row}
+                className={s.rowItem}
                 data-state={state}
                 initial={{ opacity: 0, x: still ? 0 : -tokens.space.s3 }}
                 animate={{ opacity: 1, x: 0 }}
                 transition={{ ...reduced(motion.land, still), delay: still ? 0 : stagger(i) }}
               >
-                <span className={s.tick} aria-hidden="true">{state === "addressed" ? "✓" : "–"}</span>
-                <span className={s.rowLabel}>{label}</span>
                 {state === "addressed" ? (
-                  <span className={s.rowState}>{t.state.addressed}</span>
+                  <div className={s.row}>
+                    {inner}
+                    <span className={s.rowState}>{t.state.addressed}</span>
+                  </div>
                 ) : (
-                  <button type="button" className={s.quiet} onClick={() => { doItNow(label); }}>{t.doItNow}</button>
+                  <button type="button" className={s.rowButton} aria-label={t.doItNowFor(label)} onClick={() => { doItNow(k); }}>
+                    {inner}
+                    <span className={s.rowState}>{t.doItNow}</span>
+                    <span className={s.chevron} aria-hidden="true">{t.marks.more}</span>
+                  </button>
                 )}
               </m.li>
             );
           })}
         </ul>
         <div className={s.next}>
+          <button type="button" className={s.wake} onClick={() => { void navigate({ to: "/team/$botId", params: { botId: EXEC } }); }}>{t.startTask}</button>
           <button type="button" className={s.secondary} onClick={() => { void navigate({ to: "/home" }); }}>{t.showAround}</button>
-          <button type="button" className={s.secondary} onClick={() => { void navigate({ to: "/team/$botId", params: { botId: EXEC } }); }}>{t.startTask}</button>
         </div>
       </div>
     </div>

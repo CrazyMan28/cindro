@@ -72,7 +72,8 @@ export const save = style({
 
 // ── S06: approvals, questions, ghosts and the fallback notice ────────────────
 
-const askBase = {
+/** The paper card every ask and setup card shares (S06, S11). */
+export const cardShell = {
   display: "flex",
   flexDirection: "column",
   gap: vars.space.s3,
@@ -84,6 +85,7 @@ const askBase = {
   background: vars.color.s1,
   boxShadow: vars.elevation.e1.shadow,
 } as const;
+const askBase = cardShell;
 
 /** An approval: the amber edge says "waiting on you" (BRIEF §1). */
 export const approval = style({

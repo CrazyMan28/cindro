@@ -389,7 +389,9 @@ export const tokens = {
   "undoHold": 6000,
   "copied": 1500,
   "shimmer": 1600,
+  "tick": 1000,
   "pressScale": 0.97,
+  "swell": 1.08,
   "approveSquish": 0.96,
   "hoverLift": 1,
   "nudge": 2,
@@ -420,7 +422,8 @@ export const tokens = {
   "doneHold",
   "undoHold",
   "copied",
-  "shimmer"
+  "shimmer",
+  "tick"
  ],
  "springs": {
   "card": {

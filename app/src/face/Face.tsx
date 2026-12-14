@@ -416,6 +416,7 @@ export function Face({ name, body = "blob", color, personality, state, activity,
       height={size}
       data-bot-id={botId}
       data-state={state}
+      data-body={body}
       data-expr={expr}
       data-motion={still ? "still" : "live"}
       style={{ [s.tempo.slice(4, -1)]: String(p.tempo) }}

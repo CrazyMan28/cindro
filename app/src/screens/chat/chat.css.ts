@@ -547,4 +547,10 @@ export const statusLine = style({
 });
 
 /** S11: a setup card the chat shows itself (the pair card), just above the composer. */
-export const cardDock = style({ flex: "none", display: "flex", justifyContent: "center", padding: `${vars.space.s2} ${vars.space.s5}` });
+/** A card a chat puts up on an intent (S11): left-aligned like every other card in the thread. */
+export const cardDock = style({ flex: "none", display: "flex", justifyContent: "flex-start", padding: `${vars.space.s2} ${vars.space.s5}` });
+/** The setup chat's face: the shared element Wake's face glides into. */
+export const stageFace = style({ display: "inline-grid", flexShrink: 0 });
+
+/** A setup card from a part of setup that's over: one quiet line, nothing to press (S11 M6). */
+export const leftOver = style({ margin: 0, color: vars.color.faint, fontSize: vars.type.small.size, lineHeight: vars.type.small.line });

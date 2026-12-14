@@ -292,7 +292,9 @@
   --dur-undo-hold: 6000ms;
   --dur-copied: 1500ms;
   --dur-shimmer: 1600ms;
+  --dur-tick: 1000ms;
   --press-scale: 0.97;
+  --swell-scale: 1.08;
   --tint-scrim: 0.55;
   --tint-blur: 14px;
   --e0-bg: var(--bg);

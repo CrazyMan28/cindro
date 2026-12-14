@@ -47,16 +47,26 @@ export function adoptDraft(pending: string, sid: string | undefined): void {
 }
 
 /**
- * A chat's draft before and after its session is known: the early words (under `early`) stay on
- * screen until they move to the session, so nothing flickers or is lost (S11).
+ * A chat's draft before and after its session is known (S11). Words typed (or put there by "Do
+ * it now") before the session was known stay under `early` and are what the field shows; the
+ * first edit once the session is known moves them to the session. Reading never writes: nothing
+ * moves in a render or an effect.
  */
 export function useChatDraft(sid: string | undefined, early: string): [string, (text: string) => void] {
   const pending = useSyncExternalStore(subscribeDrafts, () => (drafts.get(early) ?? ""));
   const own = useSyncExternalStore(subscribeDrafts, () => (sid ? (drafts.get(sid) ?? "") : ""));
-  const key = sid && !pending ? sid : early;
-  useEffect(() => { adoptDraft(early, sid); }, [early, sid]);
-  const set = useCallback((next: string) => { setDraft(key, next); }, [key]);
-  return [key === early ? pending : own, set];
+  const set = useCallback(
+    (next: string) => {
+      if (!sid) {
+        setDraft(early, next);
+        return;
+      }
+      drafts.delete(early);
+      setDraft(sid, next);
+    },
+    [sid, early],
+  );
+  return [pending || own, set];
 }
 
 function subscribeDrafts(on: () => void): () => void {

@@ -5,8 +5,10 @@
  * with this chat's Stop beside Send) sits under it.
  */
 import { useParams } from "@tanstack/react-router";
+import { motion as m } from "motion/react";
 import { useMemo, useState } from "react";
-import { pages, panel as panelWords } from "../../copy/strings";
+import { pages, panel as panelWords, setup as setupWords } from "../../copy/strings";
+import { motion, reduced } from "../../design/motion";
 import { tokens } from "../../design/tokens";
 import { Face } from "../../face/Face";
 import { clientFaceState } from "../../face/faceState";
@@ -25,9 +27,11 @@ import {
   useThreadFeed,
 } from "../../services/chat";
 import { useBubbles, useSendMessage } from "../../services/composer";
-import { useOpenSetupPlace } from "../../services/onboarding";
+import { SETUP_FACE, useOpenSetupPlace } from "../../services/onboarding";
 import { useConnection, useReadiness } from "../../services/services";
 import { useSide } from "../../shell/side";
+import { useReducedMotion } from "../../shell/useReducedMotion";
+import { srOnly } from "../../ui/ui.css";
 import { useUrlLayer } from "../../shell/urlLayer";
 import * as s from "./chat.css";
 import { Composer } from "./Composer";
@@ -51,8 +55,12 @@ export function BotSpace() {
 /** The pair card a chat shows on the "set up my phone" intent (S11): a local card, not Core's. */
 const PAIR_CARD = { id: "local:pair", kind: "pair", status: "pending", revision: 1 } as const;
 
-/** One chat: header, thread, status line and composer. The setup page shows the setup session in it. */
-export function ChatSpace({ botId, sessionId }: { botId: string; sessionId: string | undefined }) {
+/**
+ * One chat: header, thread, status line and composer. The setup page shows the setup session in
+ * it as a `stage`: the face it woke with glides into the header, the line says what's happening,
+ * and the Today strip, the model and Simple/Detailed stay out of the first run (BRIEF rule 4).
+ */
+export function ChatSpace({ botId, sessionId, stage = false }: { botId: string; sessionId: string | undefined; stage?: boolean }) {
   const row = useBotRows()?.find((r) => r.id === botId);
   const name = row?.name ?? botId;
   const sid = useChatSession(botId, sessionId);
@@ -84,7 +92,9 @@ export function ChatSpace({ botId, sessionId }: { botId: string; sessionId: stri
   const openPlace = useOpenSetupPlace();
   const side = useSide();
   const panelSheet = useUrlLayer("panel");
-  const face = <Face name={name} {...(row?.body ? { body: row.body } : {})} color={row?.color ?? tokens.color.mut} state={faceState} activity={activity.text} size={tokens.size.faceRow} botId={botId} />;
+  const still = useReducedMotion();
+  const bare = <Face name={name} {...(row?.body ? { body: row.body } : {})} color={row?.color ?? tokens.color.mut} state={faceState} activity={activity.text} size={tokens.size.faceRow} botId={botId} />;
+  const face = stage ? <m.span layoutId={SETUP_FACE} className={s.stageFace} transition={reduced(motion.big, still)}>{bare}</m.span> : bare;
   return (
     <div className={s.space}>
       <header className={s.head}>
@@ -94,10 +104,10 @@ export function ChatSpace({ botId, sessionId }: { botId: string; sessionId: stri
           </button>
         ) : face}
         <div className={s.who}>
-          <h1 className={s.name}>{name}</h1>
-          <span className={s.line}>{activity.text || t.lede}</span>
+          <h1 className={s.name}>{stage && <span className={srOnly}>{`${setupWords.settingUp} `}</span>}{name}</h1>
+          <span className={s.line}>{stage ? setupWords.chatLede : activity.text || t.lede}</span>
         </div>
-        <div className={s.tools}>
+        {!stage && <div className={s.tools}>
           <ModelChip model={model.model} instead={model.instead} />
           <button
             type="button"
@@ -109,9 +119,9 @@ export function ChatSpace({ botId, sessionId }: { botId: string; sessionId: stri
             <span className={s.track}><span className={s.knob} /></span>
             {t.detailed}
           </button>
-        </div>
+        </div>}
       </header>
-      {isExec && <TodayStrip />}
+      {isExec && !stage && <TodayStrip />}
       <Thread
         sessionId={sid}
         botName={name}
@@ -131,9 +141,9 @@ export function ChatSpace({ botId, sessionId }: { botId: string; sessionId: stri
         caughtUp={caughtUp}
       />
       {pair && (
-        <div className={s.cardDock}>
-          <SetupCard card={PAIR_CARD} botName={name} {...(row?.color ? { botColor: row.color } : {})} onApply={() => undefined} onLater={() => { setPair(false); }} onOpenPlace={openPlace} />
-        </div>
+        <m.div className={s.cardDock} initial={{ opacity: 0, y: still ? 0 : tokens.space.s4 }} animate={{ opacity: 1, y: 0 }} transition={reduced(motion.card, still)}>
+          <SetupCard card={PAIR_CARD} botName={name} {...(row?.color ? { botColor: row.color } : {})} {...(row?.body ? { botBody: row.body } : {})} onApply={() => undefined} onSkip={() => { setPair(false); }} onOpenPlace={openPlace} />
+        </m.div>
       )}
       <StatusLine botId={botId} name={name} />
       <Composer sid={sid} botId={botId} name={name} working={working} model={model.model} lastSeq={lastSeq} stop={stop} yesNo={yesNo} onCard={() => { setPair(true); }} />

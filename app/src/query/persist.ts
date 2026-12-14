@@ -143,7 +143,16 @@ const quietly = (fn: () => void) => {
   }
 };
 
-export function restoreQueryCache(client: QueryClient, store: PersistStore, opts: { now?: () => number } = {}): { restored: number } {
+export interface RestoreOpts {
+  now?: () => number;
+  /**
+   * A restored query this says is final keeps its freshness (its own staleTime decides): a
+   * finished setup isn't asked about at every start (S11). Every other one is marked stale.
+   */
+  settled?: (queryKey: readonly unknown[], data: unknown) => boolean;
+}
+
+export function restoreQueryCache(client: QueryClient, store: PersistStore, opts: RestoreOpts = {}): { restored: number } {
   const now = opts.now ?? Date.now;
   try {
     const raw = store.load();
@@ -157,7 +166,10 @@ export function restoreQueryCache(client: QueryClient, store: PersistStore, opts
     hydrate(client, { queries, mutations: [] });
     // A restored view is from an earlier run: stale, so the first screen that reads it refetches
     // (staleTime is Infinity and the first connect invalidates nothing, F08).
-    for (const q of queries) void client.invalidateQueries({ queryKey: q.queryKey, exact: true, refetchType: "none" });
+    for (const q of queries) {
+      if (opts.settled?.(q.queryKey, q.state.data) === true) continue;
+      void client.invalidateQueries({ queryKey: q.queryKey, exact: true, refetchType: "none" });
+    }
     return { restored: queries.length };
   } catch {
     quietly(() => { store.clear(); });
