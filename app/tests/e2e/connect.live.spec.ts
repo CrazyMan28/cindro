@@ -44,7 +44,10 @@ test("@live pairs with a minted code, saves what bots may use, and runs on the p
   await files.click();
   await main.getByRole("button", { name: "Save" }).click();
   await expect(page).toHaveURL(/\/home$/, { timeout: 20_000 });
-  await expect(page.getByRole("status", { name: "Connection" })).toContainText("Connected", { timeout: 20_000 });
+  // On the paired Core the pill names it, with the round trip of a real ping (PLAN S01).
+  const overview = (await call("devices.overview")) as { server: { name: string } };
+  const name = overview.server.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  await expect(page.getByRole("status", { name: "Connection" })).toHaveText(new RegExp(`Connected to ${name} · (<1|\\d+) ms$`), { timeout: 20_000 });
 
   const id = dev.deviceId();
   expect(id).toBeTruthy();

@@ -29,7 +29,7 @@ export interface PairFake {
   lendSets: unknown[];
 }
 
-export function pairFake(opts: { saved?: { host: string; deviceId: string } | null } = {}): PairFake {
+export function pairFake(opts: { saved?: { host: string; deviceId: string } | null; answers?: Record<string, unknown> } = {}): PairFake {
   let shim: Shim | undefined;
   let saved = opts.saved ?? null;
   const lendSets: unknown[] = [];
@@ -51,7 +51,7 @@ export function pairFake(opts: { saved?: { host: string; deviceId: string } | nu
           return { lend: PAIR_LEND };
         }
         if (method === "session.subscribe") return { subscribed: (args.params as { session_ids?: unknown } | undefined)?.session_ids ?? [] };
-        return ANSWERS[method] ?? {};
+        return opts.answers?.[method] ?? ANSWERS[method] ?? {};
       }
       default:
         return noLocalCore(cmd);
