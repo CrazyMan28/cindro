@@ -6,7 +6,7 @@ import * as s from "./chat.css";
 
 const at = (t: number) => new Date(t).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
-/** The executive's chat only: what needs you, the next routine and the work running. */
+/** The executive's chat only: what needs you, the next routine and the work running (left out when nothing runs). */
 export function TodayStrip() {
   const [collapsed, toggle] = useTodayCollapsed();
   const needs = useNeedsYou();
@@ -20,7 +20,7 @@ export function TodayStrip() {
         <span className={s.todayLine}>
           {needs > 0 && <span className={s.todayNeeds}>{t.needsYou(needs)}</span>}
           {next && <span>{t.next(at(next.at))}</span>}
-          <span>{t.running(running)}</span>
+          {running > 0 && <span>{t.running(running)}</span>}
         </span>
       )}
       <button type="button" className={s.todayToggle} aria-expanded={!collapsed} onClick={toggle}>
