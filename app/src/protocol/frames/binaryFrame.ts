@@ -28,7 +28,8 @@ export type FrameError = "short" | "header_size" | "truncated" | "header_json" |
 
 export type SplitResult = { ok: true; frame: BinaryFrame } | { ok: false; error: FrameError };
 
-const decoder = new TextDecoder();
+/** Fatal, as Rust's serde_json is: a header that is not UTF-8 is `header_json`, not repaired. */
+const decoder = new TextDecoder("utf-8", { fatal: true });
 const encoder = new TextEncoder();
 const fail = (error: FrameError): SplitResult => ({ ok: false, error });
 const nonEmpty = (v: unknown): v is string => typeof v === "string" && v.length > 0;
@@ -78,27 +79,29 @@ export type BitmapFactory = (blob: Blob) => Promise<ImageBitmap>;
 export type DecodedFrame = ImageBitmap | VideoFrame;
 
 /** The webview's ImageDecoder, if it has one (Chromium does; WebKitGTK may not). */
-const nativeDecoder: typeof ImageDecoder | undefined = "ImageDecoder" in globalThis ? ImageDecoder : undefined;
+const nativeDecoder: typeof ImageDecoder | null = "ImageDecoder" in globalThis ? ImageDecoder : null;
 
 /**
  * Decodes the frame's JPEG off the main thread. ImageDecoder is about twice as fast as
- * createImageBitmap for a 1920 px frame; where it is missing or fails, createImageBitmap does it.
+ * createImageBitmap for a 1920 px frame; where it is missing, cannot be made or fails,
+ * createImageBitmap does it. `Decoder: null` goes straight to createImageBitmap.
  */
 export async function decodeFrame(
   frame: BinaryFrame,
   create: BitmapFactory = (b) => createImageBitmap(b),
-  Decoder: typeof ImageDecoder | undefined = nativeDecoder,
+  Decoder: typeof ImageDecoder | null = nativeDecoder,
 ): Promise<DecodedFrame> {
   // Copies into a plain ArrayBuffer: neither a Blob part nor a decoder's data may be a view into
   // a SharedArrayBuffer, and the decoder may detach what it is given.
   if (Decoder) {
-    const d = new Decoder({ data: frame.image.slice(), type: "image/jpeg" });
+    let d: ImageDecoder | undefined;
     try {
+      d = new Decoder({ data: frame.image.slice(), type: "image/jpeg" });
       return (await d.decode()).image;
     } catch {
       // Falls through to createImageBitmap.
     } finally {
-      d.close();
+      d?.close();
     }
   }
   return create(new Blob([frame.image.slice()], { type: "image/jpeg" }));

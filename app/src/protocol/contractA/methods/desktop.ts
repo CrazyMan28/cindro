@@ -1,6 +1,8 @@
 /**
- * Desktop viewing (F12; daemon ControlServer::handleDesktopWatch). A watch makes Core send
- * binary `desktop.frame`s (src/protocol/frames); Core clamps the width (thumb ≤ 320, live ≤ 1920).
+ * Desktop viewing (F12; daemon ControlServer::dispatchDesktopRelay). A watch makes Core send
+ * binary `desktop.frame`s (src/protocol/frames); Core clamps the width (thumb 96–320, live
+ * 96–1920) and answers the width it granted. `up:false` means the desktop is asleep: the watch
+ * stands, and frames start when it wakes.
  */
 import { z } from "zod";
 import { defineMethod } from "../registry";

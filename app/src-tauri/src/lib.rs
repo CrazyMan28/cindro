@@ -139,6 +139,16 @@ pub fn run() {
             app.manage(Arc::new(link::tauri_cmds::FrameChannels::default()));
             Ok(())
         })
+        // F12: a window that goes away lets go of the link (and its desktop watches at Core).
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Destroyed = event {
+                let app = window.app_handle().clone();
+                let label = window.label().to_string();
+                tauri::async_runtime::spawn(async move {
+                    link::tauri_cmds::window_closed(&app, &label).await;
+                });
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             link::tauri_cmds::link_connect,
             link::tauri_cmds::link_call,
@@ -149,6 +159,7 @@ pub fn run() {
             link::tauri_cmds::link_outbox_retry,
             link::tauri_cmds::link_outbox_discard,
             link::tauri_cmds::link_frames,
+            link::tauri_cmds::link_frames_ack,
             link::device_cmds::device_pair,
             link::device_cmds::device_connect,
             link::device_cmds::device_call,

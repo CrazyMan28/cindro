@@ -14,6 +14,7 @@ fn main() {
             "link_outbox_retry",
             "link_outbox_discard",
             "link_frames",
+            "link_frames_ack",
             "device_pair",
             "device_connect",
             "device_call",

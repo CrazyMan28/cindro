@@ -21,6 +21,7 @@
     "want": { "ok": false, "error": "truncated" } },
   { "name": "header is not JSON", "headerText": "not json", "imageLen": 4, "want": { "ok": false, "error": "header_json" } },
   { "name": "header is a JSON array", "headerText": "[1,2]", "imageLen": 4, "want": { "ok": false, "error": "header_json" } },
+  { "name": "header is not valid UTF-8 (a 0xff byte in watch_id)", "hex": "0000003b7b2274223a226465736b746f702e6672616d65222c2277617463685f6964223a2277ff222c226465736b5f6964223a2264222c226c656e223a327dffd8", "want": { "ok": false, "error": "header_json" } },
   { "name": "unknown t", "header": { "t": "audio.frame", "len": 4 }, "imageLen": 4, "want": { "ok": false, "error": "kind" } },
   { "name": "no t", "header": { "len": 4 }, "imageLen": 4, "want": { "ok": false, "error": "kind" } },
   { "name": "len is not the image size", "header": { "t": "desktop.frame", "watch_id": "w1", "desk_id": "d", "len": 5 }, "imageLen": 4,

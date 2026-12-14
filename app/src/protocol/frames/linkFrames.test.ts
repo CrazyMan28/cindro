@@ -82,4 +82,16 @@ describe("TauriLink frames", () => {
     expect(got.diags).toContainEqual({ kind: "frame_dropped", reason: "header_size" });
     link.close();
   });
+
+  it("acks every message it reads from the channel, so Rust sends the next", async () => {
+    const core = new FakeCore();
+    const ipc = fakeTauri(core);
+    const link = new TauriLink(ipc);
+    await link.connect();
+    core.pushFrame(good());
+    core.pushFrame(bad());
+    core.pushFrame(good());
+    expect(ipc.invoked().filter((c) => c === "link_frames_ack")).toHaveLength(3);
+    link.close();
+  });
 });

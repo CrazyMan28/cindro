@@ -158,3 +158,57 @@ async fn the_control_connection_hands_on_good_frames_and_counts_bad_ones() {
     }
     assert_eq!(conn.dropped_frames(), 1);
 }
+
+/// Sends `n` good frames (watch_id f0, f1, …) as soon as a client connects.
+async fn burst_server(n: usize) -> String {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((s, _)) = l.accept().await {
+            tokio::spawn(async move {
+                let mut ws = tokio_tungstenite::accept_async(s).await.unwrap();
+                for i in 0..n {
+                    let f = frame(
+                        json!({"t":"desktop.frame","watch_id":format!("f{i}"),"desk_id":"d1"}),
+                        &fake_jpeg(64),
+                    );
+                    ws.send(Message::binary(f)).await.ok();
+                }
+                while let Some(Ok(_)) = ws.next().await {}
+            });
+        }
+    });
+    format!("ws://{addr}/control/ws?token=t")
+}
+
+/// A newer frame replaces an older one on screen, so a reader that falls behind loses the
+/// oldest frames (counted), never the newest.
+#[tokio::test]
+async fn a_slow_reader_loses_the_oldest_frames_not_the_newest() {
+    let url = burst_server(10).await;
+    let (conn, _events) = ControlConn::connect(&url).await.unwrap();
+    let end = std::time::Instant::now() + Duration::from_secs(3);
+    while conn.dropped_frames() < 6 {
+        assert!(std::time::Instant::now() < end, "all ten frames arrive");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let mut frames = conn.frames().unwrap();
+    let mut got = Vec::new();
+    while got.len() < 4 {
+        let f = tokio::time::timeout(Duration::from_secs(2), frames.recv())
+            .await
+            .expect("a frame in time")
+            .expect("open");
+        match split_binary(&f).unwrap().kind {
+            BinaryKind::Desktop { watch_id, .. } => got.push(watch_id),
+            k => panic!("unexpected {k:?}"),
+        }
+    }
+    assert_eq!(got, vec!["f6", "f7", "f8", "f9"]);
+    assert_eq!(conn.dropped_frames(), 6);
+    conn.close().await;
+    let next = tokio::time::timeout(Duration::from_secs(2), frames.recv())
+        .await
+        .expect("the reader ends with the connection");
+    assert_eq!(next, None);
+}

@@ -2,15 +2,17 @@
 //! app-wide [`Link`]. Rust owns the socket and the admin key; the webview gets results, events
 //! (`link://event`) and typed link states (`link://state`, `{state, retryInMs?, attempt?}`) only.
 //! F06: `link_send`, `link_watch` and the outbox commands; `link://outbox` carries its items.
-//! F12: `link_frames` gives Rust a window's Tauri `Channel`; binary frames go down it unchanged.
+//! F12: `link_frames` gives Rust a window's Tauri `Channel`; binary frames go down it unchanged,
+//! at most `WINDOW_CREDIT` unread, and `link_frames_ack` says one was read.
 
-use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use serde_json::Value;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Emitter as _, Manager as _, Runtime, State, Window};
 
+use super::frame_router::{FrameRouter, FrameSink};
 use super::manager::{Emitter, Link, LinkErr, SendOutcome, StatePayload};
 use super::outbox::{OutboxItem, OutboxMessage};
 
@@ -18,7 +20,7 @@ pub const EVENT: &str = "link://event";
 pub const STATE: &str = "link://state";
 pub const OUTBOX: &str = "link://outbox";
 /// The commands build.rs declares and capabilities/main.json grants.
-pub const COMMANDS: [&str; 9] = [
+pub const COMMANDS: [&str; 10] = [
     "link_connect",
     "link_call",
     "link_close",
@@ -28,39 +30,19 @@ pub const COMMANDS: [&str; 9] = [
     "link_outbox_retry",
     "link_outbox_discard",
     "link_frames",
+    "link_frames_ack",
 ];
 
-/// F12: each window's frame channel (`link_frames`), by window label.
-#[derive(Default)]
-pub struct FrameChannels(Mutex<HashMap<String, Channel<InvokeResponseBody>>>);
-
-impl FrameChannels {
-    fn set(&self, label: &str, channel: Channel<InvokeResponseBody>) {
-        if let Ok(mut m) = self.0.lock() {
-            m.insert(label.to_string(), channel);
-        }
-    }
-    fn drop_window(&self, label: &str) {
-        if let Ok(mut m) = self.0.lock() {
-            m.remove(label);
-        }
-    }
-    /// Sends to one window, or to every window with a channel. A channel whose window is gone
-    /// fails to send and is forgotten.
-    fn send(&self, to: Option<&str>, bytes: &[u8]) {
-        let Ok(mut m) = self.0.lock() else { return };
-        let labels: Vec<String> = match to {
-            Some(l) => vec![l.to_string()],
-            None => m.keys().cloned().collect(),
-        };
-        for label in labels {
-            let Some(ch) = m.get(&label) else { continue };
-            if ch.send(InvokeResponseBody::Raw(bytes.to_vec())).is_err() {
-                m.remove(&label);
-            }
-        }
+impl FrameSink for Channel<InvokeResponseBody> {
+    /// Tauri answers Ok even for a webview that is gone (above 1 KiB it queues the bytes for a
+    /// fetch that never comes); the window's Destroyed event drops its channel (`window_closed`).
+    fn send(&self, bytes: &[u8]) -> bool {
+        Channel::send(self, InvokeResponseBody::Raw(bytes.to_vec())).is_ok()
     }
 }
+
+/// F12: each window's frame channel (`link_frames`), behind a credit (`link_frames_ack`).
+pub type FrameChannels = FrameRouter<Channel<InvokeResponseBody>>;
 
 /// Sends the link's states and events to the webviews.
 pub struct TauriEmitter<R: Runtime>(pub AppHandle<R>);
@@ -116,6 +98,16 @@ pub async fn link_frames<R: Runtime>(
     Ok(())
 }
 
+/// F12: this window read one frame from its channel; the next may go.
+#[tauri::command]
+pub async fn link_frames_ack<R: Runtime>(
+    window: Window<R>,
+    channels: State<'_, Arc<FrameChannels>>,
+) -> Result<(), LinkErr> {
+    channels.ack(window.label());
+    Ok(())
+}
+
 /// session.send through the outbox (`secure` is never queued). `timeZone` is the window's IANA
 /// zone, stamped on the item.
 #[tauri::command]
@@ -163,6 +155,21 @@ pub async fn link_outbox_discard(
     request_id: String,
 ) -> Result<bool, LinkErr> {
     Ok(link.outbox_discard(&request_id))
+}
+
+/// F12: a window went away (closed, crashed, or navigated off) without its own link_close: its
+/// frame channel goes, and its share of the link (Link::close unwatches its desktop watches).
+pub async fn window_closed<R: Runtime>(app: &AppHandle<R>, label: &str) {
+    if let Some(channels) = app.try_state::<Arc<FrameChannels>>() {
+        channels.drop_window(label);
+    }
+    let Some(link) = app.try_state::<Arc<Link>>() else {
+        return;
+    };
+    let link = Arc::clone(&link);
+    if link.holds(label) {
+        link.close(label).await;
+    }
 }
 
 /// This window lets go of the link; the last window closes it.

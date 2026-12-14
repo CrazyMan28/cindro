@@ -1,8 +1,9 @@
 /** F12 (DESIGN shared element #5): one canvas per key moves between slots without a remount. */
 import { act, render } from "@testing-library/react";
 import { useState } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { CanvasPortalProvider, CanvasSlot } from "./CanvasPortal";
+import { createCanvasPortals, FREE_AFTER_MS } from "./canvasPortal";
 
 function Mover({ where }: { where: "a" | "b" }) {
   return (
@@ -84,5 +85,88 @@ describe("CanvasPortal", () => {
     const all = container.querySelectorAll("canvas");
     expect(all).toHaveLength(2);
     expect(all[0]).not.toBe(all[1]);
+  });
+
+  it("a label change renames the canvas in place: the slot keeps its place in the stack", () => {
+    function Two({ label, top }: { label: string; top: string }) {
+      return (
+        <>
+          <div data-testid="old"><CanvasSlot portalKey="k" label={label} /></div>
+          <div data-testid="new"><CanvasSlot portalKey="k" label={top} /></div>
+        </>
+      );
+    }
+    const { getByTestId, rerender } = render(<CanvasPortalProvider><Two label="a" top="top" /></CanvasPortalProvider>);
+    const c = getByTestId("new").querySelector("canvas");
+    rerender(<CanvasPortalProvider><Two label="b" top="top" /></CanvasPortalProvider>);
+    expect(getByTestId("new").querySelector("canvas")).toBe(c);
+    expect(c?.getAttribute("aria-label")).toBe("top");
+    rerender(<CanvasPortalProvider><Two label="b" top="renamed" /></CanvasPortalProvider>);
+    expect(getByTestId("new").querySelector("canvas")).toBe(c);
+    expect(c?.getAttribute("aria-label")).toBe("renamed");
+  });
+});
+
+describe("canvas portal lifetimes", () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("a canvas no slot claims and no source holds is freed after a grace; a claim in time keeps it", () => {
+    vi.useFakeTimers();
+    const p = createCanvasPortals();
+    const host = document.createElement("div");
+    document.body.append(host);
+    const release = p.claim("k", host, "x");
+    const c = p.canvas("k");
+    c.width = 640;
+    c.height = 360;
+    release();
+    vi.advanceTimersByTime(FREE_AFTER_MS - 1);
+    const again = p.claim("k", host, "x");
+    expect(host.querySelector("canvas")).toBe(c);
+    vi.advanceTimersByTime(FREE_AFTER_MS * 3);
+    expect(p.canvas("k")).toBe(c);
+    again();
+    vi.advanceTimersByTime(FREE_AFTER_MS);
+    expect([c.width, c.height]).toEqual([0, 0]);
+    expect(c.isConnected).toBe(false);
+    expect(p.canvas("k")).not.toBe(c);
+    p.dispose();
+  });
+
+  it("a frame source's hold keeps the canvas with no slot; dispose frees everything", () => {
+    vi.useFakeTimers();
+    const p = createCanvasPortals();
+    const hold = p.hold("k", 320);
+    const c = p.canvas("k");
+    c.width = 320;
+    vi.advanceTimersByTime(FREE_AFTER_MS * 3);
+    expect(p.canvas("k")).toBe(c);
+    expect(c.isConnected).toBe(true);
+    hold();
+    hold();
+    vi.advanceTimersByTime(FREE_AFTER_MS);
+    expect(c.width).toBe(0);
+    const kept = p.canvas("other");
+    const h2 = p.hold("other");
+    kept.width = 10;
+    p.dispose();
+    expect(kept.width).toBe(0);
+    expect(kept.isConnected).toBe(false);
+    h2();
+  });
+
+  it("one source draws a key's canvas: the highest rank, the first on a tie; the next takes over", () => {
+    const p = createCanvasPortals();
+    const thumb = p.hold("k", 320);
+    expect(thumb.drawing()).toBe(true);
+    const live = p.hold("k", 1920);
+    const live2 = p.hold("k", 1920);
+    expect([thumb.drawing(), live.drawing(), live2.drawing()]).toEqual([false, true, false]);
+    live();
+    expect([thumb.drawing(), live2.drawing()]).toEqual([false, true]);
+    live2.setRank(100);
+    expect([thumb.drawing(), live2.drawing()]).toEqual([true, false]);
+    expect(live.drawing()).toBe(false);
+    p.dispose();
   });
 });

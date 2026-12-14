@@ -1,8 +1,8 @@
 //! One Contract A control connection: correlates replies by id, forwards events, and says
 //! why it closed. Reconnecting is the caller's job (tauri_cmds).
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -10,7 +10,7 @@ use futures_util::stream::SplitSink;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch, Notify};
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
@@ -18,8 +18,67 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use super::frames::{encode_request, parse, split_binary, Frame};
 
 /// Good binary frames waiting for the link. Frames are big (≤ 2 MiB) and a newer one replaces an
-/// older one on screen, so while the queue is full new frames are dropped (and counted).
+/// older one on screen, so while the queue is full the oldest is dropped (and counted).
 const FRAME_QUEUE: usize = 4;
+
+/// The binary frames between the socket reader and the link: at most `FRAME_QUEUE`, oldest out.
+#[derive(Default)]
+struct FrameQueue {
+    frames: Mutex<VecDeque<Vec<u8>>>,
+    ready: Notify,
+    ended: AtomicBool,
+}
+
+impl FrameQueue {
+    /// Queues a frame; returns whether an older one was dropped to make room.
+    fn push(&self, bytes: Vec<u8>) -> bool {
+        let dropped = match self.frames.lock() {
+            Ok(mut q) => {
+                let full = q.len() >= FRAME_QUEUE;
+                if full {
+                    q.pop_front();
+                }
+                q.push_back(bytes);
+                full
+            }
+            Err(_) => true,
+        };
+        self.ready.notify_one();
+        dropped
+    }
+
+    fn end(&self) {
+        self.ended.store(true, Ordering::SeqCst);
+        self.ready.notify_one();
+    }
+}
+
+/// The receiving end of a connection's good binary frames (`ControlConn::frames`).
+pub struct FrameRx {
+    queue: Arc<FrameQueue>,
+}
+
+impl FrameRx {
+    /// The oldest frame still queued; `None` once the connection ended and the queue is empty.
+    pub async fn recv(&mut self) -> Option<Vec<u8>> {
+        loop {
+            if let Some(f) = self
+                .queue
+                .frames
+                .lock()
+                .ok()
+                .and_then(|mut q| q.pop_front())
+            {
+                return Some(f);
+            }
+            if self.queue.ended.load(Ordering::SeqCst) {
+                return None;
+            }
+            // notify_one keeps a permit, so a push between the checks and here is not missed.
+            self.queue.ready.notified().await;
+        }
+    }
+}
 
 /// A client WebSocket to Core.
 pub type Stream = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -57,8 +116,9 @@ struct Inner {
     next: AtomicU64,
     closed: watch::Receiver<CloseReason>,
     close_frame: Mutex<Option<(u16, String)>>,
-    /// F12: the receiving end of the good binary frames, until someone takes it.
-    frames: Mutex<Option<mpsc::Receiver<Vec<u8>>>>,
+    /// F12: the good binary frames, until someone takes them.
+    frames: Arc<FrameQueue>,
+    frames_taken: AtomicBool,
     /// Binary frames dropped: ones that did not split, and ones the reader was too slow for.
     dropped: AtomicU64,
 }
@@ -92,13 +152,10 @@ impl ControlConn {
             next: AtomicU64::new(1),
             closed: closed_rx,
             close_frame: Mutex::new(None),
-            frames: Mutex::new(None),
+            frames: Arc::default(),
+            frames_taken: AtomicBool::new(false),
             dropped: AtomicU64::new(0),
         });
-        let (frame_tx, frame_rx) = mpsc::channel::<Vec<u8>>(FRAME_QUEUE);
-        if let Ok(mut f) = inner.frames.lock() {
-            *f = Some(frame_rx);
-        }
         let (ev_tx, ev_rx) = mpsc::unbounded_channel();
         let reader = Arc::clone(&inner);
         tokio::spawn(async move {
@@ -116,8 +173,8 @@ impl ControlConn {
                         Frame::Bad => {}
                     },
                     Ok(Message::Binary(b)) => {
-                        let ok = split_binary(&b).is_ok() && frame_tx.try_send(b.to_vec()).is_ok();
-                        if !ok {
+                        let dropped = split_binary(&b).is_err() || reader.frames.push(b.into());
+                        if dropped {
                             reader.dropped.fetch_add(1, Ordering::Relaxed);
                         }
                     }
@@ -143,6 +200,7 @@ impl ControlConn {
             // Mark the end first, then drain: a call that inserts after the drain sees the end
             // when it re-checks, so no reply slot is left waiting forever.
             let _ = closed_tx.send(reason);
+            reader.frames.end();
             let waiting: Vec<_> = reader
                 .pending
                 .lock()
@@ -157,11 +215,17 @@ impl ControlConn {
 
     /// F12: the good binary frames, unchanged; only the first caller gets them. The receiver ends
     /// when the connection does.
-    pub fn frames(&self) -> Option<mpsc::Receiver<Vec<u8>>> {
-        self.inner.frames.lock().ok().and_then(|mut f| f.take())
+    pub fn frames(&self) -> Option<FrameRx> {
+        if self.inner.frames_taken.swap(true, Ordering::SeqCst) {
+            return None;
+        }
+        Some(FrameRx {
+            queue: Arc::clone(&self.inner.frames),
+        })
     }
 
-    /// Binary frames dropped so far (ARCHITECTURE 4.5: invalid sizes are dropped and counted).
+    /// Binary frames dropped so far: ones that did not split (ARCHITECTURE 4.5), and the oldest
+    /// ones a slow reader lost.
     pub fn dropped_frames(&self) -> u64 {
         self.inner.dropped.load(Ordering::Relaxed)
     }

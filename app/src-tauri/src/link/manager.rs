@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 use tokio::sync::{mpsc, Notify};
 
 use super::backoff::control_delay_ms;
-use super::control::{CallError, CloseReason, ControlConn};
+use super::control::{CallError, CloseReason, ControlConn, FrameRx};
 use super::frames::{split_binary, BinaryKind};
 use super::outbox::{Outbox, OutboxItem, OutboxMessage, SendClass};
 use super::resume::{events_since, subscribe_params, ReplayCounter, Verdict};
@@ -381,28 +381,83 @@ impl Link {
         Ok(conn.call(method, params, None).await?)
     }
 
-    /// `call` on behalf of window `holder`: a `desktop.watch` it makes sends its frames to it,
-    /// until its `desktop.unwatch` or its close (F12).
+    /// `call` on behalf of window `holder` (F12): a `desktop.watch` it makes sends its frames to
+    /// it, until its `desktop.unwatch` or its close. A window may only unwatch its own watches
+    /// (another's answers `removed: false` without asking Core), and the owner is forgotten
+    /// before Core is asked, so a failed unwatch cannot keep it.
     pub async fn call_from(
-        &self,
+        self: &Arc<Self>,
         holder: &str,
         method: &str,
         params: Value,
     ) -> Result<Value, LinkErr> {
-        let unwatched = (method == "desktop.unwatch")
-            .then(|| params["watch_id"].as_str().map(str::to_string))
-            .flatten();
-        let result = self.call(method, params).await?;
-        let mut owners = self.owners();
-        if method == "desktop.watch" {
-            if let Some(id) = result["watch_id"].as_str() {
-                owners.insert(id.to_string(), holder.to_string());
+        match method {
+            "desktop.unwatch" => {
+                if let Some(id) = params["watch_id"].as_str() {
+                    let mut owners = self.owners();
+                    match owners.get(id) {
+                        Some(owner) if owner != holder => return Ok(json!({"removed": false})),
+                        Some(_) => {
+                            owners.remove(id);
+                        }
+                        None => {}
+                    }
+                }
+                self.call(method, params).await
             }
+            "desktop.watch" => self.watch_from(holder, params).await,
+            _ => self.call(method, params).await,
         }
-        if let Some(id) = unwatched {
-            owners.remove(&id);
+    }
+
+    async fn watch_from(self: &Arc<Self>, holder: &str, params: Value) -> Result<Value, LinkErr> {
+        let conn = self
+            .current()
+            .ok_or_else(|| LinkErr::offline("not connected"))?;
+        let result = conn.call("desktop.watch", params, None).await?;
+        let Some(id) = result["watch_id"].as_str().map(str::to_string) else {
+            return Ok(result);
+        };
+        let orphan = {
+            // Under the link's lock, so a close either sees this owner or this sees the close.
+            let s = self.lock();
+            let here = s.holders.contains(holder) || s.watching.contains(holder);
+            let same = s.conn.as_ref().is_some_and(|c| c.same(&conn));
+            if !same {
+                // That socket closed, and Core forgot the watch with it.
+                return Ok(result);
+            }
+            if here {
+                self.owners().insert(id.clone(), holder.to_string());
+            }
+            !here
+        };
+        if orphan {
+            // The window closed while its watch was being made: let it go.
+            self.unwatch_on(conn, vec![id]);
         }
         Ok(result)
+    }
+
+    /// Asks Core to drop these watches, in the background.
+    fn unwatch_on(&self, conn: ControlConn, ids: Vec<String>) {
+        if ids.is_empty() {
+            return;
+        }
+        let timeout = self.opts.call_timeout;
+        tokio::spawn(async move {
+            for id in ids {
+                let _ = conn
+                    .call("desktop.unwatch", json!({"watch_id": id}), Some(timeout))
+                    .await;
+            }
+        });
+    }
+
+    /// Whether window `label` holds the link (called connect or watches sessions).
+    pub fn holds(&self, label: &str) -> bool {
+        let s = self.lock();
+        s.holders.contains(label) || s.watching.contains(label)
     }
 
     fn owners(&self) -> MutexGuard<'_, HashMap<String, String>> {
@@ -410,7 +465,7 @@ impl Link {
     }
 
     /// Hands each good binary frame to the window it is for, while this generation lives.
-    async fn forward_frames(self: Arc<Self>, mut frames: mpsc::Receiver<Vec<u8>>, gen: u64) {
+    async fn forward_frames(self: Arc<Self>, mut frames: FrameRx, gen: u64) {
         while let Some(bytes) = frames.recv().await {
             if self.gen() != gen {
                 break;
@@ -431,16 +486,33 @@ impl Link {
     }
 
     /// Window `holder` lets go. The last one closes the link and every window hears `idle`.
+    /// While other windows keep the socket, Core is asked to drop this window's desktop watches
+    /// (F12); with the last one the socket closes and Core forgets them by itself.
     pub async fn close(self: &Arc<Self>, holder: &str) {
-        self.owners().retain(|_, label| label != holder);
         let changed = self.res().subs.drop_holder(holder);
-        let others = {
+        let (others, conn) = {
             let mut s = self.lock();
             s.holders.remove(holder);
             s.watching.remove(holder);
-            !s.holders.is_empty() || !s.watching.is_empty()
+            (
+                !s.holders.is_empty() || !s.watching.is_empty(),
+                s.conn.clone(),
+            )
+        };
+        let mine: Vec<String> = {
+            let mut owners = self.owners();
+            let ids = owners
+                .iter()
+                .filter(|(_, label)| *label == holder)
+                .map(|(id, _)| id.clone())
+                .collect();
+            owners.retain(|_, label| label != holder);
+            ids
         };
         if others {
+            if let Some(conn) = conn {
+                self.unwatch_on(conn, mine);
+            }
             self.emitter
                 .state(Some(holder), &StatePayload::of(LinkState::Idle));
             if changed {

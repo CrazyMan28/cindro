@@ -89,4 +89,84 @@ describe("useDesktopFrames", () => {
     await flush();
     expect(getByTestId("state").textContent).toBe("error:no_agent_desktop");
   });
+
+  it("a width change keeps the watch and the picture: the new watch is made before the old goes", async () => {
+    const t = setup();
+    const order: string[] = [];
+    let n = 0;
+    t.core.handle("desktop.watch", (p) => {
+      order.push(`watch:${String(p.width)}`);
+      return { watch_id: `w${String(++n)}`, desk_id: "d", up: true, mode: "live", width: p.width, fps: 4, frame_format: "jpeg", transport: "binary" };
+    });
+    t.core.handle("desktop.unwatch", (p) => { order.push(`unwatch:${String(p.watch_id)}`); return { removed: true }; });
+    await t.link.connect();
+    const decode = vi.fn(() => Promise.resolve(bitmap().bmp));
+    function Sized({ width }: { width: number }) {
+      const s = useDesktopFrames("desk", { sessionId: "s1" }, { width, mode: "live" }, { decode });
+      return <span data-testid="state">{s.state}</span>;
+    }
+    const ui = (width: number) => <ServicesContext.Provider value={t.services}><CanvasPortalProvider><Sized width={width} /></CanvasPortalProvider></ServicesContext.Provider>;
+    const { getByTestId, rerender } = render(ui(960));
+    await flush();
+    act(() => { t.frame(); });
+    await flush();
+    expect(getByTestId("state").textContent).toBe("live");
+    rerender(ui(1920));
+    expect(getByTestId("state").textContent).toBe("live");
+    await flush();
+    expect(order).toEqual(["watch:960", "watch:1920", "unwatch:w1"]);
+    expect(getByTestId("state").textContent).toBe("live");
+  });
+
+  it("goes back to waiting when the link drops, and a disconnect mid-watch is no error", async () => {
+    const t = setup();
+    await t.link.connect();
+    const decode = vi.fn(() => Promise.resolve(bitmap().bmp));
+    const { getByTestId } = render(<ServicesContext.Provider value={t.services}><CanvasPortalProvider><Probe decode={decode} /></CanvasPortalProvider></ServicesContext.Provider>);
+    await flush();
+    act(() => { t.frame(); });
+    await flush();
+    expect(getByTestId("state").textContent).toBe("live");
+    t.core.handle("desktop.watch", () => t.core.defer());
+    act(() => { t.core.drop(); });
+    await flush();
+    expect(getByTestId("state").textContent).toBe("waiting");
+    await act(() => t.link.retryNow());
+    await flush();
+    act(() => { t.core.drop(); });
+    await flush();
+    expect(getByTestId("state").textContent).toBe("waiting");
+  });
+
+  it("after an error, a retry that works shows waiting again", async () => {
+    const t = setup("no_agent_desktop");
+    await t.link.connect();
+    const { getByTestId } = render(<ServicesContext.Provider value={t.services}><CanvasPortalProvider><Probe decode={vi.fn()} /></CanvasPortalProvider></ServicesContext.Provider>);
+    await flush();
+    expect(getByTestId("state").textContent).toBe("error:no_agent_desktop");
+    t.core.handle("desktop.watch", () => ({ watch_id: "w1", desk_id: "d", up: true, mode: "live", width: 960, fps: 4, frame_format: "jpeg", transport: "binary" }));
+    await act(() => vi.advanceTimersByTimeAsync(6100));
+    expect(getByTestId("state").textContent).toBe("waiting");
+  });
+
+  it("two hooks on one portal key: only the live, wider one draws", async () => {
+    const t = setup();
+    t.core.handle("desktop.watch", (p) => ({ watch_id: `w-${String(p.mode)}`, desk_id: "d", up: true, mode: p.mode, width: p.width, fps: 4, frame_format: "jpeg", transport: "binary" }));
+    await t.link.connect();
+    const thumbDecode = vi.fn(() => Promise.resolve(bitmap().bmp));
+    const liveDecode = vi.fn(() => Promise.resolve(bitmap().bmp));
+    function Both() {
+      const a = useDesktopFrames("desk", { sessionId: "s1" }, { width: 320, mode: "thumb" }, { decode: thumbDecode });
+      const b = useDesktopFrames("desk", { sessionId: "s1" }, { width: 960, mode: "live" }, { decode: liveDecode });
+      return <span data-testid="state">{a.state}/{b.state}</span>;
+    }
+    const { getByTestId } = render(<ServicesContext.Provider value={t.services}><CanvasPortalProvider><Both /><CanvasSlot portalKey="desk" label="screen" /></CanvasPortalProvider></ServicesContext.Provider>);
+    await flush();
+    const push = (id: string) => { t.core.pushFrame(encodeFrame({ t: "desktop.frame", watch_id: id, desk_id: "d" }, fakeJpeg(8))); };
+    act(() => { push("w-thumb"); push("w-live"); });
+    await flush();
+    expect(liveDecode).toHaveBeenCalledOnce();
+    expect(thumbDecode).not.toHaveBeenCalled();
+    expect(getByTestId("state").textContent).toBe("live/live");
+  });
 });
