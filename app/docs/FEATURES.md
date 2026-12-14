@@ -31,7 +31,7 @@ Totals: A 31 · C 35 · N 51 · P 48 · M 13 = **178 items**.
 ## Cross-cutting protocol requirements (gate every unit)
 
 - [ ] **X1 Frames.** Request `{v:1,id,method,params}`, response `{v:1,id,ok,result|error{code,message}}`, event `{v:1,event,data}`. Malformed or non-v1 frames get a `bad_request` with id 0. Units: F04.
-- [ ] **X2 Correlate by id, never by order.** Deferred replies (outpost and proxmox families) can take up to about 300 s. Use per-method timeouts. Units: F04.
+- [ ] **X2 Correlate by id, never by order.** Deferred replies (outpost and proxmox families) can take up to about 300 s; `outpost.exec` up to 600 s (the app passes 590 s), `outpost.install_*` longer (P05b). Use per-method timeouts. Units: F04.
 - [ ] **X3 Error codes mapped to plain words and a fix:** `forbidden`, `bad_request`, `unknown_method`, `not_found`, `unavailable` (also used while Core shuts down), `no_session`, `stale`, `in_progress`, `proof_required`, `bad_proof`, `bad_pin`, `locked_out`, `independent_authorization_required`, `channel_not_allowed`, `emergency_stop`. Units: F04, F10.
 - [ ] **X4 Idempotency.** Any request may carry `params.request_id` (128 chars or less). The app handles `idempotent_replay:true` and `in_progress`. Exempt from caching: `desktop.watch/unwatch`, `mirror.*`, `workspace.conflicts/conflict.inspect/resolve_conflict`, `connector.query`, `workspace.mobile.*`. Units: F04, F06.
 - [ ] **X5 Host security proof.** Authority mutations may return `{needs_approval:true,pending_approval:true,applied:false,state:"awaiting_authorization",approval_id,card}`. The UI shows the three-state "Waiting for your fingerprint" toggle and lands it on `event:security.configuration_applied`. `independent_authorization_required` shows an in-place "Set a recovery PIN" fix. Affected: `settings.set` security keys, `session.create` with a coder cwd or proxmox target, mcp/plugin enable, grants, loosening the policy mode, widening `devices.lend`, `profile.set/remove`, `recovery_pin.set`, `mcp.provider.pair_start`. Units: F08, S12, P06.
@@ -136,9 +136,9 @@ Totals: A 31 · C 35 · N 51 · P 48 · M 13 = **178 items**.
   - RPC: `vault.list/add/update/remove/login`, `vault.recovery.export/restore`, `vault.vaultwarden.configure/sync`, `browser.profile.list/create/share/remove/acquire/release`.
 - [ ] **A.updates: updates** · W L · Units P07 N09 · Surface SET › Usage & updates › Updates
   - RPC: `update.check`, `update.apply` (host-only). The app shell has its own updater.
-- [ ] **A.remote-machines: Remote machines (Outpost) and Proxmox** · W L A · Units P05 · Surface SET › Connections › Remote machines · P05 built list, pair, run, screen, forget and Virtual machines; `install_*` and `proxmoxop.*` are P05b. **Core gap:** outpost-mcp refusals arrive as success results (`{error}`); `outpost.exec` waits up to 600 s, past the family's 300 s.
+- [ ] **A.remote-machines: Remote machines (Outpost) and Proxmox** · W L A · Units P05 P05b · Surface SET › Connections › Remote machines · P05 built list, pair, run, screen, forget and Virtual machines; `install_*`, `proxmoxop.*` and `proxmox.inventory` are P05b. **Core notes:** outpost-mcp refusals arrive as success results (`{error}`, read by `outpostAnswer`); `outpost.exec` waits up to 600 s, past the family's 300 s (the app passes 590 s).
   - RPC: `outpost.list/pair_start/pair_status/exec/screenshot/revoke/install_workload/install_dashboard`, `proxmox.status/inventory/report/restart_vm/set_blocklist/send_directive/scout/scout_status/vm_profile/questions/answer/ask_agent/agent_reply/pinged_list/pinged_add/pinged_remove`, `proxmoxop.policy_get/policy_set/pending_list/layout_get/layout_set/tasks_list/tasks_create/tasks_update/tool` · Events: `proxmoxop.approval`, `proxmoxop.layout`.
-  - Responses may be deferred up to about 300 s. On a phone these methods return `channel_not_allowed`, so the section is hidden there with an explanation.
+  - Responses may be deferred up to about 300 s (`outpost.exec` up to 600 s). On a phone these methods return `channel_not_allowed`, so the section is hidden there with an explanation.
 
 ## C · Contract C device socket and Android native
 
@@ -306,7 +306,7 @@ Totals: A 31 · C 35 · N 51 · P 48 · M 13 = **178 items**.
 - [ ] **P.phone-tools** · A · Units A08 · Torch, battery, volume, timers, apps, location, share, dial, notifications, files, screen capture, each off/ask/on, with OS permission state. `devices.lend.set`. `phone.capabilities` is a **Core gap**; the lend map is used until it lands.
 - [ ] **P.usage-backups** · W L A · Units P07 · Usage, limits and resets (reported vs estimated), budgets and fallbacks, last backup, restore tests, release, updates. `auth.chatgpt.limits`, `proactive.usage`, `usage.*`, `audit.verify/export`.
 - [ ] **P.design-tokens** · W L A · Units F02 · The B+ "Paper plus" look (ui/BRIEF.md, motion per ui/MOTION.md), generated from the app's own `app/design/tokens.json` by `app/design/gen_tokens.ts` (`bun run tokens:check` in CI). Inter, Instrument Serif and JetBrains Mono, bundled (OFL). Never from the repo-root `design/` (Rule 0).
-- [ ] **P.proxmox-fleet** · W L · Units P05 · Reports, VM questions (option pills plus free text), Pinged rules, scout progress, VM profiles. Questions go to the Inbox. **Core gap (P05):** questions are not Inbox items and Core sends no event for them (the app reads `proxmox.questions` while a machine is open); scout progress and pairing are polled (no events). Reports, VM profiles and ask-the-agent → P05b.
+- [ ] **P.proxmox-fleet** · W L · Units P05 P05b S09 · Reports, VM questions (option pills plus free text), Pinged rules (shown as Alerts), scout progress, VM profiles. Questions go to the Inbox once Core files them (Core gap; S09); until then they show first under the machine. **Core gap (P05):** questions are not Inbox items and Core sends no event for them (the app reads `proxmox.questions` while a machine is open); scout progress and pairing are polled (no events). Reports, VM profiles and ask-the-agent → P05b.
 
 ## M · Missed features (catalog addendum)
 
@@ -337,4 +337,10 @@ Totals: A 31 · C 35 · N 51 · P 48 · M 13 = **178 items**.
 | `plugins.list` (desktop legacy name) | N.rpc-settings-and-catalog | Use `plugins.catalog` |
 | Capture processing state | P.inbox-capture | Show "Sent to <bot>" plus the chat's job state |
 | Deterministic test brain (if ApiBrain cannot point at a local mock) | Testing (ARCHITECTURE.md §9) | See PLAN.md unit F07 |
+| Proxmox questions are not Inbox items, and no `proxmox.question` event | P.proxmox-fleet (P05, S09) | Read `proxmox.questions` every 60 s while a machine's VMs are open (paused while a change is on its way); shown first, as a needs-you card |
+| Folder conflicts are not Needs-you items (team inbox and `workspace.conflict.detected` only) | A.files-workspaces, DESIGN §2 Needs you (P05, S09) | Settings › Folders counts them on its line ("1 to compare"); the event reads the conflicts again |
+| `workspace.retention.restore` (no restore, no retention setting) | A.files-workspaces (P05) | Read-only "Removed in the last 30 days" with "Ask Cindro to bring one back" |
+| No `outpost.*`, `proxmox.scout` or `agent_reply` events | A.remote-machines, P.proxmox-fleet (P05, P05b) | Poll `pair_status` (3 s), `scout_status` (2 s), `outpost.list` (on open and every 30 s while shown) |
+| `proxmox.pinged_*` has no enable/disable | P.proxmox-fleet (P05) | List, add and remove; a disabled rule says Off |
+| No way to stop sharing a folder (no grant revoke) | A.files-workspaces (P05) | Stop sharing asks Cindro |
 | A face personality id. Core's `face` is only `{body, colour, state}`, and `identity.personality` is free text (up to 240 characters, e.g. "Focused engineer who ships with tests"), not one of face-spec `personalities` (calm, zippy, curious, dramatic, shy, bouncy, steady) | P.bot-faces, P.bot-studio, C.bot-face-widget | The face falls back to `curious` for any name it does not know (`personality()` in `src/face/personality.ts`), so every Core bot moves alike until Core reports the id. Tricks, blinks and glances need nothing from Core: they are the face's own motion, never a state. |
