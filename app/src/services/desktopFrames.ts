@@ -10,7 +10,7 @@ import type { CoreError } from "../protocol/contractA/errors";
 import { decodeFrame, drawFrame, type DecodedFrame, type DesktopFrame } from "../protocol/frames/binaryFrame";
 import { createDesktopWatches, type DesktopWatches, type WatchHandle, type WatchOpts, type WatchTarget } from "../protocol/frames/watches";
 import type { CoreLink } from "../protocol/link/CoreLink";
-import { useCanvasPortals, type CanvasHold } from "../ui/canvasPortal";
+import { useCanvasPortals, type CanvasHold } from "../ui/canvasPortalStore";
 import { useServices } from "./services";
 
 export type FrameDecoder = (f: DesktopFrame) => Promise<DecodedFrame>;

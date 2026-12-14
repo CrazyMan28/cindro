@@ -9,7 +9,7 @@ import { shell } from "../copy/strings";
 import { useActiveMode, useEndMode } from "../services/status";
 import { sharedClock } from "../store/clock";
 import { ICON_STROKE, type IconName, icons } from "../ui/icons";
-import { modeChipText, modeLabel } from "./modeChip";
+import { modeChipText, modeLabel } from "./modeChipText";
 import * as s from "./shell.css";
 import { StatusPopover } from "./StatusPopover";
 
