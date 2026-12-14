@@ -123,6 +123,12 @@ export const scheduleRunNow = defineMethod(
   z.object({ ok: z.boolean().default(false), session_id: z.string().optional() }).loose(),
   { mutating: true },
 );
+/** Whether STOP is on, and whether it paused routines (`emergency.status`, read tier). */
+export const emergencyStatus = defineMethod(
+  "emergency.status",
+  empty,
+  z.object({ engaged: z.boolean().optional(), schedules_paused: z.boolean().optional(), queue_paused: z.boolean().optional() }).loose(),
+);
 /** Host only: Core refuses a remote desktop client, and the phone channel never has it. */
 export const scheduleWebhookToken = defineMethod(
   "schedule.webhook_token",
@@ -138,6 +144,8 @@ export const proactiveSettings = z
     tz: z.string().optional(),
     briefing_time: z.string().optional(),
     briefing_days: z.string().optional(),
+    /** The briefing moves with the end of quiet hours (Core's default); setting a time turns it off. */
+    briefing_follow_quiet: z.boolean().optional(),
     quiet_start: z.string().optional(),
     quiet_end: z.string().optional(),
     vips: z.array(z.string()).optional(),
@@ -220,6 +228,7 @@ declare module "../registry" {
     "schedule.remove": typeof scheduleRemove;
     "schedule.run_now": typeof scheduleRunNow;
     "schedule.webhook_token": typeof scheduleWebhookToken;
+    "emergency.status": typeof emergencyStatus;
     "proactive.get": typeof proactiveGet;
     "proactive.set": typeof proactiveSet;
     "proactive.loops.list": typeof loopsList;

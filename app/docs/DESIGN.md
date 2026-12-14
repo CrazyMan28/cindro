@@ -103,7 +103,7 @@ Inbox has **three segments**, not six:
 | **Updates** | Briefs, alerts, proactive items, reviews (proposed memory or skill writes), handled receipts | Briefs · Alerts · Reviews |
 | **Messages & calls** | Inbox threads, phone messages, missed calls, call recents, captures | Messages · Calls · **Captures** |
 
-Settings has six sections (§6.12). Each row uses the §9 glossary.
+Settings live in the Cindro sheet: four tiles, You · Connected · Safety · About (BRIEF §3, S12; §6.12). Each row uses the §9 glossary.
 
 ---
 
@@ -254,13 +254,13 @@ All primitives wrap Radix where a11y behaviour matters (Dialog, Popover, Tabs, S
 | `<Button variant="primary|secondary|quiet|danger" footnote?>` | One primary per card (lint). An optional `footnote` renders a static "what happens next" line under the button in `small`/`--mut`. |
 | `<CommitButton effect="…">` | For any committing control. Shows **This will: …** on hover, focus or long-press, and inline on compact (for example "This will: stop 3 tasks, pause 2 routines, deny 1 pending OK"). The effect text is computed from the store. |
 | `<HoldButton holdMs=600>` | STOP everything. On the ink pill a terracotta ring (`needsYouOnInk`) fills clockwise over the faint track (the pill's ink) during the hold; releasing early cancels. Under reduced motion the ring still fills in 600 ms (it is progress, not decoration) and a countdown shows ("Hold · 0.4 s"). Keyboard equivalent: hold Ctrl Shift . |
-| `<Toggle3>` | Off (`line2` track with a `controlLine` edge) · On (green) · **Waiting for your OK** (a soft terracotta track, a terracotta ring round the knob, and the words in `terraText` on their own line under the label). The third state comes from `needs_approval` responses and lands on `security.configuration_applied`. The whole row (switch, label, optional hint) is one target at least `size.control` tall. |
+| `<Toggle3>` | Off (`line2` track with a `controlLine` edge) · On (green) · **Waiting** (a soft terracotta track, a terracotta ring round the knob, and the words in `terraText` with a breathing amber dot, on their own line). The words name who it waits for (BRIEF §4): "Waiting for your phone" on a computer, "Waiting for your fingerprint" on the phone itself, "Waiting for your OK" (§12) when the caller names no one. The third state comes from `needs_approval` responses and lands on `security.configuration_applied`, or on Core reading the wanted value back. The whole row (switch, label, optional hint and icon) is one target at least `size.control` tall. |
 | `<EmptyState action>` / `<ErrorState action>` | The `action` prop is **required** (TypeScript type plus lint). The error copy says what happened, why, and one fix. |
 | `<Skeleton>` | Shows only after **150 ms** and stays at least **300 ms**. Copies the final shape (the last bar is shorter). Shimmers `s4` → `s4Hover` at the `shimmer` duration (static under reduced motion). After 8 s: "Still loading · cindro-core is slow" with Retry. |
 | `<Face size state botId>` | SVG from face-spec. `role="img"` with a label like "Atlas, working: Reading CI logs". |
 | `<ActivityLine botId>` | Text from `selectActivity(botId)` plus a timer driven by the shared clock. |
 | `<StatusLine sessionId>` | Above the composer: face 20 · line · tabular timer · **Stop**. Tap opens the task (Detailed) or jumps to the card. |
-| `<CardRegistry>` | Maps (event kind, card_type, setup kind) to a component. Each card is a **pure function of (event, store slice)**, so Replay and Detailed come for free. Unknown kinds render `<NoticeCard>` ("Atlas sent something this app can't show yet", with Copy details in Detailed). |
+| `<CardRegistry>` | Maps (event kind, card_type, setup kind) to a component. Each card is a **pure function of (event, store slice)**, so Replay and Detailed come for free. Unknown kinds render `<NoticeCard>` ("Atlas sent something this app can't show yet", with Copy details in Detailed). *S11:* setup cards (`setup_review` / `specialist_review` rows) resolve through `SetupCardSlot`, which reads Core's onboarding state, so the same card is live in any chat; their kinds are listed in `cards/SetupCard/kinds.ts` (`CORE_KINDS`, with a spec test), and an unknown setup kind renders `<NoticeCard>`. |
 | `<NextLane steps>` | A checklist strip on multi-step cards (pair, sign-in, calls setup, laptop check): ✓ done, ● current, an empty ring (CSS) for next, each with an in-place fix. |
 | `<SecureField>` | Masked input. The value is held only in a ref (never React state, never the store), sent straight to Core, then zeroed. `FLAG_SECURE` is set while it is focused on Android. Excluded from `--log-ui`, telemetry and the redaction-checked logger. |
 | `<CopyButton>` | On every message, tool output and code block. Copies the full text even when the screen caps at 12k characters. |
@@ -315,21 +315,21 @@ Each screen lists its anatomy, data, states and motion. Every empty or error sta
 
 ### 6.4 B Bots
 
-- **Pinned faces row** (56 dp / 44 px in Dock), horizontally scrollable, with drag to reorder (pins sync in `ui.prefs.pins`).
-- **Chat list**: one row per bot (never twice). Each row shows the face (32), name, ActivityLine or last line, time, and an amber dot when it needs you. Subagents nest under their parent with a `✦ n` badge, and finished ones drop out. A **Hire a bot** tile sits at the end (starts the `bots.propose` card in the executive's chat). **Pages** lists custom manifest pages below a divider (Detailed only).
+- **Pinned faces row** (56 dp / 44 px in Dock), horizontally scrollable, with drag to reorder (pins sync in `ui.prefs.pins`). On touch a swipe scrolls the row and a long-press starts the drag.
+- **Chat list**: one row per bot (never twice). Each row shows the face (32), name, ActivityLine or last line, time, and a terracotta dot when it needs you (BRIEF §1: terracotta means needs you); that bot sits right under the executive. Subagents nest under their parent with a `✦ n` badge (Detailed; Simple keeps the badge only), and finished ones drop out. A **Hire a bot** tile sits at the end (starts the `bots.propose` card in the executive's chat). **Pages** lists custom manifest pages below a divider (Detailed only).
 - **Prefetch:** 120 ms hover or pointerdown on a row pre-warms `session.history` and `bots.panel`.
 - **Empty:** "Only your executive so far" with **Hire a bot**.
 
 ### 6.5 C Chat
 
-- **Header (56):** face (32, shared element), name, ActivityLine, model chip (the real running model; tapping it explains fallbacks), the speaker toggle (speak replies) and a `⋯` menu (Replay, folder for this chat, switch Brain, goals, delete chat, Detail level for this screen).
-- **TodayStrip** (executive chat only, collapsible, remembered): a one-line summary "2 need you · brief at 7:30 · 3 tasks running". It expands to the Home summary. It is not a substitute for Home.
-- **SetupProgress** (during onboarding): dots for You · Brain · Phone · Laptop · Connections. The current one is a 24 px pill; finished ones are green.
+- **Header (56):** face (32, shared element), name, ActivityLine, model chip (the real running model; tapping it explains fallbacks), the speaker toggle (speak replies) and a `⋯` menu (Replay, folder for this chat, switch Brain, goals, delete chat, Detail level for this screen). *S04: a Simple · Detailed pill and the turn's Stop sit in the header until the `⋯` menu (S08) takes the pill and the composer (S05) takes Stop beside Send.*
+- **TodayStrip** (executive chat only, collapsible, remembered): a one-line summary "2 need you · brief at 7:30 · 3 tasks running". It expands to the Home summary (S07; S04's needs-you count links to Home). It is not a substitute for Home.
+- **SetupProgress** (during onboarding): dots for You · Brain · Phone · Laptop · Connections. The current one is a 24 px pill; finished ones are green. *S11:* built as the setup chat's "Set up so far" glance over Core v2's objectives (done pills and an "N to go" list; dots and the count on a phone). The proof-backed version (Brain, Accounts, Devices, Phone, Bots) waits on Core `setup.state` (setup phase S5).
 - **Thread** (`role="log"`): messages (bubble radius 18, `thread` 18 gap). `<ThinkingBlock>`, inline cards from the registry, `<JobCard>`s, `<ReplyChips>`, attachments, diffs (Stage, Revert, Commit, Open PR on host). The `<TodoCard>` is pinned at the top while active. "Load earlier" pages 60 at a time. Messages show at most 12k characters on screen, with Copy for the full text.
 - **Simple vs Detailed:** Simple shows messages, approvals, errors, the status line and chips. Detailed adds tool calls (args and results), steps, `aside` text, policy decisions, routing, timings, model/provider, token usage and evidence links. Switching keeps the scroll anchor on the same message (lossless; nothing is re-fetched).
 - **Status line + composer:**
   - The composer is an e3 well with radius 18, auto-growing to 8 lines.
-  - Left: attach and mode pill (Chat · Plan · Build · Co-worker).
+  - Left: attach and mode pill (Chat · Plan · Co-worker; Build is not a per-chat mode, §12).
   - Right: mic, then **Send** and **Stop** side by side. Stop shows only while a turn runs and never replaces Send. While a turn runs, Send becomes **Queue** (icon and label change, colour does not), and a queued chip says "Will send after this step".
   - Attachment chips warn before sending ("Atlas's brain can't see images · Switch").
   - Intent ghost chips and the `/` menu sit above the composer.
@@ -394,6 +394,9 @@ Three segments (§2). The list has rows with face, source line, title, time and 
 - Voice never approves anything.
 
 ### 6.12 SET Settings (in-window sheet)
+
+**Superseded by BRIEF §3 (S12):** Settings are the Cindro sheet from the face, with four tiles (You · Connected · Safety · About), not six sections. Each tile's panel opens in place under the tiles; on compact the sheet is the whole screen and rises from the bottom. Everything about one bot (its brain, memory, skills, routines, what it may do alone) lives on that bot's page (BRIEF §2 rule 2); until those pages own them, the sheet's rows for them ask Cindro (owners in PLAN S12's Outcome). The table below is kept for the rows' contents, which P01–P09 bring into the tiles.
+
 
 - **Desktop:** an e4 sheet sliding from the right: width min(880, window − 64), full height under the title bar, scrim α .55, shared element from the gear (#9). Left list 200 px; panels push at 380 ms.
 - **Compact:** a full-screen push.
@@ -514,7 +517,7 @@ Per MOTION.md §2. Reduced motion is on when the OS says so (`prefers-reduced-mo
 
 - **Send:** the bubble appears instantly as ◌ "Sending", becomes ✓ on `accepted` (150 ms tick), or shows "Waiting to send" while offline. `request_id` makes retries exactly-once.
 - **Low-risk changes** (pins, reorder, notes, chip taps, simple toggles): applied instantly; on error they shake back with a reason and Try again.
-- **Never optimistic:** approvals, security mutations, `needs_approval` settings. These show "Waiting for your OK" (§12) until `approval.resolved` or `security.configuration_applied`.
+- **Never optimistic:** approvals, security mutations, `needs_approval` settings. These show "Waiting for your phone" ("Waiting for your fingerprint" on the phone itself, BRIEF §4) (or "Waiting for your OK", §12, where no one is named) until `approval.resolved` or `security.configuration_applied`.
 - **Stop:** the turn freezes immediately (caret hidden, "Stopping…") and resolves to "Stopped" on `final{cancelled:true}`, never "Done".
 
 ### 8.3 Live status by the face
@@ -526,7 +529,7 @@ Per MOTION.md §2. Reduced motion is on when the OS says so (`prefers-reduced-mo
 ### 8.4 Progress you can feel
 
 - **Job card:** steps (✓ done, ● current with an elapsed timer, ◌ next if known) and a 2 px progress hairline in the bot colour.
-- **Haptics (Android):** a light tick on send, a double tick on approve success, one heavy tick on STOP. Desktop is silent by default (optional soft cues).
+- **Haptics (Android):** a light tick on send, a double tick on approve success, one heavy tick on STOP (stop everything), and an error buzz when a message didn't send (S05). The chat's own Stop and "Stopped" have no haptic. Desktop is silent by default (optional soft cues).
 - **Completion:** the job card holds "Done" for 6 s (`doneHold`), then collapses into a receipt, and the Now item moves to Handled. The face is separate. It shows `happy` for as long as Core reports it: Core's `face_state` is `happy` for 30 s after a verified task (`kHappyWindowMs`), unless a higher state wins. The app never shortens or overrides it (§12).
 
 ---
@@ -588,6 +591,8 @@ The lint fails the build when a banned internal term or a dead end appears in us
 
 ### 10.1 First run (desktop)
 
+> **S11 note (2026-12-14):** steps 4–6 are built on Core onboarding v2 (PLAN S11 build notes and Outcome). Brain: one tile per brain Core lists, ready first, with every API brain in one "API key" tile; ChatGPT's device code and the vault card sit on the Wake page under the picker. Claude's URL plus code works only on a server Core and is owned by P07; a desktop Core offers "Pick another brain". Cards come from the executive's `team__setup_card` tool; Core enforces the per-turn limit. The coach tour is owned by setup phase S6.
+
 1. **Wake** (§6.1).
 2. **Connect** (§6.2): skipped for a local Linux daemon; on Windows, pick a mode, then find the server, enter the code and choose what bots may use.
 3. **Stage mode:** the nav (Spine, tabs, side slot) stays hidden. The face glides into the executive's first chat (`onboarding.get` → `onboarding.start`).
@@ -599,6 +604,8 @@ The lint fails the build when a banned internal term or a dead end appears in us
 6. **You're set:** a summary card lists what is on and what was skipped (each skipped item has **Do it now**), with chips **Show me around** / **Start a task**. The nav fades in (rise 550, stagger 40). Show me around runs a 4-stop coach tour (Home, Now, Bot panel, STOP), which can be skipped.
 
 ### 10.2 Onboarding stage table
+
+> **Superseded 2026-12-14 by Core onboarding v2 (PLAN S11 build notes):** setup is a conversation in which the executive puts cards up with `team__setup_card`; `onboarding.answer` is retired (`upgrade_required`); brain keys go through a secure `settings.set{api_keys}`. The table stays only as a catalogue of card kinds; the RPC column is out of date.
 
 The card registry uses the verb declared in the card payload when Core provides one; otherwise it uses the RPC below. Unit S11 verifies each row against `daemon/src/ControlServerOnboarding.cpp` and the `executive-onboarding` skill before building.
 
@@ -734,12 +741,14 @@ Suspend and resume use `onboarding.suspend`, `onboarding.retry` and `onboarding.
 
 | Conflict | Decision | Why |
 |---|---|---|
-| Settings: 6 sections (Dec 13 plan) vs 17 rows (PARITY_CHECKLIST) | **6 sections.** The 17 rows fold in as panels (§6.12) | The latest plan; non-technical users |
+| Settings: 6 sections (Dec 13 plan) vs 17 rows (PARITY_CHECKLIST) | **Superseded by BRIEF §3 (S12): four tiles, You · Connected · Safety · About,** in the Cindro sheet. The rows fold in as panels (§6.12); per-bot rows belong on the bot's page | BRIEF wins; fewer places |
 | Android nav: 4 tabs vs 5 destinations | **Superseded by BRIEF §3 (F09): three places, Home · Team · Inbox,** on both phone and desktop. Search is the ask bar; settings are the Cindro sheet from the face; STOP is always in the bar. No More tab, no Spine | BRIEF wins; fewer places, nothing hidden in a menu |
 | Phone calls setup: "Settings → API keys" (PHONE_CALLS_PLAN.md:132) vs a chat card | **Calls card** with an embedded key paste box; the Settings row opens the same card | That doc line is a dead end |
 | Home: a TodayStrip in chat (Direction 0) vs a Home page (plan) | **Home page** is primary; the TodayStrip is a collapsible line in the executive chat | The plan says the app opens on Home |
 | Settings window: separate OS window vs in-window | **In-window sheet** | No second socket, a real shared element, less disorientation |
 | Inbox segments: 6 vs fewer | **3 segments** + Captures filter | Scannability |
+| Build in the composer's mode pill (§6.5) vs Core's one global `agent_mode` | **No Build in the pill.** Build is L04's PlanCard "Approve & build" plus the global plan/build setting (P06 Permissions, also sayable in chat) | Core has no per-chat Build; a pill that changed every chat would lie (S05) |
+| Cut-in with a "Steering" pill (MOTION §4, C1) vs Queue and "Will send after this step" (§6.5) | **Queue until Core ships C1.** The message waits for the running turn, and says so on your message until Core starts the turn that reads it; then the Steering pill (L02 with C1) | Core holds a message sent mid-turn (S05) |
 | Esc as stop-turn | **No.** Esc only closes layers; Ctrl . stops the turn | Accidental stops |
 | The waiting words: BRIEF §4 "Waiting for your phone", DESIGN §5 Toggle3 "Waiting for your fingerprint", P03 "Waiting for your OK" | **"Waiting for your OK"** everywhere (Toggle3, P03, P04), set on 2026-12-14 by P04's review | BRIEF's rule is that a security change shows a wait, never a done. The OK can come from the phone's fingerprint or the desktop's recovery PIN, so naming one would be wrong half the time |
 | Add a computer: "QR + code + 5:00 ring" (§10.6 step 2) | **Code, address and ring, no QR** | The other computer types the address and code into Connect; a laptop has no camera flow to scan with. The phone's card keeps the QR |
@@ -748,4 +757,12 @@ Suspend and resume use `onboarding.suspend`, `onboarding.retry` and `onboarding.
 | Skeleton delay (60 ms) | **150 ms show, 300 ms minimum** | Avoids flashes and flicker |
 | `modes.*` (docs) vs `mode.*` (Core) | **`mode.*`** | Core is the truth |
 | Desktop opens on a new chat on toggle (legacy) | Linux `--toggle` from hidden opens Dock with the **executive chat focused and an empty composer**; no new chat object is created per toggle | One chat per bot |
+| Team page vs FEATURES' "no Team page" (P.bots-nav-pinning) | **Team is a page**, BRIEF §3's one place for bots: the pinned faces row and one row per bot. Pins also show on the Dock (N01/N02) and through Ctrl 1–5 (S10) | BRIEF wins; there is no Spine any more, so pins need a home (S03) |
+| Helper lists on Team: always (DESIGN §6.4) vs hidden in Simple (FEATURES P.one-chat-per-bot) | **Hidden in Simple**, nested in Detailed; the helpers badge shows in both | Simple stays calm; the badge still says work is happening (S03) |
+| Refused pin: toast plus shake (§7.3) vs a single 2 px nudge (MOTION §3.11) | **Nudge, and the message next to the control** (the faces row or that bot's row) in the error colour, with the reason and Try again | MOTION wins; the message sits where the eye is (S03) |
 | Glass everywhere | Glass only on Summon, Now pill and Driving banner, behind a capability probe | WebKitGTK performance |
+| Two Stops in a chat: the composer's (the turn) and the status line's (the chat's jobs, §5) | **One at a time (S07).** While a turn runs, the composer's Stop (`session.cancel`) is the only one; once the turn ends and the chat still has running jobs, the status line shows Stop (also `session.cancel`, which Core applies to the chat's jobs). A job's own Stop stays on its card (`jobs.cancel`) | One main action; both stop the same chat |
+| Needs-you colour: terracotta (`semantic.needsYou`) vs amber for waiting pills | **Amber (S07)** for the Now pill, the `needs_input` chip and the job card's edge, as S06's approvals already are; terracotta stays the brand's | §3.2 allows amber for waiting pills; one colour for "waiting on you" across S06 and S07 |
+| A failed job card: collapse into a receipt like Done (§10.5) vs stay open | **Failed and Didn't start stay open (S07)** with their next step (Try again, Open Connected); only Done and Stopped hold, then fold into a receipt | BRIEF: no dead ends |
+| The job card's progress ring (§10.5, BRIEF live cards) | **An indeterminate hairline (S07)** under the status; no percentage | Core sends no step total (FEATURES Core gaps) |
+| The job card's `layoutId`: `job:<id>` (§7.4 #4) vs the thread row | **`job:<row key>` (S07)**: the ghost has no job id yet, and one element must go from ghost to real. L02 (the card → task screen move) maps the job id to that key, so no two elements ever share one | One element, ghost to real |

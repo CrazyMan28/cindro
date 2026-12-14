@@ -13,32 +13,37 @@ export interface Toggle3Props {
   hint?: string | undefined;
   /** A line icon before the label (decorative). */
   icon?: ReactNode;
+  /** Who a pending change waits for (BRIEF §4: "Waiting for your phone" on a computer). */
+  waiting?: string;
+  /** A change is on its way: presses wait for it (no waiting words: Core hasn't said yet). */
+  busy?: boolean;
 }
 
 /**
  * The whole row is one target (a label round the switch, at least `size.control` tall), so the
  * words flip it too; the waiting words sit on their own line, so the label never wraps for them.
  */
-export function Toggle3({ label, value, onChange, hint, icon }: Toggle3Props) {
+export function Toggle3({ label, value, onChange, hint, icon, waiting = ui.waitingForOk, busy = false }: Toggle3Props) {
   const labelId = useId();
   const hintId = useId();
   const pendingId = useId();
   const pending = value === "pending";
+  const held = pending || busy;
   const described = [hint ? hintId : "", pending ? pendingId : ""].filter(Boolean).join(" ");
   return (
-    <label className={s.toggleRow} data-pending={pending || undefined}>
+    <label className={s.toggleRow} data-held={held || undefined}>
       <button
         type="button"
         role="switch"
         className={s.toggle}
         aria-labelledby={labelId}
         aria-checked={value !== "off"}
-        aria-busy={pending || undefined}
-        aria-disabled={pending || undefined}
+        aria-busy={held || undefined}
+        aria-disabled={held || undefined}
         aria-describedby={described || undefined}
         data-state={value}
         onClick={() => {
-          if (!pending) onChange(value === "off");
+          if (!held) onChange(value === "off");
         }}
       />
       <span className={s.toggleText}>
@@ -57,7 +62,8 @@ export function Toggle3({ label, value, onChange, hint, icon }: Toggle3Props) {
         )}
         {pending && (
           <span id={pendingId} className={s.pendingText}>
-            {ui.waitingForOk}
+            <span className={s.pendingDot} aria-hidden="true" />
+            {waiting}
           </span>
         )}
       </span>

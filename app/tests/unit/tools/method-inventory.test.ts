@@ -24,6 +24,31 @@ describe("method inventory (ARCHITECTURE 4.1)", () => {
     expect(m.has("onboarding.answer")).toBe(true);
   });
 
+  // P03 review m12: `m != …` is a guard ("not handled here"), never a route. A family Core routes
+  // by a deep prefix (`m.startsWith("connector.google.watch.")`) routes the names it spells out.
+  it("an `m != …` guard is not a route; a family routed by a deep prefix routes its named methods", () => {
+    const fake = mkdtempSync(join(tmpdir(), "inventory-"));
+    try {
+      mkdirSync(join(fake, "daemon", "src"), { recursive: true });
+      writeFileSync(
+        join(fake, "daemon", "src", "ControlServerTeam.cpp"),
+        'if (m != QStringLiteral("bots.list")) return x;\nif (m.startsWith(QStringLiteral("bots."))) {}\nQString n = QStringLiteral("bots.made_up");\n',
+      );
+      writeFileSync(join(fake, "daemon", "src", "ControlServerConnectors.cpp"), 'if (m.startsWith(QStringLiteral("connector.google.watch.")))\n  return chiefGoogleWatch(req);\n');
+      writeFileSync(
+        join(fake, "daemon", "src", "ControlServerChief.cpp"),
+        'if (m == QStringLiteral("connector.google.watch.stop")) {}\nif (m != QStringLiteral("connector.google.watch.setup")) return fail;\n',
+      );
+      const m = coreMethods(fake);
+      expect(m.has("bots.list")).toBe(false);
+      expect(m.has("bots.made_up")).toBe(false);
+      expect(m.has("connector.google.watch.stop")).toBe(true);
+      expect(m.has("connector.google.watch.setup")).toBe(true);
+    } finally {
+      rmSync(fake, { recursive: true, force: true });
+    }
+  });
+
   it("flags app methods Core does not handle, unless FEATURES.md lists them as Core gaps", () => {
     const core = new Set(["ping", "status.get"]);
     expect(checkRegistry(["ping", "made.up"], core, new Set())).toEqual(["made.up"]);

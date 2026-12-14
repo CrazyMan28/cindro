@@ -4,7 +4,7 @@
  * the field is cleared at the same moment. Only its shape (how long, digits only) is reported,
  * so a form can enable its button.
  */
-import { type Ref, useImperativeHandle, useRef } from "react";
+import { type Ref, useEffect, useId, useImperativeHandle, useRef } from "react";
 import * as s from "./ui.css";
 
 export interface SecureShape {
@@ -25,14 +25,23 @@ const DIGITS = /^\d*$/;
 /** A private key for comparing two fields without exposing either value. */
 const READ = Symbol("read");
 
-export function SecureField({ ref, label, numeric = false, disabled = false, onShape }: {
+export function SecureField({ ref, label, numeric = false, disabled = false, invalid = false, placeholder, onShape }: {
   ref: Ref<SecureFieldHandle>;
   label: string;
   numeric?: boolean;
   disabled?: boolean;
+  /** The last value was refused (a wrong PIN). */
+  invalid?: boolean;
+  placeholder?: string;
   onShape?: (shape: SecureShape) => void;
 }) {
+  const id = useId();
   const input = useRef<HTMLInputElement>(null);
+  // Leaving with a value typed in zeroes it: nothing waits in a detached node for the GC.
+  useEffect(() => {
+    const el = input.current;
+    return () => { if (el) el.value = ""; };
+  }, []);
   const peek = useRef(() => input.current?.value ?? "");
   useImperativeHandle(ref, () => {
     const clear = () => {
@@ -56,16 +65,26 @@ export function SecureField({ ref, label, numeric = false, disabled = false, onS
     return handle;
   }, [onShape]);
   return (
-    <input
-      ref={input}
-      type="password"
-      className={s.secure}
-      aria-label={label}
-      autoComplete="off"
-      spellCheck={false}
-      inputMode={numeric ? "numeric" : undefined}
-      disabled={disabled}
-      onChange={(e) => { onShape?.({ length: e.target.value.length, digits: DIGITS.test(e.target.value) }); }}
-    />
+    <div className={s.secureBox}>
+      <label htmlFor={id} className={s.fieldLabel}>{label}</label>
+      <input
+        ref={input}
+        id={id}
+        type="password"
+        className={numeric ? `${s.secure} ${s.securePin}` : s.secure}
+        // A secret is not a login: no browser or password manager offers to keep it.
+        autoComplete="new-password"
+        name="cindro-secret"
+        data-1p-ignore=""
+        data-lpignore="true"
+        data-form-type="other"
+        placeholder={placeholder}
+        spellCheck={false}
+        inputMode={numeric ? "numeric" : undefined}
+        disabled={disabled}
+        aria-invalid={invalid ? true : undefined}
+        onChange={(e) => { onShape?.({ length: e.target.value.length, digits: DIGITS.test(e.target.value) }); }}
+      />
+    </div>
   );
 }

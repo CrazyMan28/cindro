@@ -182,3 +182,8 @@ Still open for the user to decide:
 - Whether found sign-ins are used automatically.
 - What is required versus optional.
 - A playful versus a calm tone.
+- The vault card's key suffix ("Saved to the vault · OpenAI …a3f"). S11 shows no suffix: the app
+  would have to keep part of the key to show one, so it needs Core to report it (for example
+  `settings.get api_keys_set{openai: "…a3f"}`). Until the user decides or Core reports it, the
+  card says "Saved to the vault · {brain}". Brain keys never reach the model, so the "What I was
+  told" note does not apply to them.

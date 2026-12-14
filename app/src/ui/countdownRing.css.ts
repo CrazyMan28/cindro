@@ -10,7 +10,8 @@ export const ringLeft = style({
   stroke: vars.semantic.live,
   strokeWidth: vars.size.ringStroke,
   strokeLinecap: "round",
-  transition: `stroke-dashoffset ${vars.duration.card} linear, stroke ${vars.duration.card} ${vars.curve.out}`,
+  // The ring runs down smoothly between the seconds (S11); reduced motion steps it.
+  transition: `stroke-dashoffset ${vars.duration.tick} linear, stroke ${vars.duration.card} ${vars.curve.out}`,
   selectors: {
     [`${ring}[data-tone="needsYou"] &`]: { stroke: vars.semantic.needsYou },
     [`${ring}[data-still="true"] &`]: { transition: "none" },

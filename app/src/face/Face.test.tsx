@@ -154,6 +154,16 @@ describe("Face", () => {
     expect(container.querySelector(`[data-decor="${decor}"]`)).not.toBeNull();
   });
 
+  it("can leave out its decor and its ground shadow (the wake, S01: no sleep Zs on a waking light)", () => {
+    const plain = face({ state: "sleeping" });
+    expect(plain.container.querySelector('[data-decor="zz"]')).not.toBeNull();
+    expect(plain.container.querySelector(`.${s.shadow}`)).not.toBeNull();
+    plain.unmount();
+    const { container } = face({ state: "sleeping", decor: false, shadow: false });
+    expect(container.querySelector("[data-decor]")).toBeNull();
+    expect(container.querySelector(`.${s.shadow}`)).toBeNull();
+  });
+
   it("plays the state loop on the compositor, scaled by the personality tempo", () => {
     face({ state: "working" });
     const [loop] = loopCalls();

@@ -58,12 +58,17 @@ test("@live an approval answered with the recovery PIN resolves on both windows;
 
   // ---- the approval
   await admin.callRaw("session.send", { session_id: sid, text: "APPROVE_LIVE: tidy my notes every evening" });
-  const cardOf = (p: Page) => p.getByRole("article", { name: "Cindro wants to" });
+  const cardOf = (p: Page) => p.getByRole("article", { name: "Cindro needs your OK" });
   await expect(cardOf(a)).toBeVisible({ timeout: 30_000 });
   await expect(cardOf(b)).toBeVisible({ timeout: 30_000 });
   await expect(cardOf(a)).toContainText("If you approve");
 
-  await cardOf(a).getByRole("button", { name: "Approve", exact: true }).click();
+  // Hold to approve (BRIEF §4): a click is not enough.
+  const approve = cardOf(a).getByRole("button", { name: "Approve", exact: true });
+  await approve.hover();
+  await a.mouse.down();
+  await a.waitForTimeout(800);
+  await a.mouse.up();
   const sheet = a.getByRole("dialog", { name: "Use recovery PIN" });
   await expect(sheet).toBeVisible({ timeout: 10_000 });
   // Nothing is optimistic: both cards are still live while the PIN is asked for.
@@ -73,8 +78,8 @@ test("@live an approval answered with the recovery PIN resolves on both windows;
   await pin.fill(RECOVERY_PIN);
   await sheet.getByRole("button", { name: "Approve", exact: true }).click();
 
-  await expect(a.getByText(/^Approved/)).toBeVisible({ timeout: 20_000 });
-  await expect(b.getByText("Answered on another device")).toBeVisible({ timeout: 20_000 });
+  await expect(a.getByText(/^Approved once · Evening tidy · /)).toBeVisible({ timeout: 20_000 });
+  await expect(b.getByText(/^Answered on another device · Evening tidy/)).toBeVisible({ timeout: 20_000 });
   await expect(cardOf(a)).toHaveCount(0);
   await expect(cardOf(b)).toHaveCount(0);
   await expect(sheet).toHaveCount(0);
@@ -87,7 +92,9 @@ test("@live an approval answered with the recovery PIN resolves on both windows;
   await expect(askOf(b)).toContainText("Which folder should I tidy?", { timeout: 30_000 });
   await askOf(b).getByRole("button", { name: "Downloads" }).click();
   await expect(b.getByText("Answered · Downloads")).toBeVisible({ timeout: 20_000 });
-  await expect(a.getByText("Answered elsewhere")).toBeVisible({ timeout: 20_000 });
+  // A talker's question closes the same way when you type in the chat: window a can't tell
+  // which, so it says Answered, never claims "elsewhere".
+  await expect(a.getByText("Answered", { exact: true })).toBeVisible({ timeout: 20_000 });
   await expect(askOf(a)).toHaveCount(0);
   await brain.drained(30_000);
 });

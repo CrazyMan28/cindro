@@ -3,8 +3,10 @@
  * core/Proactive.cpp (notify.*), core/ProactiveLedger.cpp (proactive.items.*), the review queue
  * (review.*), ControlServerTeam (inbox.*: what bots sent the user, `sender_name` added for the
  * user's own mailbox) and ControlServerPhoneCalls (phone.calls.list). Every row is loose: Core
- * adds fields over time. None is marked mutating: these handlers ignore a request_id, and each
- * is safe to repeat (an act or ack lands once; a second review answer is not_found).
+ * adds fields over time. Core's idempotency cache (E05.02) answers any method that carries a
+ * `request_id` from its cache on a retry, so the writes that are not safe to repeat are marked
+ * mutating: `inbox.send` (a user's message has no dedupe key), `review.approve`/`reject` (a second
+ * answer is not_found) and `proactive.items.act`. Acks are safe to repeat.
  */
 import { z } from "zod";
 import { defineMethod } from "../registry";
@@ -60,6 +62,7 @@ export const proactiveItem = z
     state: z.string().default(""),
     created: z.number().default(0),
     told_at: z.number().default(0),
+    payload: obj.default({}),
   })
   .loose();
 export type ProactiveItem = z.infer<typeof proactiveItem>;
@@ -72,7 +75,8 @@ export const proactiveItemsList = defineMethod(
 export const proactiveItemsAct = defineMethod(
   "proactive.items.act",
   z.object({ id: z.number(), action: z.enum(ITEM_ACTIONS) }),
-  ok
+  ok,
+  { mutating: true },
 );
 
 // ------------------------------------------------------------------ reviews (what a bot wants to keep)
@@ -96,8 +100,17 @@ export const reviewList = defineMethod(
   z.object({ state: z.string().optional() }),
   z.object({ proposals: z.array(proposal).default([]) }).loose(),
 );
-export const reviewApprove = defineMethod("review.approve", z.object({ id: z.number() }), ok);
-export const reviewReject = defineMethod("review.reject", z.object({ id: z.number() }), ok);
+/**
+ * Approving a calendar proposal starts a real write through the connector, which may itself need
+ * your OK: Core answers `{state: "needs_approval", approval_id}` (ControlServerConnectors).
+ */
+export const reviewApprove = defineMethod(
+  "review.approve",
+  z.object({ id: z.number() }),
+  z.object({ ok: z.boolean().optional(), state: z.string().optional(), approval_id: z.string().optional() }).loose(),
+  { mutating: true },
+);
+export const reviewReject = defineMethod("review.reject", z.object({ id: z.number() }), ok, { mutating: true });
 
 // ------------------------------------------------------------------ inbox (bots' messages to the user)
 
@@ -132,29 +145,53 @@ export const inboxThread = defineMethod(
 export const inboxSend = defineMethod(
   "inbox.send",
   z.object({ to: z.string(), body: z.string(), thread: z.string().optional(), kind: z.string().optional() }),
-  z.object({ id: z.number().default(0), thread: z.string().default(""), wake: z.string().default("") }).loose()
+  z.object({ id: z.number().default(0), thread: z.string().default(""), wake: z.string().default("") }).loose(),
+  { mutating: true },
 );
 export const inboxAck = defineMethod("inbox.ack", z.object({ id: z.number() }), ok);
 
+/** A bot's threads (`inbox.threads {agent}`, default exec): with whom it talked, not what was said. */
+export const threadSummary = z
+  .object({
+    thread: z.string(),
+    last_id: z.number().default(0),
+    messages: z.number().default(0),
+    queued: z.number().default(0),
+  })
+  .loose();
+export type ThreadSummary = z.infer<typeof threadSummary>;
+
+export const inboxThreads = defineMethod(
+  "inbox.threads",
+  z.object({ agent: z.string().optional() }),
+  z.object({ threads: z.array(threadSummary).default([]) }).loose(),
+);
+
 // ------------------------------------------------------------------ phone calls (recents)
 
-const line = z.object({ who: z.string().default(""), role: z.string().optional(), text: z.string().default("") }).loose();
-
+/**
+ * One call as `PhoneCall::toJson` gives it: the transcript is a list of "Caller: …" and "Bot: …"
+ * lines, `peer` is an extension and `peer_label` says who that is ("Phone line", "You").
+ */
 export const recentCall = z
   .object({
-    id: z.union([z.string(), z.number()]).transform(String).default(""),
     call_id: z.string().optional(),
+    id: z.union([z.string(), z.number()]).transform(String).optional(),
     bot_id: z.string().default(""),
+    bot_name: z.string().default(""),
     direction: z.string().default(""),
     peer: z.string().default(""),
+    peer_label: z.string().default(""),
+    state: z.string().default(""),
+    reason: z.string().default(""),
+    outcome: z.string().default(""),
     started_at: z.number().default(0),
     ended_at: z.number().optional(),
     duration_s: z.number().default(0),
-    status: z.string().default(""),
-    summary: z.string().default(""),
-    transcript: z.array(line).default([]),
+    transcript: z.array(z.string()).default([]),
   })
-  .loose();
+  .loose()
+  .transform(({ id, ...c }) => ({ ...c, call_id: c.call_id ?? id ?? "" }));
 export type RecentCall = z.infer<typeof recentCall>;
 
 export const phoneCallsList = defineMethod(
@@ -184,5 +221,6 @@ declare module "../registry" {
     "inbox.send": typeof inboxSend;
     "inbox.ack": typeof inboxAck;
     "phone.calls.list": typeof phoneCallsList;
+    "inbox.threads": typeof inboxThreads;
   }
 }
