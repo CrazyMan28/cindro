@@ -437,7 +437,8 @@ export const tokens = {
   "clockHidden": 1000,
   "stillWorking": 30000,
   "prefetchHover": 120,
-  "agentsPoll": 5000
+  "agentsPoll": 5000,
+  "jobLookup": 2000
  },
  "tint": {
   "scrim": 0.55,
