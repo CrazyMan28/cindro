@@ -1,7 +1,7 @@
 /**
- * What Home reads (S02): the routines (`schedule.list`), the check-ins (`checkin.list`, which
- * also returns Core's built-in briefing, recap and prep rows), the briefings, and the setup
- * objectives (`onboarding.get`). Daemon: ControlServer handleScheduleList, ControlServerProactive,
+ * What Home reads (S02): the routines (`schedule.list`; for a person it returns every row
+ * `checkin.list` would, Core's briefing, recap and prep included) and the setup objectives
+ * (`onboarding.get`, each `open | addressed | skipped`). Daemon: ControlServer handleScheduleList,
  * ControlServerOnboarding.
  */
 import { z } from "zod";
@@ -24,8 +24,6 @@ export const scheduleRow = z
 export type ScheduleRow = z.infer<typeof scheduleRow>;
 
 export const scheduleList = defineMethod("schedule.list", empty, z.object({ schedules: z.array(scheduleRow).default([]) }).loose());
-export const checkinList = defineMethod("checkin.list", empty, z.object({ checkins: z.array(scheduleRow).default([]) }).loose());
-export const briefingList = defineMethod("briefing.list", empty, z.object({ briefings: z.array(z.unknown()).default([]) }).loose());
 
 export const onboardingState = z
   .object({ done: z.boolean().optional(), objectives: z.record(z.string(), z.string()).optional() })
@@ -37,8 +35,6 @@ export const onboardingGet = defineMethod("onboarding.get", empty, onboardingSta
 declare module "../registry" {
   interface Methods {
     "schedule.list": typeof scheduleList;
-    "checkin.list": typeof checkinList;
-    "briefing.list": typeof briefingList;
     "onboarding.get": typeof onboardingGet;
   }
 }

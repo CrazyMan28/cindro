@@ -64,6 +64,15 @@ export interface DeviceDot {
 
 /** The paired devices (`devices.overview`), refreshed on `devices.changed`. */
 export function useDeviceDots(): DeviceDot[] {
+  return useDevices().devices;
+}
+
+/**
+ * The paired devices and whether Core has said them: `known` is false before `devices.overview`
+ * answers and when it failed, so nothing claims "no devices" Core never said (X9). `updatedAt` is
+ * when Core said them (a saved answer keeps its age offline).
+ */
+export function useDevices(): { devices: DeviceDot[]; known: boolean; updatedAt: number | undefined } {
   const { link } = useServices();
   const { state } = useConnection();
   const q = useQuery({
@@ -74,7 +83,8 @@ export function useDeviceDots(): DeviceDot[] {
     },
     enabled: !!link && state === "connected",
   });
-  return (q.data?.devices ?? []).map((d) => ({ id: d.id, name: d.name ?? d.id, online: d.online === true }));
+  const devices = (q.data?.devices ?? []).map((d) => ({ id: d.id, name: d.name ?? d.id, online: d.online === true }));
+  return { devices, known: q.data !== undefined, updatedAt: q.data !== undefined ? q.dataUpdatedAt : undefined };
 }
 
 /** The active mode (`mode.get_active`), refreshed on `mode.changed`. */

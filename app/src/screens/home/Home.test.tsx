@@ -232,14 +232,16 @@ describe("Home claims nothing Core hasn't said (X9, S02 review)", () => {
   });
 
   it("offline, says how old the last known times are as the minutes pass", async () => {
-    fakeTime(T0);
+    // Half past the minute, so the minute ticks fall between whole minutes of age.
+    fakeTime(T0 + 30_000);
     const { c, link } = renderApp();
     const next = await region("Coming up");
     await waitFor(() => { expect(next).toHaveTextContent("Morning check"); });
     c.refuseKeys();
     c.drop();
     await waitFor(() => { expect(link.state).not.toBe("connected"); });
-    await advance(3 * 60_000);
+    // The line moves on the minute: at 8:04 the answer heard at 8:00:30 is 3 min old.
+    await advance(3 * 60_000 + 30_000);
     expect(await region("Coming up")).toHaveTextContent("Updated 3 min ago");
   });
 
@@ -255,7 +257,7 @@ describe("Home claims nothing Core hasn't said (X9, S02 review)", () => {
     const c = core();
     c.refuseKeys();
     renderApp("/home", c);
-    expect(await within(main()).findByRole("alert")).toHaveTextContent("cindro-core isn't reachable");
+    expect(await within(await screen.findByRole("main")).findByRole("alert")).toHaveTextContent("cindro-core isn't reachable");
     const next = await region("Coming up");
     expect(next).toHaveTextContent("Water the plants");
     expect(next).toHaveTextContent("Updated 5 min ago");

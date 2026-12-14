@@ -150,10 +150,10 @@ export const shell = {
 
 /** How old a view restored from the saved cache is (PLAN F09). */
 export const freshness = {
-  justNow: "From just now",
-  minutes: (n: number) => `From ${String(n)} min ago`,
-  hours: (n: number) => `From ${String(n)} h ago`,
-  days: (n: number) => (n === 1 ? "From 1 day ago" : `From ${String(n)} days ago`),
+  justNow: "Updated just now",
+  minutes: (n: number) => `Updated ${String(n)} min ago`,
+  hours: (n: number) => `Updated ${String(n)} h ago`,
+  days: (n: number) => (n === 1 ? "Updated 1 day ago" : `Updated ${String(n)} days ago`),
 } as const;
 
 /**
@@ -166,7 +166,12 @@ export const pages = {
     lede: "What needs you, what's happening and what's next.",
     needsYou: { title: "Needs you", empty: "Nothing needs you right now." },
     happening: { title: "Happening now", empty: "No work running." },
-    comingUp: { title: "Coming up", empty: "Routines, reminders and briefings show here." },
+    comingUp: {
+      title: "Coming up",
+      empty: "Routines, reminders and briefings show here.",
+      failed: "Couldn't read what's coming up",
+      failedWhy: "cindro-core didn't answer the question.",
+    },
     /** Countdowns (S02). */
     soon: "in under a minute",
     inMin: (n: number) => `in ${String(n)} min`,

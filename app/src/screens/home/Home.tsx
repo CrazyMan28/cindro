@@ -7,11 +7,12 @@
 import { useNavigate } from "@tanstack/react-router";
 import { motion as m } from "motion/react";
 import type { ReactNode } from "react";
-import { errors, pages, shell as shellCopy } from "../../copy/strings";
+import { pages, ui } from "../../copy/strings";
 import { motion, reduced } from "../../design/motion";
 import { fromAgo } from "../../query/persist";
-import { useComingUp, useMinuteNow, useSetupLeft } from "../../services/home";
-import { useAppData, useReadiness, useRetry } from "../../services/services";
+import { Ready } from "../../routes/pages";
+import { type ComingUp, useComingUp, useMinuteNow, useNeedsYouItems, useSetupLeft } from "../../services/home";
+import { useAppData } from "../../services/services";
 import * as shell from "../../shell/shell.css";
 import { useUrlLayer } from "../../shell/urlLayer";
 import { useReducedMotion } from "../../shell/useReducedMotion";
@@ -19,15 +20,12 @@ import { Button } from "../../ui/Button";
 import { ErrorState } from "../../ui/ErrorState";
 import { Skeleton } from "../../ui/Skeleton";
 import * as s from "./home.css";
-import { countdown, type HomeSection, HOME_SECTIONS, happeningItems, needsYouItems, sectionDelay, type Upcoming } from "./model";
+import { countdown, type HomeSection, HOME_SECTIONS, happeningItems, sectionDelay, type Upcoming, whenFormats } from "./model";
 
 const copy = pages.home;
-const WHEN = new Intl.DateTimeFormat(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" });
+const WHEN = whenFormats();
 
 export function Home() {
-  const readiness = useReadiness();
-  const retry = useRetry();
-  const navigate = useNavigate();
   const now = useMinuteNow();
   const coming = useComingUp(now);
   return (
@@ -35,40 +33,45 @@ export function Home() {
       <h1 className={shell.h1}>{copy.title}</h1>
       <p className={shell.lede}>{copy.lede}</p>
       <div className={shell.sections}>
-        {readiness === "none" && (
-          <ErrorState
-            what={errors.offline.what}
-            why={errors.offline.why}
-            action={{ label: shellCopy.connect, onClick: () => { void navigate({ to: "/connect" }); } }}
-          />
-        )}
-        {readiness === "offline" && (
-          <>
-            <ErrorState what={errors.offline.what} why={errors.offline.why} action={{ label: errors.offline.fix, onClick: retry }} />
-            {coming.updatedAt !== undefined && coming.items.length > 0 && (
+        <Ready
+          offline={
+            coming.updatedAt !== undefined &&
+            coming.items.length > 0 && (
               <Part name="coming-up" order={0}>
                 <p className={s.fresh}>{fromAgo(coming.updatedAt, now)}</p>
                 <ComingUpList items={coming.items} now={now} />
               </Part>
-            )}
-          </>
-        )}
-        {(readiness === "loading" || readiness === "ready") && (
-          <Skeleton loading={readiness === "loading"} onRetry={retry}>
-            <SetupTray />
-            {HOME_SECTIONS.map((name, i) => (
-              <Part key={name} name={name} order={i}>
-                {name === "needs-you" && <NeedsYou now={now} />}
-                {name === "happening" && <Happening />}
-                {name === "coming-up" &&
-                  (coming.items.length > 0 ? <ComingUpList items={coming.items} now={now} /> : <p className={shell.sectionBody}>{copy.comingUp.empty}</p>)}
-              </Part>
-            ))}
-          </Skeleton>
-        )}
+            )
+          }
+        >
+          <SetupTray />
+          {HOME_SECTIONS.map((name, i) => (
+            <Part key={name} name={name} order={i}>
+              {name === "needs-you" && <NeedsYou />}
+              {name === "happening" && <Happening />}
+              {name === "coming-up" && <ComingUpBody coming={coming} now={now} />}
+            </Part>
+          ))}
+        </Ready>
       </div>
     </div>
   );
+}
+
+/** Coming up says nothing before Core has answered, and says so plainly when it couldn't (X9). */
+function ComingUpBody({ coming, now }: { coming: ComingUp; now: number }) {
+  if (coming.status === "pending") {
+    return (
+      <Skeleton loading onRetry={coming.retry} lines={2}>
+        {null}
+      </Skeleton>
+    );
+  }
+  if (coming.status === "error") {
+    return <ErrorState what={copy.comingUp.failed} why={copy.comingUp.failedWhy} action={{ label: ui.retry, onClick: coming.retry }} />;
+  }
+  if (coming.items.length === 0) return <p className={shell.sectionBody}>{copy.comingUp.empty}</p>;
+  return <ComingUpList items={coming.items} now={now} />;
 }
 
 const TITLES: Record<HomeSection, string> = {
@@ -106,12 +109,10 @@ function SetupTray() {
   );
 }
 
-function NeedsYou({ now }: { now: number }) {
-  const approvals = useAppData((d) => d.approvals);
-  const questions = useAppData((d) => d.questions);
+function NeedsYou() {
   const sessionBots = useAppData((d) => d.sessionBots);
   const navigate = useNavigate();
-  const items = needsYouItems(approvals, questions, now);
+  const items = useNeedsYouItems();
   const toInbox = () => { void navigate({ to: "/inbox/$segment", params: { segment: "needs-you" } }); };
   if (items.length === 0) return <p className={shell.sectionBody}>{copy.needsYou.empty}</p>;
   return (

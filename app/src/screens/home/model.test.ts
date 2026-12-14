@@ -1,7 +1,7 @@
 /**
  * S02 Home's pure model (FEATURES P.home-dashboard, BRIEF §3): the three parts in order with the
  * stagger token; Needs you from the approvals and questions slices; Happening now from the jobs
- * slice; Coming up countdowns from schedule.list, checkin.list and the briefings; the setup tray.
+ * slice; Coming up countdowns from schedule.list (which holds the briefings too); the setup tray.
  */
 import { describe, expect, it } from "vitest";
 import { stagger } from "../../design/motion";

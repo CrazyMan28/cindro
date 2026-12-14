@@ -21,6 +21,9 @@ function core() {
   c.handle("approval.pending", () => ({ approvals: [] }));
   c.handle("question.list", () => ({ questions: [] }));
   c.handle("phone.calls.list", () => ({ live: [] }));
+  // Home's own reads (S02): Core always answers these.
+  c.handle("schedule.list", () => ({ schedules: [] }));
+  c.handle("onboarding.get", () => ({ done: true, objectives: {} }));
   return c;
 }
 

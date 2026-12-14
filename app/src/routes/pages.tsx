@@ -25,8 +25,11 @@ function Page({ title, lede, children }: { title: string; lede: string; children
   );
 }
 
-/** What Core said, or why there's nothing to say yet. */
-function Ready({ children }: { children: ReactNode }) {
+/**
+ * What Core said, or why there's nothing to say yet (X9). `offline` shows under the alert while
+ * Core is away: only what was saved from Core, labelled with its age (Home's Coming up).
+ */
+export function Ready({ children, offline }: { children: ReactNode; offline?: ReactNode }) {
   const readiness = useReadiness();
   const retry = useRetry();
   const navigate = useNavigate();
@@ -40,7 +43,12 @@ function Ready({ children }: { children: ReactNode }) {
     );
   }
   if (readiness === "offline") {
-    return <ErrorState what={errors.offline.what} why={errors.offline.why} action={{ label: errors.offline.fix, onClick: retry }} />;
+    return (
+      <>
+        <ErrorState what={errors.offline.what} why={errors.offline.why} action={{ label: errors.offline.fix, onClick: retry }} />
+        {offline}
+      </>
+    );
   }
   return (
     <Skeleton loading={readiness === "loading"} onRetry={retry}>

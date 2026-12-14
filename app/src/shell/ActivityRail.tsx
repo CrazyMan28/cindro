@@ -4,21 +4,22 @@
  * plainly when it has nothing, but only once Core has spoken (X9): before that the column is empty.
  */
 import { pages, shell as copy } from "../copy/strings";
-import { countdown, happeningItems } from "../screens/home/model";
+import { countdown, happeningItems, whenFormats } from "../screens/home/model";
 import * as h from "../screens/home/home.css";
 import { useComingUp, useMinuteNow } from "../services/home";
 import { useAppData, useReadiness } from "../services/services";
-import { useDeviceDots } from "../services/status";
+import { useDevices } from "../services/status";
 import * as s from "./shell.css";
 
-const WHEN = new Intl.DateTimeFormat(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" });
+const WHEN = whenFormats();
 const RAIL_COMING = 3;
 
 export function ActivityRail() {
   const jobs = useAppData((d) => d.jobs);
   const now = useMinuteNow();
-  const coming = useComingUp(now).items.slice(0, RAIL_COMING);
-  const devices = useDeviceDots();
+  const upcoming = useComingUp(now);
+  const coming = upcoming.items.slice(0, RAIL_COMING);
+  const { devices, known: devicesKnown } = useDevices();
   const work = happeningItems(jobs);
   const ready = useReadiness() === "ready";
   if (!ready) return null;
@@ -41,7 +42,7 @@ export function ActivityRail() {
       </section>
       <section className={h.railPart} aria-label={pages.home.comingUp.title}>
         <h2 className={s.sectionTitle}>{pages.home.comingUp.title}</h2>
-        {coming.length === 0 ? (
+        {upcoming.status !== "success" ? null : coming.length === 0 ? (
           <p className={h.fresh}>{pages.home.comingUp.empty}</p>
         ) : (
           <ul className={h.list}>
@@ -56,7 +57,7 @@ export function ActivityRail() {
       </section>
       <section className={h.railPart} aria-label={copy.devices}>
         <h2 className={s.sectionTitle}>{copy.devices}</h2>
-        {devices.length === 0 ? (
+        {!devicesKnown ? null : devices.length === 0 ? (
           <p className={h.fresh}>{copy.noDevices}</p>
         ) : (
           <ul className={h.list}>
