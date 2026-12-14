@@ -202,7 +202,7 @@ export const input = style({
 });
 
 /** The example in an error ("like cindro-core:8796"). */
-export const example = style({ fontFamily: vars.font.mono, fontSize: vars.type.mono.size, color: vars.color.fg });
+export const example = style({ fontFamily: vars.font.mono, fontSize: vars.type.mono.size, color: vars.color.fg, whiteSpace: "nowrap" });
 
 /** The six cells, with the real input laid over them. */
 export const code = style({ position: "relative", display: "flex", gap: vars.space.s3, width: "fit-content", maxWidth: "100%" });
@@ -225,6 +225,8 @@ export const cell = style({
   selectors: {
     "&[data-filled]": { background: vars.color.s3 },
     "&[data-active]": { boxShadow: `inset 0 0 0 ${vars.size.focus} ${vars.color.focus}` },
+    // Two groups of three, the way a code is read out.
+    "&:nth-child(4)": { marginInlineStart: vars.space.s3 },
   },
   ...reducedOff,
 });

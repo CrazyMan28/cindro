@@ -27,8 +27,16 @@ async function open(page: Page, theme: string, width: number, height: number) {
       },
     },
   });
-  fake.attach(await installTauriShim(page, fake.handler));
+  // Every ping takes about 40 ms, so the round trip always has two digits and the masked
+  // number keeps the same width (tabular figures): nothing beside it moves between runs.
+  const handler = async (cmd: string, args: Record<string, unknown>) => {
+    if (cmd === "device_call" && args.method === "ping") await new Promise((r) => setTimeout(r, 40));
+    return fake.handler(cmd, args);
+  };
+  fake.attach(await installTauriShim(page, handler));
   await page.setViewportSize({ width, height });
+  // Reduced motion, so the face and the steps are never mid-animation in a shot.
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto(`/home?theme=${theme}`);
   await page.evaluate(() => document.fonts.ready);
   await expect(page.getByRole("button", { name: /Mode: Focus/ })).toBeVisible();

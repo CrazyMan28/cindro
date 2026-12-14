@@ -10,6 +10,8 @@ async function open(page: Page, theme: string, width: number, height: number) {
   const fake = pairFake();
   fake.attach(await installTauriShim(page, fake.handler));
   await page.setViewportSize({ width, height });
+  // Reduced motion, so the face and the steps are never mid-animation in a shot.
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto(`/connect?theme=${theme}`);
   await page.evaluate(() => document.fonts.ready);
   const main = page.getByRole("main");
