@@ -480,6 +480,15 @@ describe("Home's header, briefing and problems (S02 review: plan 3, 4, 6; UI 21)
 });
 
 describe("Home's rows lead somewhere (S02 review: plan 7, 8, 12, 16, 18; UI 2, 3, 8, 14, 16, 18, 19)", () => {
+  it("each Coming up row carries a small glyph of its kind", async () => {
+    renderApp("/home", core(), 1600);
+    const next = await region("Coming up");
+    await waitFor(() => { expect(next).toHaveTextContent("Morning briefing"); });
+    const kinds = (el: HTMLElement) => [...el.querySelectorAll("svg[data-kind]")].map((g) => g.getAttribute("data-kind"));
+    expect(kinds(next)).toEqual(["briefing", "routine"]);
+    for (const g of next.querySelectorAll("svg[data-kind]")) expect(g).toHaveAttribute("aria-hidden", "true");
+  });
+
   it("each thing that needs you names who asks and when it runs out, and opens on its card", async () => {
     const { history } = renderApp();
     const needs = await region("Needs you");
