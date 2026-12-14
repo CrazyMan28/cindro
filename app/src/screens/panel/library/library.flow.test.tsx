@@ -638,6 +638,20 @@ describe("typing in the Library's forms", () => {
     expect(within(cmds).getByRole("textbox", { name: "What it does" })).toHaveValue("Ship it");
   });
 
+  it("a card opened while searching stays open when the search stops matching and is cleared", async () => {
+    open(core({ memories: [MEM("m1", "Likes oat milk")] }));
+    const lib = await library();
+    const search = within(lib).getByRole("searchbox", { name: "Search Forge's library" });
+    fireEvent.change(search, { target: { value: "oat" } });
+    const mem = await within(lib).findByRole("region", { name: "Memory" });
+    fireEvent.click(await within(mem).findByRole("button", { name: /Likes oat milk/ }));
+    fireEvent.change(search, { target: { value: "zzz" } });
+    await within(lib).findByText("Nothing in Forge's library matches “zzz”");
+    fireEvent.change(search, { target: { value: "" } });
+    const again = await within(lib).findByRole("region", { name: "Memory" });
+    expect(within(again).getByRole("button", { name: "Fix wording" })).toBeInTheDocument();
+  });
+
   it("the Library search keeps the focus while a form is open below it", async () => {
     open(core({ memories: [MEM("m1", "Likes oat milk")] }));
     const lib = await library();

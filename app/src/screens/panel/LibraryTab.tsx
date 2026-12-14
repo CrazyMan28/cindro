@@ -37,20 +37,18 @@ export function LibraryTab({ botId, name }: { botId: string; name: string }) {
   return (
     <>
       <input type="search" className={s.field} aria-label={t.library.search(name)} placeholder={t.library.search(name)} value={query} onChange={(e) => { setQuery(e.target.value); }} />
-      {nothing ? (
+      {nothing && (
         <div className={s.empty}>
           <p className={s.emptyTitle}>{t.library.noMatch(name, query.trim())}</p>
           <button type="button" className={s.small} onClick={clear}>{t.library.clear}</button>
         </div>
-      ) : (
-        <>
-          <FilesSection f={files} name={name} query={q} />
-          <MemorySection botId={botId} name={name} query={q} m={memory} />
-          <SkillsSection botId={botId} query={q} />
-          <CommandsSection query={q} />
-          <NotesSection query={q} />
-        </>
       )}
+      {/* Kept mounted while nothing matches (each steps aside), so an open card stays open. */}
+      <FilesSection f={files} name={name} query={q} />
+      <MemorySection botId={botId} name={name} query={q} m={memory} />
+      <SkillsSection botId={botId} query={q} />
+      <CommandsSection query={q} />
+      <NotesSection query={q} />
     </>
   );
 }
