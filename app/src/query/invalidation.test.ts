@@ -2,8 +2,8 @@
  * F08: events win over polling (ARCHITECTURE 5.2): each Core event invalidates the queries it
  * changes; a reconnect refetches what is on screen; nothing polls while connected.
  */
-import { QueryClient } from "@tanstack/react-query";
-import { describe, expect, it } from "vitest";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import { describe, expect, it, vi } from "vitest";
 import type { CoreEvent, LinkState } from "../protocol/link/CoreLink";
 import { createQueryClient } from "./client";
 import { attachInvalidation, INVALIDATION, invalidationFor } from "./invalidation";
@@ -102,6 +102,34 @@ describe("attachInvalidation", () => {
     expect(calls).toEqual([qk.devices(), "all"]);
     off();
     expect(f.listeners()).toBe(0);
+  });
+});
+
+describe("a settled query after a reconnect (S11 with S02)", () => {
+  it("sits out the refetch-everything, but its own event still refetches it", async () => {
+    const client = new QueryClient();
+    let reads = 0;
+    const off = new QueryObserver(client, { queryKey: qk.onboarding(), queryFn: () => { reads += 1; return { done: true }; }, staleTime: Infinity }).subscribe(() => undefined);
+    await vi.waitFor(() => { expect(client.getQueryData(qk.onboarding())).toEqual({ done: true }); });
+    expect(reads).toBe(1);
+    let current: LinkState = "connected";
+    const st = new Set<(s: LinkState) => void>();
+    const ev = new Set<(e: CoreEvent) => void>();
+    const link = {
+      get state() { return current; },
+      onEvent: (fn: (e: CoreEvent) => void) => { ev.add(fn); return () => { ev.delete(fn); }; },
+      onState: (fn: (s: LinkState) => void) => { st.add(fn); return () => { st.delete(fn); }; },
+    };
+    const set = (s: LinkState) => { current = s; for (const f of st) f(s); };
+    const stop = attachInvalidation(link, client, { settled: (key, data) => key[0] === "onboarding" && (data as { done?: boolean } | undefined)?.done === true });
+    set("offline");
+    set("connected");
+    await new Promise((r) => setTimeout(r, 10));
+    expect(reads).toBe(1);
+    for (const f of ev) f({ event: "onboarding.changed", data: {} });
+    await vi.waitFor(() => { expect(reads).toBe(2); });
+    stop();
+    off();
   });
 });
 

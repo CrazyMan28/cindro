@@ -59,8 +59,16 @@ interface EventSource {
   onState(fn: (s: LinkState) => void): () => void;
 }
 
+export interface InvalidationOpts {
+  /**
+   * A query this says is final sits out the refetch-everything after a reconnect; its own event
+   * still refetches it (S11: a finished setup; S02: `onboarding.get` re-checks sign-ins each call).
+   */
+  settled?: (queryKey: readonly unknown[], data: unknown) => boolean;
+}
+
 /** Wire a link to a query client; returns the stop function. */
-export function attachInvalidation(link: EventSource, client: QueryClient): () => void {
+export function attachInvalidation(link: EventSource, client: QueryClient, { settled }: InvalidationOpts = {}): () => void {
   // onState does not replay the current state: a link already connected counts as the first connect.
   let everConnected = link.state === "connected";
   let dropped = false;
@@ -72,7 +80,7 @@ export function attachInvalidation(link: EventSource, client: QueryClient): () =
       if (everConnected) dropped = true;
       return;
     }
-    if (everConnected && dropped) void client.invalidateQueries();
+    if (everConnected && dropped) void client.invalidateQueries(settled ? { predicate: (q) => !settled(q.queryKey, q.state.data) } : undefined);
     everConnected = true;
     dropped = false;
   });

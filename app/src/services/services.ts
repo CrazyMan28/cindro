@@ -176,7 +176,7 @@ export function createServices(link: CoreLink | null, opts: { persist?: PersistS
       };
       const offs = [
         app.getState().attach(link),
-        attachInvalidation(link, query),
+        attachInvalidation(link, query, { settled: setupFinished }),
         fillHoles(link, app),
         link.onState((st) => {
           if (st === "connected") {
