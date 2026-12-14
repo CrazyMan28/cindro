@@ -1,0 +1,19 @@
+{
+ "comment": "Contract A reconnect backoff (ARCHITECTURE 4.2): 1 s doubling to 30 s, jitter +-20%. delay(attempt, r) = base * (1 + (2r - 1) * 0.2) for r in [0,1). Shared by TS and Rust tests.",
+ "baseMs": 1000,
+ "capMs": 30000,
+ "jitter": 0.2,
+ "cases": [
+  { "attempt": 0, "r": 0.5, "ms": 1000 },
+  { "attempt": 0, "r": 0, "ms": 800 },
+  { "attempt": 0, "r": 0.999999, "ms": 1199.9996 },
+  { "attempt": 1, "r": 0.5, "ms": 2000 },
+  { "attempt": 2, "r": 0.5, "ms": 4000 },
+  { "attempt": 3, "r": 0.5, "ms": 8000 },
+  { "attempt": 4, "r": 0.5, "ms": 16000 },
+  { "attempt": 5, "r": 0.5, "ms": 30000 },
+  { "attempt": 5, "r": 0, "ms": 24000 },
+  { "attempt": 12, "r": 0.5, "ms": 30000 },
+  { "attempt": 60, "r": 1, "ms": 36000 }
+ ]
+}

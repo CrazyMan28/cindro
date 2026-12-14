@@ -1,11 +1,19 @@
 //! Cindro app shell (Tauri 2) for Windows, Linux and Android.
 //!
-//! F01 scope: the Tauri builder, the main window and a display-free `--selftest`.
-//! The connection (CoreLink), launch-flag parser and desktop natives arrive in later units.
+//! F01: the Tauri builder, the main window and a display-free `--selftest`.
+//! F04: the Contract A link to Cindro Core (`config`, `link`).
+//! F05: the device identity (`identity`) and the Contract C device link (`link::device`).
+//! Launch flags and desktop natives arrive in later units.
+
+pub mod config;
+pub mod identity;
+pub mod link;
 
 use std::ffi::OsStr;
+use std::sync::Arc;
 
 use tauri::utils::assets::AssetKey;
+use tauri::Manager;
 
 /// The flag that makes the binary check itself and exit without opening a window.
 pub const SELFTEST_FLAG: &str = "--selftest";
@@ -115,6 +123,24 @@ pub fn run_selftest() -> i32 {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .setup(|app| {
+            let emitter = Arc::new(link::tauri_cmds::TauriEmitter(app.handle().clone()));
+            app.manage(link::manager::Link::new(
+                emitter,
+                link::manager::LinkOpts::local(),
+            ));
+            app.manage(Arc::new(link::device_cmds::DeviceLink::default()));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            link::tauri_cmds::link_connect,
+            link::tauri_cmds::link_call,
+            link::tauri_cmds::link_close,
+            link::device_cmds::device_pair,
+            link::device_cmds::device_connect,
+            link::device_cmds::device_call,
+            link::device_cmds::device_close
+        ])
         .run(context())
         .expect("error while running the Cindro app");
 }

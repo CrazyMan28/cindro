@@ -24,6 +24,30 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
+tokio-tungstenite = "0.29"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+ed25519-dalek = "2"
+sha2 = "0.10"
+base64 = "0.22"
+getrandom = "0.3"
+# Seed copies are wiped on drop.
+zeroize = "1"
+
+# The device seed lives in the OS keychain on desktop: Secret Service on Linux,
+# Credential Manager on Windows. Android keeps it in the Keystore (M5).
+[target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
+keyring = { version = "3", features = ["sync-secret-service", "crypto-rust", "windows-native"] }
+
+[features]
+# Live tests against a real jarvisd (tests/contract.rs); CI's app-contract job runs them.
+contract = []
+
+[[test]]
+name = "contract"
+required-features = ["contract"]
 
 [profile.release]
 codegen-units = 1

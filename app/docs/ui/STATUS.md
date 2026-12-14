@@ -16,6 +16,7 @@ workflow or doc, check this list. Reuse; never regenerate.**
 | **F01 scaffold**: React root, Tauri shell with `--selftest`, Android project, CI | `app/`, `.github/workflows/app-ci.yml` | Done, reviewed |
 | **F02 tokens and primitives**: the app's own B+ tokens and generator (`app/design/`), theme, motion (MOTION.md §2), contrast, bundled fonts, and 13 primitives (Button, HoldButton, CommitButton, Skeleton, EmptyState, ErrorState, CopyButton, IntentChip, ReceiptPill, Toggle3, AskCindro, NextLane, HostOnlyNote) plus the gallery, with tests | `app/design`, `app/src/design`, `app/src/ui`, `app/src/gallery` | **Done (B+)**, branch `app/F02-bplus` |
 | **F03 face renderer**: the living bot face from the shared face spec. It has 7 bodies, 13 states, 7 personalities and 17 tricks. It shows Core's `face_state`; the client adds only offline, listening and talking. Loops and tricks are Web Animations on the compositor, with no per-frame React. It also has blinks, glances, pointer tracking, hover and press, and taps. It holds a still pose under reduced motion, under 22 px and when offline. The fixtures match within 1e-3 in Vitest and in the browser, and ten idle faces run at 60 fps. The live test is in F04's contract file (PLAN.md F03). Hooks for later units: `FaceHandle.play` and `blink`. The wake, glow and born animations are not F03 (PLAN.md F03, "Not in F03") | `app/src/face/`, `app/tests/e2e/face*.spec.ts`, the gallery's Face stories, face tokens in `app/design/tokens.json` | **Done**, branch `app/F03-face` (pushed as `claude/app-f03-face`) |
+| **F04 Contract A link**: CoreLink with WsLink, FakeLink and TauriLink on one conformance suite; the Rust ControlConn and app-wide Link (reconnect loop, window refcount, ping handshake); config resolution; error copy; the method inventory; the live jarvisd harness and contract tests | `app/src/protocol`, `app/src-tauri/src/{config.rs,link/}`, `app/tests/contract`, branch `claude/app-f04-link` | Done, in review |
 | **F00 looks**: five clickable prototypes; the owner picked B+ | `app/docs/looks/sim/`, artifacts | Done |
 | **Setup mockups** | `app/docs/reference/firstrun-mockup/` | Done |
 | **Owner decisions**: B+, the four rules, the new map, motion, setup | `app/docs/ui/BRIEF.md`, `MOTION.md`, `SETUP-CHAT.md` | Done |
@@ -59,5 +60,6 @@ workflow or doc, check this list. Reuse; never regenerate.**
 
 ## Next real work
 
-PLAN.md order, from where it stopped: **F04** onward; F02 (B+) and F03 (face) are done. Each unit is TDD, with
-its own PR, merged when green. CI runs in the background.
+PLAN.md order, from where it stopped: F02 (B+) and F03 (face) are done; **F04** (Contract A
+link) is in review; next F05 onward. Each unit is TDD, with its own PR, merged when green. CI
+runs in the background.

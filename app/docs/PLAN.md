@@ -139,28 +139,28 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 
 **F04 Contract A link core (TS + Rust ControlConn)**
 - Features: X1–X4, A.connection-status (protocol part), N.daemon-connect-local (protocol part).
-- Files: `src/protocol/link/{CoreLink.ts,WsLink.ts,FakeLink.ts,TauriLink.ts}`, `src/protocol/contractA/{errors.ts,events.ts,methods/core.ts}`, `src/protocol/{requestId.ts,timeouts.ts,redact.ts}`, `src-tauri/src/link/{mod.rs,control.rs,backoff.rs,frames.rs}`, `src-tauri/src/config.rs`, `tests/contract/link-conformance.ts`, `tests/vectors/*.json`.
+- Files: `src/protocol/link/{CoreLink.ts,WsLink.ts,FakeLink.ts,TauriLink.ts}`, `src/protocol/contractA/{registry.ts,frames.ts,errors.ts,methods/core.ts}`, `src/protocol/{requestId.ts,timeouts.ts,redact.ts,backoff.ts}`, `src-tauri/src/link/{mod.rs,control.rs,manager.rs,tauri_cmds.rs,backoff.rs,frames.rs}`, `src-tauri/src/config.rs`, `src-tauri/build.rs` and `capabilities/main.json` (the link commands), `tests/contract/{link-conformance.ts,fakeDaemon.ts,fakeTauri.ts,harness/jarvisd.ts}`, `src-tauri/tests/{link.rs,link_state.rs,capabilities.rs,contract.rs}`, `tests/vectors/*.json`, `tools/method-inventory.ts`. (`contractA/events.ts` moved to F06.)
 - Tests first: correlation by id with out-of-order and deferred replies; timeouts per family; `request_id` replay and `in_progress`; backoff 1→30 s with jitter and never reopening while connecting; the error table to copy and fix; redaction; Rust config resolution (`JARVIS_CONFIG_DIR`, `$HOME`, Windows `%USERPROFILE%`, `config.toml` port, admin token, fallback); the conformance suite shared by WsLink, FakeLink and TauriLink.
 - Live test: `tests/contract/connect.contract.test.ts` against built jarvisd: admin connect, `ping`, `status.get`, the engine token gets `forbidden`, a malformed frame gets `bad_request` with id 0, `request_id` replay.
 - DoD: the admin token never appears in JS (a test asserts that TauriLink's connect takes no token argument). Method inventory tooling is in place.
 
 **F05 Contract C device link (Rust DeviceConn + TS TierGate)**
 - Features: C.qr-pairing (protocol), C.reconnect-auth, C.capability-tiers, C.heartbeat-liveness (protocol), C.remote-desktop-client-role (protocol), C.launcher-preview-widget (grant verification).
-- Files: `src-tauri/src/link/{device.rs,handshake.rs,heartbeat.rs}`, `src-tauri/src/identity.rs`, `src/protocol/contractC/{capabilities.ts,tierGate.ts,launcherGrant.ts}`.
+- Files: `src-tauri/src/link/{device.rs,handshake.rs,heartbeat.rs,backoff.rs (device backoff),device_conn.rs (the DeviceConn supervisor),device_cmds.rs (Tauri commands device_pair/connect/call/close)}`, `control.rs` (`from_stream`, `close_detail`, `CloseReason::Policy`), `src-tauri/src/identity.rs`, `src/protocol/contractC/{capabilities.ts,tierGate.ts,launcherGrant.ts,handshake.ts}`, WsLink device mode (`src/protocol/link/WsLink.ts`), `tests/vectors/handshake.json`.
 - Tests first: handshake vectors (server_sig over `"cindro-server-auth-v1"+nonce+challenge`, the fp from `sha256(server_pk)[0:16]`, `device_id` from the pubkey); terminal close reasons with no retry; fp mismatch → blocked (desktop) or warn (phone); backoff 500 ms·2^n capped at 15 s; TierGate (biometric methods call `confirm`, stop-class never does); launcher grant verify and wipe on terminal close.
-- Live test: `tests/contract/device.contract.test.ts` and `cargo test --test contract`: mint `devices.pair_start{role:client}` over control → pair over :8796 → reconnect with challenge → capabilities map present → heartbeat (with `JARVIS_DEVICE_HEARTBEAT_MS=1000`) → `devices.revoke` → terminal close. Run the same with `role:phone`. A client calling `auth.approve` gets `forbidden`.
+- Live test: `tests/contract/device.contract.test.ts` and `cargo test --features contract --test contract`: mint `devices.pair_start{role:client}` over control → pair over :8796 → reconnect with challenge → capabilities map present → heartbeat (with `JARVIS_DEVICE_HEARTBEAT_MS=1000`) → `devices.revoke` → terminal close. Run the same with `role:phone`. A client calling `auth.approve` gets `forbidden`. Pairing pins the QR fp; heartbeat caps show in `devices.list`; a normal reconnect is granted launcher previews (both roles); a pin of a different key is `fp_mismatch` for a client and a warning without a grant for a phone; a wrong signature is `bad_signature`; the kill switch wipes the grant but the device reconnects; the supervised DeviceConn stays connected with a 1 s heartbeat; WsLink device mode runs the same for a client and a phone (`not_confirmed`).
 - DoD: the seed lives in the OS keychain on desktop. The phone role is exercised end-to-end with a test key.
 
 **F06 Outbox, resume and subscriptions**
 - Features: C.offline-outbox, N.offline-outbox, X6, P.offline-state (data part).
-- Files: `src-tauri/src/link/{outbox.rs,subscriptions.rs}`, `src/store/connection.ts`, `src/protocol/resume.ts`.
+- Files: `src-tauri/src/link/{outbox.rs,subscriptions.rs}`, `src/store/connection.ts`, `src/protocol/resume.ts`, `src/protocol/contractA/events.ts` (from F04).
 - Tests first: an outbox persisted across restart; flush order after the replay marker; exactly-once with `request_id`; secure calls refused when offline; per-window subscription union → one `session.subscribe{mode:replace,since_seq}`; `last_seq` persistence; paging `events.since` with `has_more`.
 - Live test: send three messages while jarvisd is stopped, restart jarvisd, and assert each appears exactly once in `session.history`. Kill the socket mid-stream and assert the replay fills the gap (seq continuity).
 - DoD: "Caught up · N new" data is available (`replayedCount`) for the UI.
 
 **F07 Test harnesses: live jarvisd, mock brain, fake daemon, cassettes**
 - Features: enables every live test.
-- Files: `tests/contract/harness/{jarvisd.ts,mockBrain.ts,ports.ts}`, `tests/fake-daemon/{server.ts,recorder.ts,cassettes/}`, `scripts/app_live_smoke.py` (repo root).
+- Files: extends `tests/contract/harness/jarvisd.ts` from F04 and folds in the Rust harness in `src-tauri/tests/contract.rs`; adds `tests/contract/harness/{mockBrain.ts,ports.ts}`, `tests/fake-daemon/{server.ts,recorder.ts,cassettes/}`, `scripts/app_live_smoke.py` (repo root).
 - Tests first: the harness self-test (start, ping, teardown, logs on failure); the mock brain streams a scripted turn, verified via `session.send` → `final`; recorder redaction (no tokens or b64 in cassettes); the fake daemon replays a cassette byte-for-byte to `WsLink`.
 - Live test: a full scripted turn including a `start_job` tool call, an `ask_user` question and an approval-triggering command against real jarvisd.
 - DoD: the `config.toml` port keys and ApiBrain custom-base-URL support are verified in Core source. If ApiBrain cannot be pointed at the mock, a separate Core PR adds a test-only scripted brain (env-gated, with its own ctest). This is the only Core change in M0.
@@ -508,6 +508,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Features: N.auto-update, N.autostart-and-launcher (installers), N.launch-flags-and-diagnostics, A.updates (restart path).
 - Files: `src-tauri/tauri.conf.json` (bundles), `packaging/install.sh` (app build and install), `windows/installer/jarvis.iss` (ship the app exe; WebView2 bootstrapper), updater config for the standalone AppImage.
 - Tests first: the installer idempotency script (`scripts/installer_idempotency.sh` extended); `--selftest` / `--shot` / `--log-ui` behaviour tests; update manifest signature verification.
+- Runtime dependency (F05): the Linux app links `libdbus-1` (the `keyring` crate's Secret Service backend), so the `.deb` depends on `libdbus-1-3` and the AppImage relies on the host's; a Secret Service (GNOME Keyring or KWallet) must be running for the device identity.
 - Live test: `packaging/install.sh` on a clean user → `cindro-sidebar` launches and connects; a Windows installer silent install → the launcher starts Core and the app; `--shot` PNG produced offscreen.
 - DoD: the existing systemd units, Sway drop-in and KDE applet work unchanged.
 
