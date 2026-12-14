@@ -5,7 +5,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { TauriLink } from "../protocol/link/TauriLink";
 import { WsLink } from "../protocol/link/WsLink";
-import { createLink, readDevLink, wipeKeyFragments } from "./linkFactory";
+import { createLink, readDevLink, wakeOnStart, wipeKeyFragments } from "./linkFactory";
 
 describe("readDevLink", () => {
   it("reads #core and #key and nothing else", () => {
@@ -66,5 +66,37 @@ describe("createLink", () => {
     const clearHash = vi.fn();
     expect(createLink({ tauri: false, devLink: false, hash: "#core=ws%3A%2F%2F127.0.0.1%3A1%2Fws&key=k", clearHash })).toBeNull();
     expect(clearHash).not.toHaveBeenCalled();
+  });
+});
+
+describe("wakeOnStart (S01: who sees the wake)", () => {
+  const tauri = (over: Partial<Parameters<typeof wakeOnStart>[0]> = {}) =>
+    wakeOnStart({ tauri: true, pathname: "/", search: "", windowLabel: "main", ...over });
+
+  it("plays in the app's main window on a plain start", () => {
+    expect(tauri()).toBe(true);
+    expect(tauri({ pathname: "/home" })).toBe(true);
+  });
+
+  it("never plays for a window a deep link opened, or a reload on a place", () => {
+    expect(tauri({ pathname: "/team/forge" })).toBe(false);
+    expect(tauri({ pathname: "/team/forge/s/abc" })).toBe(false);
+    for (const q of ["?unlock=abc", "?voice=1", "?preview=p1", "?sheet=you", "?ask=x", "?card=c1", "?panel=files"]) {
+      expect(tauri({ search: q })).toBe(false);
+    }
+  });
+
+  it("never plays in a pop-out, summon or other window", () => {
+    expect(tauri({ windowLabel: "summon" })).toBe(false);
+    expect(tauri({ windowLabel: "popout-1" })).toBe(false);
+  });
+
+  it("is skipped with ?nowake", () => {
+    expect(tauri({ search: "?nowake" })).toBe(false);
+  });
+
+  it("plays in a browser build only when asked with ?wake", () => {
+    expect(wakeOnStart({ tauri: false, pathname: "/home", search: "", windowLabel: undefined })).toBe(false);
+    expect(wakeOnStart({ tauri: false, pathname: "/home", search: "?wake", windowLabel: undefined })).toBe(true);
   });
 });
