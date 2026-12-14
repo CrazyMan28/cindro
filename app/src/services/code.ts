@@ -93,11 +93,33 @@ export function jobStateWord(state: string): string {
   return t.state[state] ?? state;
 }
 
-/** Whether what you said has reached the agent: a `user` step carries it. */
-export function saidArrived(text: string, steps: readonly Stepish[]): boolean {
+/** Core keeps a `user` step's text cut to this many characters (JobStore truncate). */
+const STEP_TEXT_MAX = 4096;
+
+/** Whether a `user` step carries what you said (Core cuts long text to 4096 and adds a note). */
+function carries(step: Stepish, text: string): boolean {
   const want = text.trim();
-  return steps.some((s) => s.tool === "user" && (str(s.output).trim() === want || str(s.status).trim() === want));
+  const got = str(step.output).trim() || str(step.status).trim();
+  if (got === want) return true;
+  return want.length > STEP_TEXT_MAX && got.startsWith(want.slice(0, STEP_TEXT_MAX));
 }
+
+/**
+ * What you said that hasn't reached the agent yet: each message is matched by one `user` step
+ * newer than the steps seen when it was sent (`after`), and each step answers one message.
+ */
+export function pendingSaid<S extends { text: string; after: number }>(said: readonly S[], steps: readonly Stepish[]): S[] {
+  const used = new Set<number>();
+  const users = steps.filter((st) => st.tool === "user").sort((a, b) => num(a.seq) - num(b.seq));
+  return said.filter((s) => {
+    const hit = users.find((st) => num(st.seq) > s.after && !used.has(num(st.seq)) && carries(st, s.text));
+    if (hit) used.add(num(hit.seq));
+    return !hit;
+  });
+}
+
+/** The newest step's number, or 0. */
+export const lastSeq = (steps: readonly Stepish[] | undefined): number => (steps ?? []).reduce((m, st) => Math.max(m, num(st.seq)), 0);
 
 /** A refusal in the app's words, by code. */
 export function codeRefusal(e: unknown, agent: string): string {
@@ -111,31 +133,65 @@ export function codeRefusal(e: unknown, agent: string): string {
 
 // ── Hooks ──────────────────────────────────────────────────────────────────────────────
 
-/** The bot's one chat: as the store learned it, else Core's answer (the same read the chat page makes). */
-export function useStandingSession(botId: string): { sid: string | undefined; known: boolean } {
-  const held = useAppData((d) => Object.entries(d.sessionBots).find(([, b]) => b === botId)?.[0]);
+/**
+ * The bot's one chat: its bots-list row, else the newest the store learned (the map only grows),
+ * else Core's answer (the same read the chat page makes). `failed` when it can't be read.
+ */
+export function useStandingSession(botId: string): { sid: string | undefined; known: boolean; failed: boolean; retry: () => void } {
+  const held = useAppData((d) => Object.entries(d.sessionBots).findLast(([, b]) => b === botId)?.[0]);
   const q = useCoreQuery(qk.standing(botId), (link) => link.call("bots.standing", { id: botId }), { when: held === undefined });
   const sid = held ?? q.data?.session_id;
-  return { sid, known: sid !== undefined || q.isError };
+  const { refetch } = q;
+  const retry = useCallback(() => { void refetch(); }, [refetch]);
+  return { sid, known: sid !== undefined || q.isSuccess, failed: sid === undefined && q.isError, retry };
 }
 
 /**
- * The bot's coding sessions: its chat's jobs (read once with `jobs.list {session_id}`, so ended
- * ones show too), kept current by `job.changed` in the store.
+ * The bot's coding sessions: its chat's jobs, read once with `jobs.list {session_id}` and put in
+ * the store (Core's seed lists only active jobs, so this is how ended ones show), kept current by
+ * `job.changed`.
  */
-export function useCodingJobs(botId: string): { jobs: Job[]; loaded: boolean } {
-  const { sid, known } = useStandingSession(botId);
-  const q = useCoreQuery(qk.botJobs(sid ?? ""), (link) => link.call("jobs.list", { session_id: sid ?? "" }), { when: sid !== undefined });
+export function useCodingJobs(botId: string): { jobs: Job[]; loaded: boolean; failed: boolean; retry: () => void } {
+  const { app } = useServices();
+  const standing = useStandingSession(botId);
+  const { sid } = standing;
+  const q = useCoreQuery(
+    qk.botJobs(sid ?? ""),
+    async (link) => {
+      const params = { session_id: sid ?? "" };
+      const r = await link.call("jobs.list", params);
+      app.getState().applyResult("jobs.list", params, r);
+      return r;
+    },
+    { when: sid !== undefined },
+  );
   const all = useAppData((d) => d.jobs);
   const jobs = useMemo(() => codingJobs(Object.values(all), sid), [all, sid]);
-  return { jobs, loaded: q.data !== undefined || jobs.length > 0 || (known && sid === undefined) || q.isError };
+  const failed = standing.failed || (q.isError && jobs.length === 0);
+  const { refetch } = q;
+  const retryStanding = standing.retry;
+  const retry = useCallback(() => {
+    if (sid === undefined) retryStanding();
+    else void refetch();
+  }, [sid, retryStanding, refetch]);
+  return { jobs, loaded: q.data !== undefined || jobs.length > 0 || (standing.known && sid === undefined), failed, retry };
+}
+
+/** What moves when a job's terminal has something new: a new step, or output filled into one (same count). */
+export function termMark(job: Obj): string {
+  const tail: unknown = Array.isArray(job.tail) ? (job.tail as unknown[]).at(-1) : undefined;
+  return JSON.stringify([num(job.step_count), num(job.status_at), str(job.state), typeof tail === "string" ? tail : "", str(job.latest_output).length]);
 }
 
 const TERM_STEPS = 200;
 
-/** The job's last 200 steps, read again whenever Core's step count moves; the last read stays shown meanwhile. */
-export function useTermSteps(id: string | undefined, count: number): { steps: Stepish[] | undefined } {
-  const q = useCoreQuery(qk.jobTerm(id ?? "", count), (link) => link.call("jobs.get", { id: id ?? "", last: TERM_STEPS }), { when: id !== undefined });
+/**
+ * The job's last 200 steps, read again whenever its terminal mark moves (a new step, or a tool's
+ * output arriving: Core leaves the step count alone then); the last read stays shown meanwhile and
+ * older reads are dropped at once (they are big).
+ */
+export function useTermSteps(id: string | undefined, mark: string): { steps: Stepish[] | undefined } {
+  const q = useCoreQuery(qk.jobTerm(id ?? "", mark), (link) => link.call("jobs.get", { id: id ?? "", last: TERM_STEPS }), { when: id !== undefined, gcTime: 0 });
   const fresh = q.data?.job.steps as Stepish[] | undefined;
   const [kept, setKept] = useState<{ id: string | undefined; steps: Stepish[] | undefined }>({ id, steps: fresh });
   if (fresh && (kept.steps !== fresh || kept.id !== id)) setKept({ id, steps: fresh });
@@ -146,6 +202,8 @@ export function useTermSteps(id: string | undefined, count: number): { steps: St
 export interface Said {
   key: number;
   text: string;
+  /** The newest step's number when it was sent: only a newer `user` step can carry it. */
+  after: number;
   /** Sent 15 s ago and still not among the steps. */
   late: boolean;
 }
@@ -174,12 +232,13 @@ export function useTellAgent(id: string | undefined, agent: string, steps: reado
     setSaid([]);
     setError(undefined);
   }
-  const pending = useMemo(() => said.filter((s) => !saidArrived(s.text, steps ?? [])), [said, steps]);
+  const pending = useMemo(() => pendingSaid(said, steps ?? []), [said, steps]);
 
   const send = useCallback(
     async (text: string): Promise<boolean> => {
       const body = text.trim();
       if (!link || !id || !body) return false;
+      const after = lastSeq(steps);
       setError(undefined);
       try {
         await link.call("jobs.message", { id, text: body });
@@ -188,7 +247,7 @@ export function useTellAgent(id: string | undefined, agent: string, steps: reado
         return false;
       }
       const key = ++next.current;
-      setSaid((l) => [...l, { key, text: body, late: false }]);
+      setSaid((l) => [...l, { key, text: body, after, late: false }]);
       timers.current.set(
         key,
         setTimeout(() => {
@@ -198,7 +257,7 @@ export function useTellAgent(id: string | undefined, agent: string, steps: reado
       );
       return true;
     },
-    [link, id, agent],
+    [link, id, agent, steps],
   );
 
   return { send, pending, late: pending.some((s) => s.late), error };

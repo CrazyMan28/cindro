@@ -125,8 +125,8 @@ export const qk = {
   /** One job as `jobs.get` gives it (S07): a job the store no longer holds, and its steps. */
   job: (id: string) => ["job", id] as const,
   jobSteps: (id: string, count: number) => ["job", id, "steps", count] as const,
-  /** L02 the Code stage's terminal: the job's last 200 steps at a step count. */
-  jobTerm: (id: string, count: number) => ["job", id, "term", count] as const,
+  /** L02 the Code stage's terminal: the job's last 200 steps at a terminal mark (step count, output, state). */
+  jobTerm: (id: string, mark: string) => ["job", id, "term", mark] as const,
   coding: () => ["coding"] as const,
   desktop: () => ["desktop"] as const,
   /** The Stage (L01): where a computer runs, who holds its controls, its apps and limits. Never saved; desktop.changed reads it again. */

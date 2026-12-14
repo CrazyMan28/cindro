@@ -2198,6 +2198,8 @@ export const stageWords = {
     session: (agent: string, title: string) => `${agent} · ${title}`,
     none: (bot: string) => `${bot} has no coding tasks yet`,
     noneHint: "When it codes on your laptop, you can watch and talk to it here.",
+    readFailed: (bot: string) => `Couldn't read ${bot}'s coding tasks.`,
+    retry: "Try again",
     terminal: (agent: string) => `${agent}'s terminal`,
     loading: "Reading what it did…",
     stop: "Stop",

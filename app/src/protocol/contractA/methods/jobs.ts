@@ -19,10 +19,14 @@ export const jobStep = z
   .loose();
 export type JobStep = z.infer<typeof jobStep>;
 
+/** Host internals Core sends with a job that the app never shows or keeps (the prompt, device and worker ids, the worktree). */
+const HOST_ONLY: ReadonlySet<string> = new Set(["instructions", "device_id", "external_session", "worker_session_id", "worktree"]);
+const withoutHost = <T extends Record<string, unknown>>(j: T): T => Object.fromEntries(Object.entries(j).filter(([k]) => !HOST_ONLY.has(k))) as T;
+
 export const jobsGet = defineMethod(
   "jobs.get",
   z.object({ id: z.string(), last: z.number().optional() }).loose(),
-  z.object({ job: z.object({ id: z.string(), steps: z.array(jobStep).default([]) }).loose() }).loose(),
+  z.object({ job: z.object({ id: z.string(), steps: z.array(jobStep).default([]) }).loose().transform(withoutHost) }).loose(),
 );
 export const jobsCancel = defineMethod(
   "jobs.cancel",

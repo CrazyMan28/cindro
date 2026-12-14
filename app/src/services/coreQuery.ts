@@ -8,6 +8,8 @@ export interface CoreQueryOpts {
   refetchInterval?: number;
   /** False holds the read back (S04: until the chat knows its session). */
   when?: boolean;
+  /** How long an unwatched answer is kept (L02: big step reads are dropped at once). */
+  gcTime?: number;
 }
 
 export function useCoreQuery<T>(key: readonly unknown[], fetch: (link: CoreLink) => Promise<T>, { when = true, ...opts }: CoreQueryOpts = {}) {

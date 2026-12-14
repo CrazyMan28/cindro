@@ -92,7 +92,7 @@ describe("jobStateWord", () => {
 
 describe("pendingSaid", () => {
   const said = (key: number, text: string, after: number) => ({ key, text, after, late: false });
-  const user = (seq: number, text: string) => ({ seq, tool: "user", status: text.split("\n")[0], output: text });
+  const user = (seq: number, text: string) => ({ seq, tool: "user", status: text.split("\n")[0] ?? "", output: text });
 
   it("what you said has arrived once a newer user step carries it", () => {
     expect(pendingSaid([said(1, "try the other fix", 2)], cliSteps())).toEqual([]);

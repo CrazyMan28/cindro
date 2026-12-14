@@ -10,7 +10,7 @@ import { lazy, Suspense, useMemo, useState, type KeyboardEvent } from "react";
 import { stageWords } from "../../copy/strings";
 import { motion, reduced } from "../../design/motion";
 import { useDetail } from "../../services/chat";
-import { folderName, jobStateWord, oneLine, saidLines, termLines, useCodingJobs, useTellAgent, useTermSteps } from "../../services/code";
+import { folderName, jobStateWord, oneLine, saidLines, termLines, termMark, useCodingJobs, useTellAgent, useTermSteps } from "../../services/code";
 import { useJobActions } from "../../services/jobs";
 import type { Job } from "../../store/ingest";
 import { useReducedMotion } from "../../shell/useReducedMotion";
@@ -26,7 +26,7 @@ const agentOf = (j: Job) => str(j.agent_label) || str(j.agent) || t.agentFallbac
 export function CodeView({ botId, name }: { botId: string; name: string }) {
   const navigate = useNavigate();
   const search: { job?: string } = useSearch({ strict: false });
-  const { jobs, loaded } = useCodingJobs(botId);
+  const { jobs, loaded, failed, retry } = useCodingJobs(botId);
   const open = jobs.find((j) => j.id === search.job) ?? jobs[0];
   const pick = (id: string) => {
     void navigate({ to: "/team/$botId/task/$kind", params: { botId, kind: "code" }, search: { job: id }, replace: true });
@@ -34,7 +34,12 @@ export function CodeView({ botId, name }: { botId: string; name: string }) {
   if (!open) {
     return (
       <div className={s.codeEmpty}>
-        {loaded ? (
+        {failed ? (
+          <>
+            <p className={s.statusError} role="alert">{t.readFailed(name)}</p>
+            <button type="button" className={s.quiet} onClick={retry}>{t.retry}</button>
+          </>
+        ) : loaded ? (
           <>
             <p className={s.emptyTitle}>{t.none(name)}</p>
             <p className={s.drawerLede}>{t.noneHint}</p>
@@ -81,8 +86,7 @@ function Session({ job }: { job: Job }) {
   const agent = agentOf(job);
   const state = str(job.state);
   const active = ACTIVE.has(state);
-  const count = typeof job.step_count === "number" ? job.step_count : 0;
-  const { steps } = useTermSteps(job.id, count);
+  const { steps } = useTermSteps(job.id, termMark(job));
   const [detail] = useDetail("stage");
   const tell = useTellAgent(job.id, agent, steps);
   const actions = useJobActions(job.id);
