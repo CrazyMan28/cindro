@@ -10,4 +10,6 @@ MotionGlobalConfig.skipAnimations = true;
 
 afterEach(() => {
   cleanup();
+  // The app saves its Query cache to localStorage; one test's save must not seed the next.
+  localStorage.clear();
 });

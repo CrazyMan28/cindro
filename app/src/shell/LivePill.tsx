@@ -1,37 +1,35 @@
 /**
- * The ConnectionPill wired to the link: the countdown follows the shared clock, re-rendering
- * only when the shown second changes.
+ * The ConnectionPill wired to the link. The countdown is read from the shared clock at render
+ * (never a stale mount time) and re-renders only when the shown second changes.
  */
 import { useNavigate } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 import { useConnection, useRetry } from "../services/services";
 import { sharedClock } from "../store/clock";
 import { ConnectionPill } from "./ConnectionPill";
 
-export function LivePill() {
+const secondsLeft = (at: number | undefined, now: number) => (at === undefined ? 0 : Math.max(0, Math.ceil((at - now) / 1000)));
+
+export function LivePill({ compact = false }: { compact?: boolean }) {
   const { state, nextRetryAt, waiting } = useConnection();
   const retry = useRetry();
   const navigate = useNavigate();
-  const [now, setNow] = useState(() => Date.now());
+  const counting = state === "offline" && nextRetryAt !== undefined;
 
-  useEffect(() => {
-    if (state !== "offline" || nextRetryAt === undefined) return;
-    const clock = sharedClock();
-    let shown: number | undefined;
-    return clock.subscribe((t) => {
-      const left = Math.ceil((nextRetryAt - t) / 1000);
-      if (left === shown) return;
-      shown = left;
-      setNow(t);
-    });
-  }, [state, nextRetryAt]);
+  const subscribe = useCallback(
+    (changed: () => void) => (counting ? sharedClock().subscribe(changed) : () => undefined),
+    [counting],
+  );
+  const left = useSyncExternalStore(subscribe, () => secondsLeft(nextRetryAt, sharedClock().now()), () => 0);
 
   return (
     <ConnectionPill
       state={state}
       nextRetryAt={nextRetryAt}
       waiting={waiting}
-      now={now}
+      // The pill only shows whole seconds: "now" is the start of the shown second.
+      now={nextRetryAt === undefined ? 0 : nextRetryAt - left * 1000}
+      compact={compact}
       onRetry={retry}
       onConnect={() => { void navigate({ to: "/connect" }); }}
     />

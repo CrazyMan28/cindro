@@ -9,7 +9,7 @@ from pathlib import Path
 
 from native_capabilities_smoke import action_outcome, call, catalog
 from onboarding_smoke import FIXTURE, history, start, turn, until
-from smoke_lib import Daemon, approval_phone, control, finish, find_jarvisd, ok, pair_device
+from smoke_lib import FAILS, Daemon, approval_phone, control, finish, find_jarvisd, ok, pair_device
 
 
 WORKER = r'''
@@ -97,9 +97,20 @@ async def run(daemon):
             "cwd": str(workspace), "scope": ["workspace"], "task": task})
         assert "__error__" not in created, created
         worker = created["session_id"]
-        actions = await until(lambda: admin.call("action.list", {"session_id": worker}),
-                              lambda reply: any(a["status"] == "awaiting_approval" for a in reply.get("actions", [])))
-        pending = next(a for a in actions["actions"] if a["status"] == "awaiting_approval")
+
+        # A worker that cannot start (for example, no usable bubblewrap sandbox)
+        # ends its turn with an error and never asks. Report that error at once
+        # instead of waiting out the timeout for an action that cannot come.
+        async def progress():
+            actions = (await admin.call("action.list", {"session_id": worker})).get("actions", [])
+            errors = [row["ev"].get("message", "") for row in await history(admin, worker)
+                      if row["ev"]["kind"] == "error"]
+            return {"actions": actions, "errors": errors}
+
+        state = await until(progress, lambda s: s["errors"] or
+                            any(a["status"] == "awaiting_approval" for a in s["actions"]))
+        assert not state["errors"], f"the {task} worker stopped before requesting its write: {state['errors']}"
+        pending = next(a for a in state["actions"] if a["status"] == "awaiting_approval")
         assert pending["bot_id"] != "exec", pending
         parent_name = pending.get("parent_bot_name", "")
         ok(pending.get("parent_bot_id") == "exec" and pending.get("worker_name") and parent_name
@@ -196,7 +207,9 @@ def main():
 
     try:
         asyncio.run(verify())
-    except Exception:
+    except Exception as error:
+        # finish() prints ALL PASS when no ok() failed; an exception is a failure too.
+        FAILS.append(f"{type(error).__name__}: {error}")
         finish(daemon, True)
         raise
     raise SystemExit(finish(daemon, args.keep))

@@ -26,6 +26,7 @@ const ask = (b: MockBrain, body: Record<string, unknown>) =>
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ model: "mock-model", stream: true, ...body }),
+    signal: AbortSignal.timeout(3_000),
   });
 
 /** Reads an SSE stream into its JSON chunks; checks it ends with [DONE]. */
@@ -109,6 +110,49 @@ describe("mock brain", () => {
     brain = await startMockBrain([]);
     const res = await fetch(`${brain.baseUrl}/models`);
     expect(res.status).toBe(404);
+  });
+
+  it("a `when` that throws still gets an answer (an empty stop), and drained() reports the error", async () => {
+    brain = await startMockBrain([{ when: () => { throw new Error("the matcher broke"); }, say: "never" }]);
+    const res = ask(brain, user("hi"));
+    await expect(res).resolves.toMatchObject({ status: 200 });
+    const cs = await chunks(await res);
+    expect(cs.map((c) => c.choices[0]?.delta.content ?? "").join("")).toBe("");
+    expect(cs.at(-1)?.choices[0]?.finish_reason).toBe("stop");
+    await expect(brain.drained(50)).rejects.toThrow(/the matcher broke/);
+  });
+
+  it("honours stream:false with one JSON chat.completion (words and tool calls)", async () => {
+    brain = await startMockBrain([{ say: "Plain answer", call: [{ name: "send_message", args: { text: "hi" } }] }]);
+    const res = await ask(brain, { ...user("hi"), stream: false });
+    expect(res.headers.get("content-type")).toContain("application/json");
+    const body = (await res.json()) as {
+      object: string;
+      choices: { message: { role: string; content: string; tool_calls: { id: string; type: string; function: { name: string; arguments: string } }[] }; finish_reason: string }[];
+    };
+    expect(body.object).toBe("chat.completion");
+    const choice = body.choices[0];
+    expect(choice?.message.role).toBe("assistant");
+    expect(choice?.message.content).toBe("Plain answer");
+    expect(choice?.message.tool_calls.map((t) => t.function.name)).toEqual(["send_message"]);
+    expect(JSON.parse(choice?.message.tool_calls[0]?.function.arguments ?? "")).toEqual({ text: "hi" });
+    expect(choice?.finish_reason).toBe("tool_calls");
+  });
+
+  it("numbers tool-call ids per brain, not across brains", async () => {
+    const idOf = async (b: MockBrain) => {
+      const cs = await chunks(await ask(b, user("go")));
+      return cs.flatMap((c) => c.choices[0]?.delta.tool_calls ?? []).find((t) => t.id)?.id;
+    };
+    const first = await startMockBrain([{ call: [{ name: "notes_read", args: {} }] }]);
+    const second = await startMockBrain([{ call: [{ name: "notes_read", args: {} }] }]);
+    try {
+      expect(await idOf(first)).toBe("call_mock_1");
+      expect(await idOf(second)).toBe("call_mock_1");
+    } finally {
+      await first.close();
+      await second.close();
+    }
   });
 });
 

@@ -17,10 +17,16 @@ export interface AppSearch {
   unlock?: string;
   voice?: true;
   preview?: string;
+  /**
+   * Set by an Android deep link whose origin native could not prove (native/deepLinks.ts):
+   * whoever acts on `unlock` or `voice` must ask for an in-app OK first.
+   */
+  confirm?: true;
 }
 
 const ASK_MAX = 500;
-const TOKEN = /^[A-Za-z0-9_.:-]{1,128}$/;
+/** An id: starts with a letter or digit (so never `.`, `..` or a leading dash), at most 128. */
+const TOKEN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 const CHALLENGE = /^[A-Za-z0-9_-]{1,512}$/;
 
 const oneOf = <T extends string>(list: readonly T[], v: unknown): T | undefined =>
@@ -31,7 +37,8 @@ export function parseSearch(raw: Record<string, unknown>): AppSearch {
   const out: AppSearch = {};
   const sheet = oneOf(SHEETS, raw.sheet);
   if (sheet) out.sheet = sheet;
-  if (typeof raw.ask === "string" && raw.ask.trim() !== "") out.ask = raw.ask.slice(0, ASK_MAX);
+  // Present (even empty) means Ask is open; its text is the draft.
+  if (typeof raw.ask === "string") out.ask = raw.ask.slice(0, ASK_MAX);
   const panel = token(raw.panel);
   if (panel) out.panel = panel;
   const card = token(raw.card);
@@ -41,6 +48,7 @@ export function parseSearch(raw: Record<string, unknown>): AppSearch {
   if (raw.voice === "1" || raw.voice === 1 || raw.voice === true) out.voice = true;
   const preview = token(raw.preview);
   if (preview) out.preview = preview;
+  if (raw.confirm === "1" || raw.confirm === 1 || raw.confirm === true) out.confirm = true;
   return out;
 }
 

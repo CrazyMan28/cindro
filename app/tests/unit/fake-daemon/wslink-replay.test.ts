@@ -22,6 +22,8 @@ describe("WsLink against a cassette", () => {
     const standing = (await link.callRaw("bots.standing", { id: "exec" })) as { session_id: string };
     expect(standing.session_id).toMatch(/^sess_/);
     const sid = standing.session_id;
+    // The chat watches its session, as the app does and as the recording did (F06).
+    link.watchSessions([sid]);
     await expect(link.callRaw("session.switch_brain", { session_id: sid, brain: "api", model: "mock-model" }))
       .resolves.toMatchObject({ brain: "api" });
     await link.callRaw("session.send", { session_id: sid, text: "CASSETTE_HELLO, say hi" });
@@ -31,6 +33,18 @@ describe("WsLink against a cassette", () => {
       said = h.events.some((e) => e.ev.kind === "message" && String(e.ev.text).includes("recorded turn"));
     }
     expect(said).toBe(true);
+    expect(replay.mismatches()).toEqual([]);
+  });
+
+  it("plays the cassette again when the same link connects again (its request ids keep counting)", async () => {
+    replay = await startCassetteDaemon(readCassette("api-chat-turn.json"));
+    link = new WsLink({ url: replay.url, token: "any" });
+    for (let round = 0; round < 2; round++) {
+      await expect(link.connect(), `connect #${String(round + 1)}`).resolves.toBeUndefined();
+      const standing = (await link.callRaw("bots.standing", { id: "exec" }, { timeoutMs: 2_000 })) as { session_id: string };
+      expect(standing.session_id).toMatch(/^sess_/);
+      link.close();
+    }
     expect(replay.mismatches()).toEqual([]);
   });
 

@@ -49,6 +49,18 @@ describe("deep link mapping", () => {
     expect(mapDeepLink("cindro://bot/forge", { ...android, referrer: null })).not.toBeNull();
   });
 
+  it("on Android, a launch with no proven origin may still navigate, but unlock and voice need an in-app OK", () => {
+    const android = { ...ctx, platform: "android" as const };
+    for (const referrer of [null, undefined, ""]) {
+      expect(mapDeepLink("cindro://unlock/ch_1", { ...android, referrer })).toEqual({ to: "/home", search: { unlock: "ch_1", confirm: true } });
+      expect(mapDeepLink("cindro://voice", { ...android, referrer })).toEqual({ to: "/home", search: { voice: true, confirm: true } });
+      expect(mapDeepLink("cindro://bot/forge", { ...android, referrer })).toEqual({ to: "/team/$botId", params: { botId: "forge" } });
+    }
+    const own = { ...android, referrer: "android-app://com.cindro.app" };
+    expect(mapDeepLink("cindro://unlock/ch_1", own)).toEqual({ to: "/home", search: { unlock: "ch_1" } });
+    expect(mapDeepLink("cindro://voice", own)).toEqual({ to: "/home", search: { voice: true } });
+  });
+
   it("on desktop the referrer does not matter", () => {
     expect(mapDeepLink("cindro://bot/forge", { ...ctx, referrer: "anything" })).not.toBeNull();
   });

@@ -26,6 +26,7 @@ function Icon({ d }: { d: string }) {
 export function NavLinks({ bar }: { bar: "top" | "bottom" }) {
   const needs = useNeedsYou();
   const cls = bar === "top" ? s.navLink : s.navLinkBottom;
+  const top = bar === "top";
   const items = [
     { key: "home", to: "/home", label: shell.home, name: shell.home },
     { key: "team", to: "/team", label: shell.team, name: shell.team },
@@ -36,14 +37,22 @@ export function NavLinks({ bar }: { bar: "top" | "bottom" }) {
       {items.map((it) => (
         <li key={it.key} className={bar === "bottom" ? s.navItemBottom : undefined}>
           <Link to={it.to} className={cls} aria-label={it.name} activeOptions={{ includeSearch: false }}>
-            {({ isActive }) => (
-              <>
-                {isActive && bar === "top" && <m.span layoutId="nav-active" className={s.navActive} transition={motion.card} />}
-                {bar === "bottom" && <Icon d={ICONS[it.key]} />}
-                <span className={s.navLabel}>{it.label}</span>
-                {it.key === "inbox" && needs > 0 && <span className={s.badge} aria-hidden="true">{needs}</span>}
-              </>
-            )}
+            {({ isActive }) =>
+              top ? (
+                <>
+                  {isActive && <m.span layoutId="nav-active" className={s.navActive} transition={motion.card} />}
+                  <span className={s.navLabel}>{it.label}</span>
+                  {it.key === "inbox" && needs > 0 && <span className={s.badge} aria-hidden="true">{needs}</span>}
+                </>
+              ) : (
+                <>
+                  <Icon d={ICONS[it.key]} />
+                  <span className={s.navLabel}>{it.label}</span>
+                  {isActive ? <m.span layoutId="nav-active-bottom" className={s.navDot} transition={motion.card} /> : <span className={s.navDotSpace} />}
+                  {it.key === "inbox" && needs > 0 && <span className={s.badgeBottom} aria-hidden="true">{needs}</span>}
+                </>
+              )
+            }
           </Link>
         </li>
       ))}

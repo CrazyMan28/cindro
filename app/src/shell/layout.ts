@@ -1,8 +1,11 @@
 /**
  * The frame's layout math (PLAN F09, BRIEF §3). There is no Spine: a top bar on desktop, a
  * bottom bar on compact (Android and the 540 px Dock alike). Columns always add up to the window
- * and there is never a fourth one.
+ * and there is never a fourth one. Only layout numbers live here; the look's sizes (pills, the
+ * ask bar, badges) are tokens (app/design/tokens.json).
  */
+import { tokens } from "../design/tokens";
+
 export type SizeClass = "compact" | "medium" | "expanded" | "large";
 export type Screen = "home" | "team" | "bot" | "inbox" | "task" | "setup" | "connect";
 export type ColumnName = "chatList" | "center" | "side";
@@ -27,7 +30,8 @@ export interface Layout {
 
 export const BREAKPOINTS = { medium: 600, expanded: 1024, large: 1440 } as const;
 export const SIZES = {
-  topBar: 48,
+  /** The desktop top bar and the compact strip (B+: a tall, airy bar). */
+  topBar: 56,
   bottomBar: 64,
   chatList: 280,
   sideExpanded: 320,
@@ -35,15 +39,6 @@ export const SIZES = {
   sideCollapsed: 56,
   sheet: 360,
   centerMin: 640,
-  contentMax: 760,
-  /** The ask bar in the top bar, and the ask dialog. */
-  askBarMax: 520,
-  askDialog: 640,
-  askInputMin: 96,
-  /** Status pill, its action button, the Inbox badge. */
-  pill: 30,
-  pillAction: 24,
-  badge: 18,
 } as const;
 
 /** Stacking order of the frame's layers. */
@@ -64,7 +59,7 @@ export function layout(width: number, opts: { screen: Screen; sideOpen?: boolean
   const { screen, sideOpen = true } = opts;
   const bar = screen === "setup" ? "none" : cls === "compact" ? "bottom" : "top";
   const barHeight = bar === "none" ? 0 : bar === "top" ? SIZES.topBar : SIZES.bottomBar;
-  const base = { cls, bar, barHeight, contentMax: SIZES.contentMax } as const;
+  const base = { cls, bar, barHeight, contentMax: tokens.size.page } as const;
   const whole: Column[] = [{ name: "center", width }];
 
   if (!HAS_SIDE.has(screen)) return { ...base, side: "none", columns: whole };

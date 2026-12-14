@@ -144,6 +144,12 @@ describe("live contract (ARCHITECTURE §10.2, §12)", () => {
     expect(build?.run).toContain("cmake -S . -B build -G Ninja");
   });
 
+  it("uploads the kept jarvisd logs when a live test fails", () => {
+    const upload = steps("app-contract").find((s) => s.uses?.startsWith("actions/upload-artifact@"));
+    expect(upload?.if).toBe("failure()");
+    expect(upload?.with?.path).toBe("app/test-results");
+  });
+
   it("runs the TS and Rust contract suites against that jarvisd", () => {
     const runs = steps("app-contract").map((s) => s.run ?? "");
     const ts = runs.find((r) => r.includes("bun run test:contract"));
@@ -180,6 +186,33 @@ describe("installers", () => {
     const key = steps("app-android").find((s) => s.env && "DEBUG_KEYSTORE_BASE64" in s.env);
     expect(key?.env?.DEBUG_KEYSTORE_BASE64).toBe("${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}");
     expect(key?.run).toContain("$HOME/.android/debug.keystore");
+  });
+});
+
+describe("live single instance (PLAN F11)", () => {
+  const runs = () => steps("app-rust").map((s) => ({ run: s.run ?? "", if: s.if }));
+
+  it("launches the app twice on Linux (under a virtual display) and on Windows", () => {
+    const linux = runs().find((s) => s.run.includes("--test desktop_live") && s.if === "runner.os == 'Linux'");
+    const windows = runs().find((s) => s.run.includes("--test desktop_live") && s.if === "runner.os == 'Windows'");
+    expect(linux?.run).toContain("xvfb-run -a cargo test --locked --features desktop-live --test desktop_live");
+    expect(windows?.run).toContain("cargo test --locked --features desktop-live --test desktop_live");
+  });
+
+  it("lints the live test too", () => {
+    expect(runs().some((s) => s.run.includes("cargo clippy --all-targets --features contract,desktop-live --locked -- -D warnings"))).toBe(true);
+  });
+});
+
+describe("live selftest (N.daemon-connect-local)", () => {
+  it("app-contract runs the built binary's --selftest against the harness jarvisd", () => {
+    const runs = steps("app-contract").map((s) => s.run ?? "");
+    const live = runs.find((r) => r.includes("the_built_binary_selftest_reaches_the_harness_jarvisd"));
+    expect(live).toContain('JARVISD="$GITHUB_WORKSPACE/build/daemon/jarvisd" cargo test --locked --features contract --test contract');
+    expect(live).toContain("--exact");
+    // The general contract step skips it, so it runs once, as its own step.
+    const general = runs.find((r) => r.includes("--test contract") && r !== live);
+    expect(general).toContain("--skip the_built_binary_selftest_reaches_the_harness_jarvisd");
   });
 });
 
