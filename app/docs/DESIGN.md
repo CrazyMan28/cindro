@@ -322,8 +322,8 @@ Each screen lists its anatomy, data, states and motion. Every empty or error sta
 
 ### 6.5 C Chat
 
-- **Header (56):** face (32, shared element), name, ActivityLine, model chip (the real running model; tapping it explains fallbacks), the speaker toggle (speak replies) and a `⋯` menu (Replay, folder for this chat, switch Brain, goals, delete chat, Detail level for this screen).
-- **TodayStrip** (executive chat only, collapsible, remembered): a one-line summary "2 need you · brief at 7:30 · 3 tasks running". It expands to the Home summary. It is not a substitute for Home.
+- **Header (56):** face (32, shared element), name, ActivityLine, model chip (the real running model; tapping it explains fallbacks), the speaker toggle (speak replies) and a `⋯` menu (Replay, folder for this chat, switch Brain, goals, delete chat, Detail level for this screen). *S04: a Simple · Detailed pill and the turn's Stop sit in the header until the `⋯` menu (S08) takes the pill and the composer (S05) takes Stop beside Send.*
+- **TodayStrip** (executive chat only, collapsible, remembered): a one-line summary "2 need you · brief at 7:30 · 3 tasks running". It expands to the Home summary (S07; S04's needs-you count links to Home). It is not a substitute for Home.
 - **SetupProgress** (during onboarding): dots for You · Brain · Phone · Laptop · Connections. The current one is a 24 px pill; finished ones are green.
 - **Thread** (`role="log"`): messages (bubble radius 18, `thread` 18 gap). `<ThinkingBlock>`, inline cards from the registry, `<JobCard>`s, `<ReplyChips>`, attachments, diffs (Stage, Revert, Commit, Open PR on host). The `<TodoCard>` is pinned at the top while active. "Load earlier" pages 60 at a time. Messages show at most 12k characters on screen, with Copy for the full text.
 - **Simple vs Detailed:** Simple shows messages, approvals, errors, the status line and chips. Detailed adds tool calls (args and results), steps, `aside` text, policy decisions, routing, timings, model/provider, token usage and evidence links. Switching keeps the scroll anchor on the same message (lossless; nothing is re-fetched).
