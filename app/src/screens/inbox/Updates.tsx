@@ -87,7 +87,7 @@ function ItemRow({ item, now, act, rollback, index }: { item: ProactiveItem; now
       rollback={rollback}
       swipe={{ right: () => { act(item, "done"); }, left: () => { act(item, "later"); } }}
       after={
-        <div className={s.actions} data-reveal="hover">
+        <div className={s.actions}>
           {MAIN_CHIPS.map(chip)}
           {more && MORE_CHIPS.filter((a) => item.sender || (a !== "mute_sender" && a !== "important_sender")).map(chip)}
           {!more && (
