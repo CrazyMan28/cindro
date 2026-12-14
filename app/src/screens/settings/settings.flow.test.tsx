@@ -81,7 +81,9 @@ describe("the four tiles", () => {
     for (const name of ["Names", "Look", "Voice", "Quiet hours", "Notifications", "Lock"]) expect(within(you).getByRole("region", { name })).toBeInTheDocument();
     fireEvent.click(within(d).getByRole("button", { name: /^Connected/ }));
     const connected = await within(d).findByRole("region", { name: "Connected" });
-    for (const name of ["Accounts", "Pair a phone", "Devices", "Browser extension", "Phone calls", "Folders"]) expect(within(connected).getByRole("button", { name: new RegExp(`^${name}`) })).toBeInTheDocument();
+    // P03: Accounts and Tools & add-ons are sections now; the other rows still ask Cindro.
+    for (const name of ["Accounts", "Tools & add-ons"]) expect(within(connected).getByRole("region", { name })).toBeInTheDocument();
+    for (const name of ["Pair a phone", "Devices", "Browser extension", "Phone calls", "Folders"]) expect(within(connected).getByRole("button", { name: new RegExp(`^${name}`) })).toBeInTheDocument();
     expect(within(d).queryByRole("region", { name: "You" })).toBeNull();
     expect(history.location.search).toMatch(/sheet=connected/);
     expect(within(d).getByRole("button", { name: /^Connected/ })).toHaveAttribute("aria-current", "true");

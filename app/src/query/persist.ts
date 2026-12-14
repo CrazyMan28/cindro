@@ -44,6 +44,9 @@ const DECIDED: Record<Root, boolean> = {
   skills: true,
   agentDefs: true,
   auth: false,
+  // The Connected tile (P03): who may use an account and which tools are on must be what Core
+  // says now, never a saved guess.
+  connected: false,
   // Live subagents: a saved list would claim work Core hasn't confirmed (X9).
   agents: false,
   // Chat pages (S04): a page holds up to 60 rows of 16k characters each, too big for the

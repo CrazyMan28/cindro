@@ -32,6 +32,16 @@ export const qk = {
   notes: () => ["notes"] as const,
   prefs: () => ["prefs"] as const,
   profile: () => ["profile"] as const,
+  /** The Connected tile (P03): accounts, tool connections, add-ons. Core sends no event for them. */
+  connected: () => ["connected"] as const,
+  accounts: () => ["connected", "accounts"] as const,
+  mailWatch: () => ["connected", "mail"] as const,
+  tools: () => ["connected", "tools"] as const,
+  toolPins: () => ["connected", "pins"] as const,
+  addOns: () => ["connected", "addons"] as const,
+  brainTools: () => ["connected", "brainTools"] as const,
+  gateway: () => ["connected", "gateway"] as const,
+  oldLinks: () => ["connected", "oldLinks"] as const,
   /** Every Brain, the services and their efforts (`profile.list`, P02); under `profile`, so `profile.changed` refreshes it. */
   profileList: () => ["profile", "list"] as const,
   /** How a bot answers (`bots.architecture.get`, P02); under `bots`. */

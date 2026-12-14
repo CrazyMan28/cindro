@@ -6,7 +6,8 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const DISPATCH = /\b(?:m|method|req\.method)\s*==\s*QStringLiteral\("([a-z0-9_.]+)"\)/g;
+/** `m == …` routes a name; so does `m != …` guarding the last branch of a family (the mail watch). */
+const DISPATCH = /\b(?:m|method|req\.method)\s*[=!]=\s*QStringLiteral\("([a-z0-9_.]+)"\)/g;
 /** A `bool ControlServer::is…Method(…)` check: Core routes every name in its set (S11). */
 const ROUTE_SET = /\bbool\s+\w+::is\w+Method\s*\([^)]*\)\s*\{([\s\S]*?)\n\}/g;
 const NAME = /QStringLiteral\("([a-z0-9_]+\.[a-z0-9_.]+)"\)/g;

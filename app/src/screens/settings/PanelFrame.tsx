@@ -11,6 +11,7 @@ import { AskCindro } from "../../ui/AskCindro";
 import { HostOnlyNote } from "../../ui/HostOnlyNote";
 import { Toggle3 } from "../../ui/Toggle3";
 import { rowLabel, visibleRows, type SettingsRow } from "./registry";
+import { ConnectedPanel } from "./connected/ConnectedPanel";
 import { YouPanel } from "./you/YouPanel";
 import * as s from "./settings.css";
 
@@ -48,6 +49,7 @@ export function PanelFrame({ tile, focusRow }: { tile: Sheet; focusRow?: string 
       <h3 id={titleId} className={s.panelTitle}>{title}</h3>
       {tile === "about" && version && <p className={s.note}>{copy.aboutCore(version)}</p>}
       {tile === "you" && <YouPanel />}
+      {tile === "connected" && <ConnectedPanel />}
       {rows.length > 0 && (
         <ul className={s.rows}>
           {rows.map((r) =>

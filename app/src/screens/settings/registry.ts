@@ -35,7 +35,8 @@ export const SETTINGS_ROWS: readonly SettingsRow[] = [
   { id: "memories", tile: "you", card: "memory_review" },
   { id: "briefing", tile: "you", card: "briefing" },
   { id: "routines", tile: "you", card: "automation" },
-  { id: "accounts", tile: "connected", card: "connections" },
+  { id: "accounts", tile: "connected", card: "connections", section: true },
+  { id: "tools", tile: "connected", card: null, section: true },
   { id: "pair", tile: "connected", card: "pair" },
   { id: "devices", tile: "connected", card: "device" },
   { id: "extension", tile: "connected", card: "device", hostOnly: true },
@@ -55,6 +56,7 @@ export const NO_CARD: Readonly<Record<string, string>> = {
   quiet: "Core's mode.* calls take only a person's call, outside an attended chat (ControlServerModes).",
   notifications: "Core has no notifications card; wake_notify and this device's own switch are set here.",
   lock: "auth_lock_enabled is a security key: turning it off needs a second OK, never a card.",
+  tools: "Core has no setup card for tool connections or add-ons (P03): adding one is a host-security change made here.",
 };
 
 /** Card kinds about one item, which no Settings row stands for. */
