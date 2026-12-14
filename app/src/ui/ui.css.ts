@@ -13,7 +13,7 @@ const focusRing = {
 } as const;
 
 /** Press feedback in the same frame, released with the tap curve (MOTION §4). */
-const press = {
+export const pressFeedback = {
   transition: [
     `transform ${vars.duration.tap} ${vars.curve.out}`,
     `background-color ${vars.duration.tap} ${vars.curve.out}`,
@@ -31,7 +31,7 @@ const press = {
 export const stack = style({ display: "inline-flex", flexDirection: "column", alignItems: "flex-start", gap: vars.space.s1 });
 
 const buttonBase = style([
-  press,
+  pressFeedback,
   {
     display: "inline-flex",
     alignItems: "center",
@@ -305,7 +305,7 @@ export const srOnly = style({
 
 /** "Say it instead": a soft pill that hands an intent to chat. */
 export const chip = style([
-  press,
+  pressFeedback,
   {
     display: "inline-flex",
     alignItems: "center",
