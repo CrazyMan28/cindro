@@ -23,3 +23,9 @@ describe("intent table (S05)", () => {
     }
   });
 });
+
+describe("S11 card intents", () => {
+  it("the pair intent shows the pair card in the chat", () => {
+    expect(matchIntent("set up my phone")).toMatchObject({ id: "pair", card: "pair", label: "↵ Show the pair card" });
+  });
+});
