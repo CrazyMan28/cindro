@@ -250,6 +250,155 @@ describe("Updates", () => {
   });
 });
 
+describe("Updates shows each thing once, and only what Core really told you (S09 fixes)", () => {
+  it("a digested notification is not shown on its own, nor one still queued", async () => {
+    const digested = { ...NOTES[1], id: 20, title: "Folded into the digest", state: "digested" };
+    await open("/inbox/updates", core({ notifications: [NOTES[0], digested, NOTES[2]] }));
+    const rows = await list("Updates");
+    expect(within(rows).getByText("Build broke")).toBeInTheDocument();
+    expect(within(rows).queryByText("Folded into the digest")).toBeNull();
+  });
+
+  it("a notification about a review or an item that is listed is not shown twice", async () => {
+    const aboutReview = { id: 30, agent: "exec", kind: "review", title: "Review a proposed memory", body: "", state: "sent", created: 9, sent_at: 9, payload: { proposal_id: 3 } };
+    const aboutItem = { id: 31, agent: "exec", kind: "alert", title: "Dana wrote", body: "", state: "sent", created: 9, sent_at: 9, payload: { item_ids: [7] } };
+    await open("/inbox/updates", core({ notifications: [aboutReview, aboutItem, NOTES[0]], items: [ITEM], proposals: [REVIEW] }));
+    const rows = await list("Updates");
+    expect(within(rows).getByText("Likes oat milk")).toBeInTheDocument();
+    expect(within(rows).getByText("Lunch on Friday?")).toBeInTheDocument();
+    expect(within(rows).queryByText("Review a proposed memory")).toBeNull();
+    expect(within(rows).queryByText("Dana wrote")).toBeNull();
+  });
+
+  it("acting on an item acks the alert that carried it", async () => {
+    const aboutItem = { id: 31, agent: "exec", kind: "alert", title: "Dana wrote", body: "", state: "sent", created: 9, sent_at: 9, payload: { item_ids: [7] } };
+    const { c } = await open("/inbox/updates", core({ notifications: [aboutItem], items: [ITEM] }));
+    const rows = await list("Updates");
+    fireEvent.click(within(rows).getByRole("button", { name: /^Done/ }));
+    await waitFor(() => { expect(c.seen("notify.ack")).toEqual([{ id: 31 }]); }, { timeout: 8_000 });
+  }, 12_000);
+
+  it("a task_done notification titled with the bot's own name shows its body, as Done", async () => {
+    const done = { id: 40, agent: "forge", kind: "task_done", title: "Forge", body: "Fixed the flaky test.", state: "sent", created: 9, sent_at: 9, payload: {} };
+    await open("/inbox/updates", core({ notifications: [done] }));
+    const rows = await list("Updates");
+    const row = within(rows).getByText("Fixed the flaky test.").closest("li") as HTMLElement;
+    expect(row).toHaveTextContent("Forge · Done");
+    expect(within(row).getByRole("button", { name: /Fixed the flaky test/ })).toBeInTheDocument();
+  });
+
+  it("an item not yet triaged (state new) is not shown", async () => {
+    await open("/inbox/updates", core({ items: [ITEM, { ...ITEM, id: 8, subject: "Maybe spam", state: "new" }] }));
+    const rows = await list("Updates");
+    expect(within(rows).getByText("Lunch on Friday?")).toBeInTheDocument();
+    expect(within(rows).queryByText("Maybe spam")).toBeNull();
+  });
+
+  it("a notification opened and closed stays read (the cache says acked)", async () => {
+    await open("/inbox/updates", core({ notifications: [NOTES[0]] }));
+    const rows = await list("Updates");
+    const btn = within(rows).getByRole("button", { name: /Build broke/ });
+    const row = btn.closest("li") as HTMLElement;
+    expect(within(row).getByRole("img", { name: "New" })).toBeInTheDocument();
+    fireEvent.click(btn);
+    await waitFor(() => { expect(within(row).queryByRole("img", { name: "New" })).toBeNull(); });
+    fireEvent.click(btn);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(within(row).queryByRole("img", { name: "New" })).toBeNull();
+  });
+
+  it("an item that comes back after Later shows again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const c = core({ items: [ITEM] });
+    await open("/inbox/updates", c);
+    const rows = await list("Updates");
+    fireEvent.click(within(rows).getByRole("button", { name: /^Later/ }));
+    expect(within(rows).queryByText("Lunch on Friday?")).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(7_000); });
+    await waitFor(() => { expect(c.seen("proactive.items.act")).toHaveLength(1); });
+    act(() => { c.emit("proactive.changed", { what: "items" }); });
+    expect(await within(main()).findByText("Lunch on Friday?")).toBeInTheDocument();
+  });
+
+  it("reviews are read again once one is answered", async () => {
+    const { c } = await open("/inbox/updates", core({ proposals: [REVIEW] }));
+    const rows = await list("Updates");
+    const before = c.seen("review.list").length;
+    fireEvent.click(within(rows).getByRole("button", { name: /^Reject/ }));
+    await waitFor(() => { expect(c.seen("review.list").length).toBeGreaterThan(before); }, { timeout: 8_000 });
+  }, 12_000);
+});
+
+describe("errors are said, not shown as empty (S09 fixes)", () => {
+  it("Updates: a list Core can't give says Core's words with Try again", async () => {
+    const c = core();
+    c.handle("notify.list", () => ({ error: { code: "unavailable", message: "The notification store is unavailable." } }));
+    await open("/inbox/updates", c);
+    const alert = await within(main()).findByRole("alert");
+    expect(alert).toHaveTextContent("The notification store is unavailable.");
+    expect(within(main()).queryByRole("heading", { name: "Nothing new" })).toBeNull();
+    c.handle("notify.list", () => ({ notifications: [NOTES[0]] }));
+    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+    expect(await within(main()).findByText("Build broke")).toBeInTheDocument();
+  });
+
+  it("Updates: an older Core without notify.list still ends in the empty state", async () => {
+    const c = core();
+    c.handle("notify.list", () => ({ error: { code: "unknown_method", message: "notify.list" } }));
+    await open("/inbox/updates", c);
+    expect(await within(main()).findByRole("heading", { name: "Nothing new" })).toBeInTheDocument();
+  });
+
+  it("Messages: a mailbox Core can't read says so with Try again", async () => {
+    const c = core();
+    c.handle("inbox.list", () => ({ error: { code: "unavailable", message: "team store unavailable" } }));
+    await open("/inbox/messages", c);
+    const alert = await within(main()).findByRole("alert");
+    expect(alert).toHaveTextContent("team store unavailable");
+    expect(within(alert).getByRole("button", { name: "Try again" })).toBeInTheDocument();
+  });
+
+  it("Calls: a call list that fails is an error, not 'Set up phone calls'", async () => {
+    const c = core();
+    c.handle("phone.calls.list", () => ({ error: { code: "unavailable", message: "The phone server didn't answer." } }));
+    await open("/inbox/messages", c);
+    fireEvent.click(within(await within(main()).findByRole("group", { name: "Filter" })).getByRole("button", { name: "Calls" }));
+    expect(await within(main()).findByRole("alert")).toHaveTextContent("The phone server didn't answer.");
+    expect(within(main()).queryByRole("button", { name: "Set up phone calls" })).toBeNull();
+  });
+});
+
+describe("empty and loading states (S09 fixes)", () => {
+  it("a filter that matches nothing says so, with Show all", async () => {
+    await open("/inbox/updates", core({ notifications: [NOTES[0]] }));
+    await list("Updates");
+    fireEvent.click(within(main()).getByRole("button", { name: "Reviews" }));
+    expect(await within(main()).findByRole("heading", { name: "Nothing here" })).toBeInTheDocument();
+    fireEvent.click(within(main()).getByRole("button", { name: "Show all" }));
+    expect(await within(main()).findByText("Build broke")).toBeInTheDocument();
+  });
+
+  it("acting on the last row ends in Nothing new", async () => {
+    await open("/inbox/updates", core({ proposals: [REVIEW] }));
+    const rows = await list("Updates");
+    fireEvent.click(within(rows).getByRole("button", { name: /^Reject/ }));
+    expect(await within(main()).findByRole("heading", { name: "Nothing new" })).toBeInTheDocument();
+  });
+
+  it("while Core is still answering, Updates shows outlines, not nothing", async () => {
+    const c = core();
+    c.handle("notify.list", () => c.defer());
+    await open("/inbox/updates", c);
+    expect(await within(main()).findByRole("status", { name: "Loading" })).toBeInTheDocument();
+  });
+
+  it("Captures with nothing captured says so", async () => {
+    await open("/inbox/messages");
+    fireEvent.click(within(await within(main()).findByRole("group", { name: "Filter" })).getByRole("button", { name: "Captures" }));
+    expect(await within(main()).findByRole("heading", { name: "Nothing captured yet" })).toBeInTheDocument();
+  });
+});
+
 const MSGS: Obj[] = [
   { id: 11, from: "forge", to_agent: "user", kind: "msg", body: "CI is green again.", state: "queued", thread: "t1", created: 3, sender_name: "Forge", conversation_bot_id: "forge" },
   { id: 12, from: "scout", to_agent: "user", kind: "result", body: "Found 3 new issues.", state: "acked", thread: "t2", created: 2, sender_name: "Scout", conversation_bot_id: "scout" },
