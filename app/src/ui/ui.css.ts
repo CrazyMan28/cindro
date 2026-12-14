@@ -22,8 +22,10 @@ const press = {
   ].join(", "),
   selectors: {
     "&:focus-visible": focusRing,
-    "&:active:not(:disabled)": { transform: `scale(${vars.pressScale})` },
+    "&:active:not(:disabled):not([aria-disabled='true'])": { transform: `scale(${vars.pressScale})` },
     "&:disabled": { opacity: vars.opacity.disabled, cursor: "not-allowed" },
+    // A pending press keeps focus (aria-disabled, never disabled) and says it's working.
+    "&[aria-disabled='true']": { opacity: vars.opacity.disabled, cursor: "progress" },
   },
 } as const;
 

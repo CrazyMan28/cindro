@@ -60,6 +60,12 @@ const DECIDED: Record<Root, boolean> = {
   job: false,
   // Remote machines (P05): whether a machine is online must be what outpost-mcp says now.
   machines: false,
+  // Settings › Folders (P05): the list is fine from the last visit; a folder's sync, its conflicts
+  // and its removed files must be what Core says now (and removed paths never go to disk).
+  folders: true,
+  "folder-sync": false,
+  conflicts: false,
+  "folder-removed": false,
   // The bot panel (S08): an action's or a task's state, and whether it can be cancelled, must be
   // what Core says now.
   actions: false,

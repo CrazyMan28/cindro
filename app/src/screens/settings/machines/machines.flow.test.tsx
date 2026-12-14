@@ -143,6 +143,7 @@ describe("Remote machines (P05)", () => {
     await waitFor(() => { expect(c.seen("outpost.list").length).toBeGreaterThan(0); });
     const before = c.seen("outpost.list").length;
     act(() => { history.push("/home"); });
+    await waitFor(() => { expect(screen.queryByRole("region", { name: "Remote machines" })).toBeNull(); });
     act(() => { history.push("/home?sheet=connected"); });
     await waitFor(() => { expect(c.seen("outpost.list").length).toBeGreaterThan(before); });
   });

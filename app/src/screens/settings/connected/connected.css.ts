@@ -14,6 +14,37 @@ export const hint = style({ margin: 0, color: vars.color.mut, fontSize: vars.typ
 export const waiting = style({ margin: 0, color: vars.color.terraText, fontSize: vars.type.small.size, fontWeight: vars.weight.medium });
 export const error = style({ margin: 0, color: vars.color.redText, fontSize: vars.type.small.size, lineHeight: vars.type.small.line, overflowWrap: "anywhere" });
 export const good = style({ margin: 0, color: vars.color.greenText, fontSize: vars.type.small.size });
+/** Live progress and info (P05): blue, never the needs-you terracotta; the seconds don't jitter. */
+export const live = style({
+  margin: 0,
+  color: vars.color.blueText,
+  fontSize: vars.type.small.size,
+  lineHeight: vars.type.small.line,
+  fontVariantNumeric: vars.type.timer.numeric,
+  overflowWrap: "break-word",
+});
+/** What needs you, as a chip: "1 to compare" (terracotta) or "1 not syncing" (red). */
+export const attention = style({
+  display: "inline-flex",
+  alignItems: "center",
+  minHeight: vars.size.badge,
+  padding: `0 ${vars.space.s3}`,
+  borderRadius: vars.radius.pill,
+  background: vars.color.terraDim,
+  color: vars.color.terraText,
+  fontSize: vars.type.chip.size,
+  fontWeight: vars.weight.medium,
+  whiteSpace: "nowrap",
+  selectors: { '&[data-tone="bad"]': { background: vars.color.redDim, color: vars.color.redText } },
+});
+/** One short state on a closed row, only when it isn't fine. */
+export const state = style({
+  margin: 0,
+  fontSize: vars.type.chip.size,
+  lineHeight: vars.type.small.line,
+  color: vars.color.terraText,
+  selectors: { '&[data-tone="bad"]': { color: vars.color.redText }, '&[data-tone="live"]': { color: vars.color.blueText } },
+});
 
 export const list = style({ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: vars.space.s2 });
 
@@ -29,7 +60,7 @@ export const item = style({
 });
 
 export const itemHead = style({ display: "grid", gridTemplateColumns: "minmax(0, 1fr) auto", alignItems: "center", gap: vars.space.s3 });
-export const itemText = style({ display: "flex", flexDirection: "column", gap: vars.space.s1, minWidth: 0, overflowWrap: "anywhere" });
+export const itemText = style({ display: "flex", flexDirection: "column", gap: vars.space.s1, minWidth: 0, overflowWrap: "break-word" });
 export const itemName = style({
   margin: 0,
   color: vars.color.fg,
@@ -38,6 +69,8 @@ export const itemName = style({
   fontWeight: vars.weight.semibold,
 });
 export const itemSub = style({ color: vars.color.mut, fontSize: vars.type.chip.size, lineHeight: vars.type.small.line });
+/** A sub-line that never wraps: ellipsis, the whole text in `title`. */
+export const itemSubOne = style([itemSub, { whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 }]);
 
 export const buttons = style({ display: "flex", flexWrap: "wrap", gap: vars.space.s2, alignItems: "center" });
 export const small = style([ui.button.secondary]);
@@ -58,6 +91,8 @@ export const fold = style({
       animation: `${foldIn} ${vars.duration.card} ${vars.curve.out}`,
     },
   },
+  // In-app reduced motion (Settings › You) too, not only the system's.
+  selectors: { ':root[data-motion="reduced"] &': { animation: "none" } },
 });
 
 export const form = style({
@@ -145,4 +180,14 @@ export const badge = style({
   width: "fit-content",
 });
 export const badgeGood = style([badge, { color: vars.color.greenText }]);
-export const subhead = style({ margin: 0, color: vars.color.mut, fontSize: vars.type.chip.size, fontWeight: vars.type.chip.weight, letterSpacing: vars.type.chip.tracking });
+export const subhead = style({
+  margin: 0,
+  minWidth: 0,
+  color: vars.color.mut,
+  fontSize: vars.type.chip.size,
+  fontWeight: vars.type.chip.weight,
+  letterSpacing: vars.type.chip.tracking,
+  overflowWrap: "break-word",
+});
+/** A badge in the amber "waiting on something" tone: "Restart waiting". */
+export const badgeWait = style([badge, { background: vars.color.amberDim, color: vars.color.amberText }]);

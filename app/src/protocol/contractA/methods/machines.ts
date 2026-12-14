@@ -41,6 +41,7 @@ export const outpostPairStart = defineMethod(
       ...refused,
     })
     .loose(),
+  { mutating: true },
 );
 export const outpostPairStatus = defineMethod(
   "outpost.pair_status",
@@ -51,7 +52,8 @@ export const outpostExec = defineMethod(
   "outpost.exec",
   z.object({ machine: z.string(), cmd: z.string(), timeout: z.number().optional() }),
   z.object({ ok: z.boolean().optional(), exit_code: z.number().optional(), output: z.string().default(""), ...refused }).loose(),
-  // Core waits up to 600 s for a command (clamp(timeout + 10, 60, 600)).
+  // outpost-mcp stops a command after `timeout` s (30 when none is sent) and Core waits
+  // clamp(timeout + 10, 60, 600) s; the app sends 590 (services/machines.ts) and waits 620 s.
   { timeoutMs: 620_000 },
 );
 export const outpostScreenshot = defineMethod(
@@ -59,7 +61,7 @@ export const outpostScreenshot = defineMethod(
   machineOnly,
   z.object({ ok: z.boolean().optional(), image_base64: z.string().default(""), width: z.number().optional(), height: z.number().optional(), ...refused }).loose(),
 );
-export const outpostRevoke = defineMethod("outpost.revoke", machineOnly, z.object({ ok: z.boolean().optional(), revoked: z.boolean().optional(), ...refused }).loose());
+export const outpostRevoke = defineMethod("outpost.revoke", machineOnly, z.object({ ok: z.boolean().optional(), revoked: z.boolean().optional(), ...refused }).loose(), { mutating: true });
 
 export const vm = z
   .object({
@@ -75,21 +77,35 @@ export const vm = z
 export type Vm = z.infer<typeof vm>;
 export const proxmoxStatus = defineMethod("proxmox.status", machineOnly, z.object({ vms: z.array(vm).default([]), ...refused }).loose());
 const ok = z.object({ ok: z.boolean().optional(), ...refused }).loose();
-export const proxmoxRestart = defineMethod("proxmox.restart_vm", z.object({ machine: z.string(), vmid: z.number() }), ok);
-export const proxmoxBlocklist = defineMethod("proxmox.set_blocklist", z.object({ machine: z.string(), vmids: z.array(z.number()) }), ok);
-export const proxmoxDirective = defineMethod("proxmox.send_directive", z.object({ machine: z.string(), text: z.string() }), ok);
+// Each change is marked mutating, so a resend after a reconnect carries the same request_id (X4).
+export const proxmoxRestart = defineMethod("proxmox.restart_vm", z.object({ machine: z.string(), vmid: z.number() }), ok, { mutating: true });
+export const proxmoxBlocklist = defineMethod("proxmox.set_blocklist", z.object({ machine: z.string(), vmids: z.array(z.number()) }), ok, { mutating: true });
+export const proxmoxDirective = defineMethod("proxmox.send_directive", z.object({ machine: z.string(), text: z.string() }), ok, { mutating: true });
 
 export const vmQuestion = z.object({ qid: z.string(), vmid: z.number().optional(), question: z.string().default(""), options: z.array(z.string()).default([]) }).loose();
 export type VmQuestion = z.infer<typeof vmQuestion>;
 export const proxmoxQuestions = defineMethod("proxmox.questions", machineOnly, z.object({ questions: z.array(vmQuestion).default([]), ...refused }).loose());
-export const proxmoxAnswer = defineMethod("proxmox.answer", z.object({ machine: z.string(), qid: z.string(), answer: z.string() }), ok);
+export const proxmoxAnswer = defineMethod("proxmox.answer", z.object({ machine: z.string(), qid: z.string(), answer: z.string() }), ok, { mutating: true });
 
-export const proxmoxScout = defineMethod("proxmox.scout", z.object({ machine: z.string(), vmids: z.array(z.number()).optional() }), ok);
+export const proxmoxScout = defineMethod("proxmox.scout", z.object({ machine: z.string(), vmids: z.array(z.number()).optional() }), ok, { mutating: true });
+/** One VM looked over (proxmox-mcp scout_runner): `summary` when it could, else `error`. */
+export const scoutResult = z
+  .object({ vmid: z.number().optional(), name: z.string().default(""), ok: z.boolean().default(false), summary: z.string().default(""), error: z.string().default("") })
+  .loose();
+export type ScoutResult = z.infer<typeof scoutResult>;
+/** scout_status.json as Core reads it raw: `started_at` (the machine's clock) tells one run from the last. */
 export const scoutState = z
-  .object({ state: z.string().default("idle"), total: z.number().optional(), done: z.number().optional(), current_name: z.string().optional() })
+  .object({
+    state: z.string().default("idle"),
+    started_at: z.number().nullable().optional(),
+    total: z.number().optional(),
+    done: z.number().optional(),
+    current_name: z.string().nullable().optional(),
+    results: z.array(scoutResult).default([]),
+  })
   .loose();
 export type ScoutState = z.infer<typeof scoutState>;
-export const proxmoxScoutStatus = defineMethod("proxmox.scout_status", machineOnly, z.object({ scout: scoutState.default({ state: "idle" }), ...refused }).loose());
+export const proxmoxScoutStatus = defineMethod("proxmox.scout_status", machineOnly, z.object({ scout: scoutState.default({ state: "idle", results: [] }), ...refused }).loose());
 
 export const pingedRule = z
   .object({ id: z.string(), name: z.string().default(""), action: z.string().default(""), enabled: z.boolean().default(true), trigger: z.looseObject({}).optional() })
@@ -102,7 +118,7 @@ export const proxmoxPingedAdd = defineMethod(
   ok,
   { mutating: true },
 );
-export const proxmoxPingedRemove = defineMethod("proxmox.pinged_remove", z.object({ machine: z.string(), rule_id: z.string() }), ok);
+export const proxmoxPingedRemove = defineMethod("proxmox.pinged_remove", z.object({ machine: z.string(), rule_id: z.string() }), ok, { mutating: true });
 
 declare module "../registry" {
   interface Methods {
