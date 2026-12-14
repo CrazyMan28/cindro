@@ -61,6 +61,7 @@ describe("timing (non-motion timers: debounces, pushes, the hidden clock)", () =
   it("has its own token family in app/design/tokens.json, apart from motion", () => {
     const timing = (tokens as unknown as { timing?: Record<string, number> }).timing;
     // ARCHITECTURE §5.1: the debounced native push (1 s), the hidden-window clock (1 s), "Still working" after 30 s;
+    // F12 (§4.5): a portal canvas nobody claims or holds is freed after 5 s;
     // DESIGN §6.4: prefetch after a 120 ms hover; the subagent list re-read every 5 s while shown (S03);
     // on touch, a pinned face drags only after a 350 ms long-press, so a swipe scrolls the row (S03).
     // S02: schedules refetch every 5 min and settle 5 s after a change. S01: the start waits at most 1.5 s for the look prefs, the top bar pings every 10 s, and
@@ -71,6 +72,7 @@ describe("timing (non-motion timers: debounces, pushes, the hidden clock)", () =
       nativePush: 1000,
       clockHidden: 1000,
       stillWorking: 30000,
+      canvasFree: 5000,
       prefetchHover: 120,
       agentsPoll: 5000,
       downloadRevoke: 60000,

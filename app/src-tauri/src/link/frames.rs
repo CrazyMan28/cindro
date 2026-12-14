@@ -88,3 +88,100 @@ pub fn encode_request(id: u64, method: &str, params: &Value) -> String {
         Value::from(method)
     )
 }
+
+// ---- Binary frames (F12, FEATURES X7) ------------------------------------------------------
+
+/// The largest JSON header Core sends (`DesktopFrame::MaxHeader`).
+pub const MAX_HEADER: usize = 4096;
+/// The largest image Core sends (`DesktopFrame::MaxImage`).
+pub const MAX_IMAGE: usize = 2 * 1024 * 1024;
+
+/// What a binary frame is for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BinaryKind {
+    /// A `desktop.watch` frame.
+    Desktop { watch_id: String, desk_id: String },
+    /// The phone's legacy `mirror.start` frame.
+    Mirror { session_id: String },
+}
+
+/// One split binary frame; `image` borrows the received bytes.
+#[derive(Debug, PartialEq, Eq)]
+pub struct BinaryFrame<'a> {
+    pub kind: BinaryKind,
+    pub image: &'a [u8],
+}
+
+/// Why a binary message was dropped (the names tests/vectors/binary-frames.json uses).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinaryError {
+    Short,
+    HeaderSize,
+    Truncated,
+    HeaderJson,
+    Kind,
+    Length,
+    ImageSize,
+    Fields,
+}
+
+impl BinaryError {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BinaryError::Short => "short",
+            BinaryError::HeaderSize => "header_size",
+            BinaryError::Truncated => "truncated",
+            BinaryError::HeaderJson => "header_json",
+            BinaryError::Kind => "kind",
+            BinaryError::Length => "length",
+            BinaryError::ImageSize => "image_size",
+            BinaryError::Fields => "fields",
+        }
+    }
+}
+
+/// Splits `[u32 BE header length][JSON header ≤ 4096][JPEG ≤ 2 MiB]`, as TS `splitFrame` does.
+pub fn split_binary(bytes: &[u8]) -> Result<BinaryFrame<'_>, BinaryError> {
+    if bytes.len() < 5 {
+        return Err(BinaryError::Short);
+    }
+    let header_len = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+    if header_len == 0 || header_len > MAX_HEADER {
+        return Err(BinaryError::HeaderSize);
+    }
+    if bytes.len() <= 4 + header_len {
+        return Err(BinaryError::Truncated);
+    }
+    let Ok(Value::Object(h)) = serde_json::from_slice::<Value>(&bytes[4..4 + header_len]) else {
+        return Err(BinaryError::HeaderJson);
+    };
+    let t = h.get("t").and_then(Value::as_str);
+    if t != Some("desktop.frame") && t != Some("mirror.frame") {
+        return Err(BinaryError::Kind);
+    }
+    let image = &bytes[4 + header_len..];
+    if image.len() > MAX_IMAGE {
+        return Err(BinaryError::ImageSize);
+    }
+    if h.get("len").and_then(integer) != Some(image.len() as i64) {
+        return Err(BinaryError::Length);
+    }
+    let field = |k: &str| {
+        h.get(k)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let kind = if t == Some("desktop.frame") {
+        match (field("watch_id"), field("desk_id")) {
+            (Some(watch_id), Some(desk_id)) => BinaryKind::Desktop { watch_id, desk_id },
+            _ => return Err(BinaryError::Fields),
+        }
+    } else {
+        match field("session_id") {
+            Some(session_id) => BinaryKind::Mirror { session_id },
+            None => return Err(BinaryError::Fields),
+        }
+    };
+    Ok(BinaryFrame { kind, image })
+}

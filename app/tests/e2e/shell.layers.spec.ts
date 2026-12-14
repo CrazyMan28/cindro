@@ -78,10 +78,13 @@ for (const [theme, colors] of [["dark", tokens.color], ["light", tokens.light]] 
   test(`${theme}: the Ask card's ring is the terra token, not the blue focus ring`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto(`/home?theme=${theme}`);
-    // The shortcut listens once the app has mounted: a key pressed before that goes nowhere.
-    await expect(page.getByRole("button", { name: "Ask or tell Cindro anything" })).toBeVisible();
-    await page.keyboard.press("Control+k");
     const dialog = page.getByRole("dialog", { name: "Ask" });
+    // The shortcut's listener is attached in an effect after the frame paints, so a press
+    // straight after load can land first; opening Ask is idempotent, so press until it shows.
+    await expect(async () => {
+      await page.keyboard.press("Control+k");
+      await expect(dialog).toBeVisible({ timeout: 1000 });
+    }).toPass();
     await settled(dialog);
     await expect(dialog.getByRole("textbox")).toBeFocused();
     const shadow = await dialog.evaluate((el) => getComputedStyle(el).boxShadow);
