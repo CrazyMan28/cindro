@@ -1,0 +1,59 @@
+{
+  "comment": "The plain-words glossary (DESIGN.md §9), the one source for src/copy/glossary.ts and the cindro/glossary-copy lint. Banned words are singular; plurals, hyphens and line breaks between words match by rule.",
+  "rows": [
+    { "banned": ["session"], "shown": "chat" },
+    { "banned": ["job", "worker"], "shown": "task" },
+    { "banned": ["task queue"], "shown": "Queue" },
+    { "banned": ["daemon", "jarvisd"], "shown": "Cindro Core" },
+    { "banned": ["mcp server", "mcp"], "shown": "Tool connection" },
+    { "banned": ["plugin"], "shown": "Add-on" },
+    { "banned": ["connector"], "shown": "Account" },
+    { "banned": ["approval"], "shown": "Needs your OK" },
+    { "banned": ["policy"], "shown": "Permissions" },
+    { "banned": ["judge", "reviewer"], "shown": "Safety reviewer" },
+    { "banned": ["constitution"], "shown": "House rules" },
+    { "banned": ["grant"], "shown": "Standing OK" },
+    { "banned": ["kill switch"], "shown": "Off switch" },
+    { "banned": ["snapshot"], "shown": "Restore point" },
+    { "banned": ["audit log"], "shown": "Activity record" },
+    { "banned": ["lend", "lending"], "shown": "What bots may use here" },
+    { "banned": ["provider"], "shown": "Sharing" },
+    { "banned": ["outpost"], "shown": "Remote machine" },
+    { "banned": ["widget"], "shown": "Live card" },
+    { "banned": ["emergency.stop", "emergency stop"], "shown": "STOP" },
+    { "banned": ["profile"], "shown": "Brain" },
+    { "banned": ["schedule", "check-in"], "shown": "Routine" }
+  ],
+  "allow": [
+    {
+      "phrase": "Safety reviewer",
+      "pattern": "safety[\\s-]+reviewers?",
+      "examples": ["Safety reviewer", "safety reviewers"],
+      "why": "The shown word for judge and reviewer."
+    },
+    {
+      "phrase": "Privacy policy",
+      "pattern": "privacy[\\s-]+polic(?:y|ies)",
+      "examples": ["Privacy policy", "Privacy Policy"],
+      "why": "The legal page, linked from About and sign-up."
+    },
+    {
+      "phrase": "browser profile",
+      "pattern": "browser[\\s-]+profiles?",
+      "examples": ["Browser profiles", "browser profile"],
+      "why": "Chrome's own word for its profiles (Vault, More)."
+    },
+    {
+      "phrase": "home-screen widget",
+      "pattern": "home[\\s-]*screen[\\s-]+widgets?",
+      "examples": ["home-screen widget", "Home screen widgets"],
+      "why": "Android's own word for launcher widgets."
+    },
+    {
+      "phrase": "Grant … access",
+      "pattern": "grant(?:[\\s-]+[\\p{L}\\p{N}'’]+){0,3}?[\\s-]+access",
+      "examples": ["Grant access", "Grant microphone access", "grant location and camera access"],
+      "why": "Android permission flows use the system's own verb."
+    }
+  ]
+}

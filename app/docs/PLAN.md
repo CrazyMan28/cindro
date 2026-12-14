@@ -201,7 +201,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 
 **F10 Lint rules, copy and glossary**
 - Features: X10, P.no-dead-ends (enforcement), DESIGN.md §9.
-- Files: `tools/lint-rules/*`, `src/copy/{strings.ts,glossary.ts,intents.ts}`.
+- Files: `tools/lint-rules/*`, `src/copy/{strings.ts,glossary.json,glossary.ts}`, `src/native/uiIntent.ts` (the cross-window `ui-intent` schema; `src/copy/intents.ts` is the composer intent table, built in S05).
 - Tests first: a RuleTester case per rule (empty-state-action, glossary-copy, no-faint-on-raised, no-secret-log, one-primary-per-card, no-raw-ids-in-simple, no-raw-motion-values, no-link-in-components).
 - Live test: none.
 - DoD: the rules run in `app-lint`, and seeded violations fail CI.

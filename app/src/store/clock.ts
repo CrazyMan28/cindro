@@ -97,3 +97,8 @@ export function browserClock(): Clock {
     },
   });
 }
+
+let shared: Clock | undefined;
+
+/** The one clock the app's timers subscribe to (created on first use). */
+export const sharedClock = (): Clock => (shared ??= browserClock());

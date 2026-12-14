@@ -6,6 +6,8 @@ import globals from "globals";
 import tseslint from "typescript-eslint";
 import cindro from "./tools/lint-rules/index.js";
 
+const TESTS = "**/*.{test,spec}.{ts,tsx}";
+
 export default tseslint.config(
   {
     ignores: [
@@ -37,24 +39,47 @@ export default tseslint.config(
     plugins: {
       "react-hooks": reactHooks,
       "react-refresh": reactRefresh,
-      cindro,
     },
     rules: {
-      "cindro/no-raw-style-values": "error",
-      "cindro/empty-state-action": "error",
-      "cindro/glossary-copy": "error",
-      "cindro/no-faint-on-raised": "error",
-      "cindro/no-secret-log": "error",
-      "cindro/one-primary-per-card": "error",
-      "cindro/no-raw-ids-in-simple": "error",
-      "cindro/no-raw-motion-values": "error",
-      "cindro/no-link-in-components": "error",
       ...reactHooks.configs.recommended.rules,
       "react-refresh/only-export-components": ["error", { allowConstantExport: true }],
     },
   },
+  // eslint-plugin-cindro (tools/lint-rules, ARCHITECTURE §10.1). No cindro rule runs on tests.
   {
-    files: ["*.{js,ts}", "tools/**/*.ts", "tests/**/*.ts"],
+    files: ["src/**/*.{ts,tsx}"],
+    ignores: [TESTS],
+    plugins: { cindro },
+    rules: {
+      "cindro/no-raw-style-values": "error",
+      "cindro/empty-state-action": "error",
+      "cindro/no-faint-on-raised": "error",
+      "cindro/one-primary-per-card": "error",
+      "cindro/no-raw-ids-in-simple": "error",
+      "cindro/no-raw-motion-values": "error",
+      "cindro/no-link-in-components": "error",
+    },
+  },
+  {
+    // Copy: src/copy and components. Style files (.css.ts) are not copy.
+    files: ["src/copy/**/*.ts", "src/**/*.tsx"],
+    ignores: [TESTS],
+    plugins: { cindro },
+    rules: {
+      "cindro/glossary-copy": "error",
+    },
+  },
+  {
+    // Logs: the app, its harnesses and fakes, and the tools.
+    files: ["src/**/*.{ts,tsx}", "tests/**/*.ts", "tools/**/*.{ts,js}", "design/**/*.ts", "*.ts"],
+    ignores: [TESTS],
+    plugins: { cindro },
+    rules: {
+      "cindro/no-secret-log": "error",
+    },
+  },
+  {
+    files: ["*.{js,ts}", "tools/**/*.{js,ts}", "tests/**/*.ts"],
     languageOptions: {
       globals: globals.node,
     },

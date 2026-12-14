@@ -384,6 +384,12 @@ export const tokens = {
    "mass": 1
   }
  },
+ "timing": {
+  "debounce": 250,
+  "nativePush": 1000,
+  "clockHidden": 1000,
+  "stillWorking": 30000
+ },
  "tint": {
   "scrim": 0.55,
   "blur": 14
@@ -473,3 +479,4 @@ export type ColorToken = keyof Tokens["color"];
 export type MotionToken = keyof Tokens["motion"];
 export type DurationToken = Tokens["durations"][number];
 export type SpringToken = keyof Tokens["springs"];
+export type TimingToken = keyof Tokens["timing"];
