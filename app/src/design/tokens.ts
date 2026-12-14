@@ -202,6 +202,8 @@ export const tokens = {
   "wakeFace": 160,
   "wakeDot": 12,
   "wakeGlow": 320,
+  "stageDrawer": 360,
+  "stageDrawerMax": 480,
   "facePin": 56,
   "facePanel": 80,
   "computerThumb": 320,

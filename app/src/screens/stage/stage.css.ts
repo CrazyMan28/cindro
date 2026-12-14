@@ -5,7 +5,12 @@
  */
 import { globalStyle, style } from "@vanilla-extract/css";
 import { vars } from "../../design/theme.css";
+import { Z } from "../../shell/layout";
+import { app as shell } from "../../shell/shell.css";
 import * as ui from "../../ui/ui.css";
+
+/** On a compact window (a phone, the Dock). */
+const compact = `${shell}[data-size='compact'] &`;
 
 const focusRing = { outline: `${vars.size.focus} solid ${vars.color.focus}`, outlineOffset: vars.size.focusGap } as const;
 
@@ -18,8 +23,10 @@ export const stage = style({
   minHeight: 0,
   padding: `${vars.space.s5} ${vars.space.s8} ${vars.space.s7}`,
   background: vars.color.bg,
-  "@media": { "(max-width: 599px)": { padding: `${vars.space.s3} ${vars.space.s3} ${vars.space.s5}`, gap: vars.space.s3 } },
-  selectors: { "&:focus-visible": { outline: "none" } },
+  selectors: {
+    "&:focus-visible": { outline: "none" },
+    [compact]: { padding: `${vars.space.s3} ${vars.space.s3} ${vars.space.s5}`, gap: vars.space.s3 },
+  },
 });
 
 export const bar = style({ display: "flex", alignItems: "center", gap: vars.space.s5, minWidth: 0, flexWrap: "wrap" });
@@ -118,8 +125,8 @@ export const drawer = style({
   position: "absolute",
   right: vars.space.s8,
   bottom: `calc(${vars.size.control} + ${vars.space.s9})`,
-  width: "min(360px, calc(100% - 2 * 22px))",
-  maxHeight: "min(480px, 70%)",
+  width: `min(${vars.size.stageDrawer}, calc(100% - 2 * ${vars.space.s7}))`,
+  maxHeight: `min(${vars.size.stageDrawerMax}, 70%)`,
   display: "flex",
   flexDirection: "column",
   gap: vars.space.s4,
@@ -129,8 +136,8 @@ export const drawer = style({
   border: `${vars.size.hairline} solid ${vars.elevation.e3.border}`,
   boxShadow: vars.elevation.e3.shadow,
   overflow: "auto",
-  zIndex: 2,
-  "@media": { "(max-width: 599px)": { left: vars.space.s3, right: vars.space.s3, width: "auto" } },
+  zIndex: Z.float,
+  selectors: { [compact]: { left: vars.space.s3, right: vars.space.s3, width: "auto" } },
 });
 export const drawerTitle = style({ margin: 0, color: vars.color.fg, fontFamily: vars.font.serif, fontSize: vars.type.title.size, lineHeight: vars.type.title.line });
 export const drawerLede = style({ margin: 0, color: vars.color.mut, fontSize: vars.type.small.size, lineHeight: vars.type.small.line });
