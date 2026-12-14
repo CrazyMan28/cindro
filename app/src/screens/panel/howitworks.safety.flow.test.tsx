@@ -52,6 +52,19 @@ describe("a bot's Safety, on its page", () => {
     expect(await within(part).findByText("Held to Only look while it's new.")).toBeInTheDocument();
   });
 
+  it("a step of its own the ladder doesn't name still shows as chosen", async () => {
+    const c = botCore();
+    c.handle("policy.mode.get", () => {
+      const m = modeState("Auto", "");
+      (m.bots as Record<string, unknown>[])[1] = { ...(m.bots as Record<string, unknown>[])[1], inherits_global: false, override: "custom:night", effective_mode: "custom:night" };
+      return m;
+    });
+    const part = await safetyPart(c);
+    const steps = await within(part).findByRole("radiogroup", { name: "How much Scout does alone" });
+    expect(within(steps).getByRole("radio", { name: "Its own setting" })).toBeChecked();
+    expect(within(steps).getByRole("radio", { name: "Same as everyone" })).not.toBeChecked();
+  });
+
   it("its Off switch says what it will do, then stops it", async () => {
     const c = botCore();
     const part = await safetyPart(c);
