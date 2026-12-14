@@ -169,6 +169,11 @@ describe("sessions slice", () => {
     expect(s.sessionBots).toEqual({ s_exec: "exec", s_mia: "mia" });
   });
 
+  it("bots.list gives asks with no chat (session_id \"\") to the executive", () => {
+    const s = ingest(emptyState(), { type: "rpc", method: "bots.list", params: {}, result: { bots: [{ id: "boss", kind: "executive", standing_session_id: "s_boss" }, { id: "mia", standing_session_id: "s_mia" }] }, at: 1 });
+    expect(s.sessionBots).toEqual({ s_boss: "boss", s_mia: "mia", "": "boss" });
+  });
+
   it("counts seq 0: Core numbers a session's events from 0", () => {
     const s = run([sessionEvent("s", 0, { kind: "message", role: "user", text: "first" }, 1)]);
     expect(s.sessions.s?.messages.map((m) => m.text)).toEqual(["first"]);

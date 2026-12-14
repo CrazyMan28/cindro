@@ -509,6 +509,8 @@ function botsList(st: AppState, result: unknown): AppState {
     const id = str(b.id);
     const sid = str(b.standing_session_id);
     if (id && sid && map[sid] !== id) map = put(map, sid, id);
+    // Asks with no chat (standing orders, security, installs) wait in the executive's chat.
+    if (id && b.kind === "executive" && map[""] !== id) map = put(map, "", id);
   }
   return slice(st, "sessionBots", map);
 }

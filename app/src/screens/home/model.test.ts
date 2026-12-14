@@ -48,6 +48,10 @@ describe("needsYouItems", () => {
       ["approval", "a1", "Approve a1?", "s_exec"],
     ]);
   });
+  it("puts a worker's ask in its bot's chat (chat_session_id), not the worker's own session", () => {
+    const items = needsYouItems({ a1: approval("a1", 1, { session_id: "s_worker", chat_session_id: "s_forge" }) }, {}, NOW);
+    expect(items[0]?.sessionId).toBe("s_forge");
+  });
   it("drops an approval past its expiry", () => {
     expect(needsYouItems({ a1: approval("a1", 1, { expiresAt: NOW - 1 }) }, {}, NOW)).toEqual([]);
   });

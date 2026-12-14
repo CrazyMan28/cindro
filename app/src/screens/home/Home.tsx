@@ -121,6 +121,8 @@ function NeedsYou({ now }: { now: number }) {
           const bot = sessionBots[it.sessionId];
           const open = () => {
             if (bot && it.sessionId) void navigate({ to: "/team/$botId/s/$sessionId", params: { botId: bot, sessionId: it.sessionId } });
+            // An ask with no chat (session "", mapped to the executive) waits in the executive's chat.
+            else if (bot) void navigate({ to: "/team/$botId", params: { botId: bot } });
             else toInbox();
           };
           return (

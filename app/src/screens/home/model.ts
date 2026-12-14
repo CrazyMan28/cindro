@@ -26,7 +26,8 @@ export interface NeedsItem {
 export function needsYouItems(approvals: Record<string, Approval>, questions: Record<string, Question>, now: number): NeedsItem[] {
   const items: NeedsItem[] = [];
   for (const a of Object.values(approvals)) {
-    if (approvalLive(a, now)) items.push({ kind: "approval", id: a.approval_id, text: a.question, sessionId: a.session_id, at: a.seenAt });
+    // A worker's ask shows in its bot's chat (Core's chat_session_id), not the worker's session.
+    if (approvalLive(a, now)) items.push({ kind: "approval", id: a.approval_id, text: a.question, sessionId: a.chat_session_id ?? a.session_id, at: a.seenAt });
   }
   for (const q of Object.values(questions)) {
     items.push({ kind: "question", id: q.question_id, text: q.question, sessionId: q.session_id, at: q.seenAt });
