@@ -100,17 +100,22 @@ export const chatgptStatus = defineMethod(
 );
 export const chatgptCancel = defineMethod("auth.chatgpt.cancel", z.object({ login_id: z.string() }).loose(), none);
 
-/** Settings, as far as setup needs them: which provider keys are set (never the keys). */
+/**
+ * Settings, as far as the app needs them: which provider keys are set (never the keys), the
+ * computer switch (S12), and Core's version (`handleSettingsGet`; a client or a phone can read
+ * this, unlike `status.get`).
+ */
 export const settingsGet = defineMethod(
   "settings.get",
   none,
-  z.object({ api_keys_set: z.record(z.string(), z.boolean()).default({}), let_jarvis_use_computer: z.boolean().optional() }).loose(),
+  z.object({ api_keys_set: z.record(z.string(), z.boolean()).default({}), let_jarvis_use_computer: z.boolean().optional(), version: z.string().optional() }).loose(),
 );
 /** A patch. A provider key goes in `api_keys` and must be sent as a secure call. */
 export const settingsSet = defineMethod(
   "settings.set",
   z.object({ patch: z.record(z.string(), z.unknown()) }).loose(),
-  z.object({ ok: z.boolean().optional(), approval_id: z.string().optional() }).loose(),
+  // A host security change Core holds answers needs_approval with state "awaiting_authorization".
+  z.object({ ok: z.boolean().optional(), approval_id: z.string().optional(), needs_approval: z.boolean().optional(), state: z.string().optional(), card: z.unknown().optional() }).loose(),
 );
 
 declare module "../registry" {

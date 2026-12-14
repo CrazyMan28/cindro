@@ -280,8 +280,8 @@ describe("the computer toggle (X5)", () => {
     await waitFor(() => { expect(sw).toHaveAttribute("aria-busy", "true"); });
     t.turnOn();
     act(() => { t.c.emit("approval.resolved", { approval_id: "sec_1", decision: "allow", by_device: "device:p" }); });
-    await waitFor(() => { expect(sw).toHaveAttribute("aria-checked", "true"); });
-    expect(sw).not.toHaveAttribute("aria-busy");
+    await waitFor(() => { expect(sw).not.toHaveAttribute("aria-busy"); });
+    expect(sw).toHaveAttribute("aria-checked", "true");
   });
 
   it("after a reconnect that missed the event, Core's value lands it", async () => {
@@ -294,8 +294,37 @@ describe("the computer toggle (X5)", () => {
     act(() => { t.c.drop(); });
     t.turnOn();
     await act(async () => { await link.retryNow(); });
-    await waitFor(() => { expect(sw).toHaveAttribute("aria-checked", "true"); });
-    expect(sw).not.toHaveAttribute("aria-busy");
+    await waitFor(() => { expect(sw).not.toHaveAttribute("aria-busy"); });
+    expect(sw).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("after a reconnect, Core's receipt of a failed apply lands it back off with Core's words", async () => {
+    const t = core({ set: () => AWAIT });
+    t.c.handle("approval.status", (p) => ({ approval_id: p.approval_id, state: "allow", action_state: "failed", action_result: { approval_id: p.approval_id, method: "settings.set", ok: false, error: "Could not persist the host security boundary." } }));
+    const { link } = open("/home?sheet=safety", t.c);
+    const { safety, sw } = await safetyPanel();
+    await waitFor(() => { expect(sw).toHaveAttribute("aria-checked", "false"); });
+    fireEvent.click(sw);
+    await waitFor(() => { expect(sw).toHaveAttribute("aria-busy", "true"); });
+    act(() => { t.c.drop(); });
+    await act(async () => { await link.retryNow(); });
+    await waitFor(() => { expect(sw).not.toHaveAttribute("aria-busy"); });
+    expect(t.c.seen("approval.status")).toEqual([{ approval_id: "sec_1" }]);
+    expect(sw).toHaveAttribute("aria-checked", "false");
+    expect(within(safety).getByRole("status")).toHaveTextContent("Could not persist the host security boundary.");
+  });
+
+  it("a phone never asks approval.status (Core doesn't let it)", async () => {
+    const t = core({ set: () => AWAIT });
+    const { link } = open("/home?sheet=safety", t.c, "phone");
+    const { sw } = await safetyPanel();
+    await waitFor(() => { expect(sw).toHaveAttribute("aria-checked", "false"); });
+    fireEvent.click(sw);
+    await waitFor(() => { expect(sw).toHaveAttribute("aria-busy", "true"); });
+    act(() => { t.c.drop(); });
+    await act(async () => { await link.retryNow(); });
+    await waitFor(() => { expect(t.c.seen("settings.get").length).toBeGreaterThan(1); });
+    expect(t.c.seen("approval.status")).toEqual([]);
   });
 
   // M1: the wait lives in the store, not in the row.

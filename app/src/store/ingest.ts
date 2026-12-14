@@ -191,6 +191,12 @@ export interface SecurityChange {
   expiresAt?: number;
   /** When it was applied or failed (this app's clock). */
   settledAt?: number;
+  /**
+   * The switches a held `settings.set` changes (S12): only its true/false values, never the rest
+   * of the patch (it may hold secrets). The sheet finds a wait by its switch, and Core reading the
+   * wanted value settles it.
+   */
+  patch?: Readonly<Record<string, boolean>>;
 }
 
 export interface AppState {
@@ -681,15 +687,35 @@ function callsList(st: AppState, result: unknown, at: number): AppState {
  * path says state:"awaiting_authorization" (ControlServerSecurityApproval.cpp); install and
  * workspace approvals also say needs_approval but never get security.configuration_applied.
  */
-function authorityWait(st: AppState, method: string, result: unknown): SecurityChange | undefined {
+function authorityWait(st: AppState, method: string, params: unknown, result: unknown): SecurityChange | undefined {
   if (!isObj(result) || result.needs_approval !== true || result.state !== "awaiting_authorization") return undefined;
   const id = str(result.approval_id);
   if (!id) return undefined;
   const w: SecurityChange = { approval_id: id, method, state: "awaiting" };
   if (result.card !== undefined) w.card = result.card;
+  const patch = switches(params);
+  if (patch) w.patch = patch;
   const expiresAt = st.approvals[id]?.expiresAt;
   if (expiresAt !== undefined) w.expiresAt = expiresAt;
   return w;
+}
+
+/** The true/false values of a `settings.set` patch, or undefined when it has none. */
+function switches(params: unknown): Record<string, boolean> | undefined {
+  const patch = isObj(params) && isObj(params.patch) ? params.patch : undefined;
+  if (!patch) return undefined;
+  const out = Object.fromEntries(Object.entries(patch).filter((kv): kv is [string, boolean] => typeof kv[1] === "boolean"));
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/**
+ * `approval.status` of an allowed host security change carries Core's own receipt (the same
+ * `{ok, error}` as security.configuration_applied): it settles a wait whose event was missed.
+ */
+function securityStatus(st: AppState, id: string, result: Obj | undefined, at: number): AppState {
+  const receipt = isObj(result?.action_result) ? result.action_result : undefined;
+  if (!receipt || st.security[id]?.state !== "awaiting") return st;
+  return securityApplied(st, { ...receipt, approval_id: id }, at);
 }
 
 /** Give a waiting change its approval's expiry once the approval is known. */
@@ -788,12 +814,13 @@ function onResult(st: AppState, method: string, params: unknown, result: unknown
       const r = isObj(result) ? result : undefined;
       const id = str(r?.approval_id);
       const state = str(r?.state);
-      return id && state && state !== "pending" ? resolveApproval(st, id, state, "", undefined, at) : st;
+      if (!id || !state || state === "pending") return st;
+      return securityStatus(resolveApproval(st, id, state, "", undefined, at), id, r, at);
     }
     case "phone.calls.list":
       return callsList(st, result, at);
     default: {
-      const wait = authorityWait(st, method, result);
+      const wait = authorityWait(st, method, params, result);
       return wait ? slice(st, "security", put(st.security, wait.approval_id, wait)) : st;
     }
   }

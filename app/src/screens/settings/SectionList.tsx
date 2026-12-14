@@ -23,7 +23,7 @@ export function SectionList({ active, onPick }: { active: Sheet; onPick: (t: She
         return (
           <button key={k} type="button" className={s.tile} aria-current={k === active ? "true" : undefined} onClick={() => { onPick(k); }}>
             <span className={s.tileTitle}>{shell.sheetTiles[k].title}</span>
-            {summary ? <span className={s.tileSummary}>{summary}</span> : <span className={s.summaryWait} aria-hidden="true" />}
+            {summary ? <span className={s.tileSummary} data-tone={summary.tone}>{summary.text}</span> : <span className={s.summaryWait} aria-hidden="true" />}
           </button>
         );
       })}

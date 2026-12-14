@@ -5,7 +5,7 @@
  * PIN, in place). The PIN lives only in a SecureField: taken once at send, then cleared.
  */
 import { AnimatePresence, motion as m } from "motion/react";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef } from "react";
 import { cards } from "../../copy/strings";
 import { clock } from "../../cards/approvalWords";
 import { growFrom as GROW, motion } from "../../design/motion";
@@ -16,15 +16,12 @@ import { useDialog } from "../../shell/dialog";
 import { LayerPortal } from "../../shell/LayerPortal";
 import { useUrlLayer } from "../../shell/urlLayer";
 import type { Approval } from "../../store/ingest";
-import { SecureField, type SecureFieldHandle, type SecureShape } from "../../ui/SecureField";
+import { usePinPair } from "../../ui/pinPair";
+import { SecureField, type SecureFieldHandle } from "../../ui/SecureField";
 import * as s from "./overlays.css";
 
 const t = cards.sheet;
 const OPEN_PHASES: ReadonlySet<ApprovalFlow["phase"]> = new Set(["phone", "pin", "set_pin"]);
-const PIN_MIN = 6;
-const PIN_MAX = 12;
-const pinOk = (sh: SecureShape) => sh.digits && sh.length >= PIN_MIN && sh.length <= PIN_MAX;
-const EMPTY: SecureShape = { length: 0, digits: true };
 const MINUTE = 60_000;
 
 /** Mounted once in the frame; shows whenever `?approval=` names a live approval that needs it. */
@@ -50,15 +47,11 @@ function Sheet({ approval, flow, compact, onClose }: { approval: Approval; flow:
   const ref = useRef<HTMLDivElement>(null);
   const from = useRef<HTMLElement>(null);
   const pin = useRef<SecureFieldHandle>(null);
-  const first = useRef<SecureFieldHandle>(null);
-  const again = useRef<SecureFieldHandle>(null);
+  const [first, again, pair] = usePinPair();
   const approve = useRef<HTMLButtonElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   const actions = useApprovalActions(approval);
   const now = useMinuteNow();
-  const [a, setA] = useState<SecureShape>(EMPTY);
-  const [b, setB] = useState<SecureShape>(EMPTY);
-  const [same, setSame] = useState(false);
   const onKeyDown = useDialog({
     ref,
     from,
@@ -72,9 +65,6 @@ function Sheet({ approval, flow, compact, onClose }: { approval: Approval; flow:
     },
   });
 
-  const onFirst = useCallback((sh: SecureShape) => { setA(sh); setSame(first.current?.sameAs(again.current) ?? false); }, []);
-  const onAgain = useCallback((sh: SecureShape) => { setB(sh); setSame(first.current?.sameAs(again.current) ?? false); }, []);
-
   const busy = flow.busy === true;
   const locked = flow.error === "locked_out" && (flow.lockedUntil ?? 0) > now;
   const title = flow.phase === "phone" ? t.phone : flow.phase === "pin" ? t.pin : t.setPin;
@@ -86,11 +76,8 @@ function Sheet({ approval, flow, compact, onClose }: { approval: Approval; flow:
     void actions.approveWithPin(v);
   };
   const savePin = () => {
-    const v = first.current?.take() ?? "";
-    again.current?.clear();
-    setSame(false);
-    if (!PIN_PATTERN.test(v)) return;
-    void actions.setPinAndApprove(v);
+    const v = pair.take();
+    if (v) void actions.setPinAndApprove(v);
   };
 
   return (
@@ -133,12 +120,12 @@ function Sheet({ approval, flow, compact, onClose }: { approval: Approval; flow:
           <>
             <p className={s.body}>{t.setPinBody}</p>
             <div className={s.fields}>
-              <SecureField ref={first} label={t.newPin} numeric disabled={busy} onShape={onFirst} />
-              <SecureField ref={again} label={t.again} numeric disabled={busy} onShape={onAgain} />
+              <SecureField ref={first} label={t.newPin} numeric disabled={busy} onShape={pair.onFirst} />
+              <SecureField ref={again} label={t.again} numeric disabled={busy} onShape={pair.onAgain} />
             </div>
-            {pinOk(a) && b.length >= a.length && !same && <p role="alert" className={s.error}>{t.mismatch}</p>}
+            {pair.mismatch && <p role="alert" className={s.error}>{t.mismatch}</p>}
             <div className={s.actions}>
-              <button ref={approve} type="button" className={s.primary} disabled={busy || !pinOk(a) || !pinOk(b) || !same} onClick={savePin}>{t.saveApprove}</button>
+              <button ref={approve} type="button" className={s.primary} disabled={busy || !pair.ready} onClick={savePin}>{t.saveApprove}</button>
             </div>
           </>
         )}

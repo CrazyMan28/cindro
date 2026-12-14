@@ -6,25 +6,12 @@ import { useEffect, useId, useRef } from "react";
 import { settings as copy, shell } from "../../copy/strings";
 import type { Sheet } from "../../routes/search";
 import { useServices } from "../../services/services";
-import { useAskCindro, useComputerToggle, useCoreVersion } from "../../services/settings";
+import { useAskCindro, useCoreVersion } from "../../services/settings";
 import { AskCindro } from "../../ui/AskCindro";
 import { HostOnlyNote } from "../../ui/HostOnlyNote";
-import { Toggle3 } from "../../ui/Toggle3";
-import { rowLabel, visibleRows, type SettingsRow } from "./registry";
+import { ComputerRow } from "./ComputerRow";
+import { rowLabel, visibleRows } from "./registry";
 import * as s from "./settings.css";
-
-function ComputerRow({ row }: { row: SettingsRow }) {
-  const t = useComputerToggle();
-  return (
-    <li className={s.toggleRow}>
-      <span className={s.rowHeading}>{rowLabel(row)}</span>
-      {t.value ? <Toggle3 label={copy.computerToggle} value={t.value} onChange={t.set} /> : <span className={s.summaryWait} aria-hidden="true" />}
-      {t.note?.kind === "pin" && <p className={s.note} role="status">{copy.needsPin}</p>}
-      {t.note?.kind === "refused" && <p className={s.refusal} role="status">{copy.refused(t.note.why)}</p>}
-      {t.note?.kind === "error" && <p className={s.refusal} role="status">{t.note.why}</p>}
-    </li>
-  );
-}
 
 export function PanelFrame({ tile, focusRow }: { tile: Sheet; focusRow?: string | undefined }) {
   const { link } = useServices();
@@ -48,7 +35,7 @@ export function PanelFrame({ tile, focusRow }: { tile: Sheet; focusRow?: string 
         <ul ref={listRef} className={s.rows}>
           {rows.map((r) =>
             r.toggle === "computer" ? (
-              <ComputerRow key={r.id} row={r} />
+              <ComputerRow key={r.id} />
             ) : (
               <li key={r.id}>
                 <button type="button" className={s.row} data-row={r.id} onClick={() => { ask(rowLabel(r)); }}>

@@ -166,7 +166,8 @@ export const holdRing = style({
 /** The empty ring: the pill's own ink, faint. */
 export const holdTrack = style({ stroke: "currentColor", opacity: vars.opacity.track, strokeDashoffset: "0" });
 
-export const toggleRow = style({ display: "inline-flex", alignItems: "center", gap: vars.space.s5 });
+/** The switch and its label are one 44 px hit area; a waiting line wraps under them (S12). */
+export const toggleRow = style({ display: "inline-flex", flexWrap: "wrap", alignItems: "center", columnGap: vars.space.s5, rowGap: vars.space.s1, minHeight: vars.size.control });
 
 export const toggle = style({
   position: "relative",
@@ -210,8 +211,34 @@ export const toggle = style({
   },
 });
 
-export const toggleLabel = style({ fontSize: vars.type.body.size, color: vars.color.fg });
-export const pendingText = style({ fontSize: vars.type.small.size, color: vars.color.terraText });
+export const toggleLabel = style({
+  fontSize: vars.type.body.size,
+  color: vars.color.fg,
+  cursor: "pointer",
+  selectors: { "&[data-held]": { cursor: "progress" } },
+});
+
+/** The waiting words sit on their own line under the label, with a slow amber pulse. */
+export const pendingText = style({
+  display: "inline-flex",
+  alignItems: "center",
+  gap: vars.space.s2,
+  flexBasis: "100%",
+  paddingLeft: `calc(${vars.size.toggleW} + ${vars.space.s5})`,
+  fontSize: vars.type.small.size,
+  color: vars.color.terraText,
+});
+
+const breathe = keyframes({ "0%, 100%": { opacity: vars.opacity.track }, "50%": { opacity: "1" } });
+
+export const pendingDot = style({
+  flex: "none",
+  width: vars.size.dot,
+  height: vars.size.dot,
+  borderRadius: vars.radius.pill,
+  background: vars.color.amber,
+  animation: `${breathe} ${vars.duration.breathe} ${vars.curve.ease} infinite`,
+});
 
 /** A paper card: the surface for empty and error states. */
 export const state = style({
@@ -350,8 +377,10 @@ export const link = style({
   padding: 0,
   minHeight: vars.size.control,
   color: vars.color.blueText,
+  fontFamily: vars.type.link.family,
   fontSize: vars.type.link.size,
   fontWeight: vars.type.link.weight,
+  lineHeight: vars.type.link.line,
   cursor: "pointer",
   textDecoration: "underline",
   textUnderlineOffset: vars.size.underline,

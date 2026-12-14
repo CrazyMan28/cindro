@@ -38,7 +38,14 @@ export const tile = style({
 
 export const tileTitle = style(text("title"));
 
-export const tileSummary = style({ ...text("small"), color: vars.color.mut });
+export const tileSummary = style({
+  ...text("small"),
+  color: vars.color.mut,
+  selectors: {
+    "&[data-tone='needs']": { color: vars.color.terraText },
+    "&[data-tone='wait']": { color: vars.color.amberText },
+  },
+});
 
 /** A quiet bar while Core hasn't said: never a made-up value (F02's skeleton bar). */
 export const summaryWait = style([ui.skeletonBarLast]);
@@ -87,16 +94,38 @@ export const row = style({
 
 export const rowTile = style({ ...text("small"), marginLeft: "auto", color: vars.color.mut });
 
-export const toggleRow = style({
+/** The computer switch's row: the switch, one live note, and the note's one fix. */
+export const toggleItem = style({
   display: "flex",
   flexDirection: "column",
+  alignItems: "flex-start",
   gap: vars.space.s2,
-  padding: `${vars.space.s3} ${vars.space.s5}`,
-  borderRadius: vars.radius.r3,
-  background: vars.color.s2,
+  padding: `${vars.space.s2} ${vars.space.s5}`,
 });
 
-export const rowHeading = style({ ...text("label"), color: vars.color.mut, textTransform: vars.type.label.transform });
+/** The live note under a switch: quiet for a no, amber for a run-out, red only for a failure. */
+export const status = style({
+  ...text("small"),
+  margin: 0,
+  display: "flex",
+  flexDirection: "column",
+  color: vars.color.mut,
+  selectors: {
+    "&:empty": { display: "none" },
+    "&[data-tone='needs']": { color: vars.color.terraText },
+    "&[data-tone='ran_out']": { color: vars.color.amberText },
+    "&[data-tone='failed']": { color: vars.color.redText },
+  },
+});
+
+export const noteLine = style({ display: "block" });
+
+export const pinForm = style({ display: "flex", flexDirection: "column", alignItems: "stretch", gap: vars.space.s3, width: "100%" });
+
+/** The switch's outline while Core hasn't said (content-shaped, MOTION §4). */
+export const switchWait = style({ display: "inline-flex", alignItems: "center", gap: vars.space.s5, minHeight: vars.size.control, width: "100%" });
+
+export const switchWaitTrack = style({ flex: "none", width: vars.size.toggleW, height: vars.size.toggleH, borderRadius: vars.radius.pill, background: vars.color.s4 });
 
 export const note = style({ ...text("small"), margin: 0, color: vars.color.mut });
 

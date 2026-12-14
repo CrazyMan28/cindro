@@ -9,6 +9,8 @@ export const ui = {
   /** STOP's count while held under reduced motion, in the word's place. */
   holdSeconds: (seconds: string) => `${seconds} s`,
   waitingForFingerprint: "Waiting for your fingerprint",
+  /** BRIEF §4: a security change on a computer waits for the phone (or the recovery PIN). */
+  waitingForPhone: "Waiting for your phone",
   loading: "Loading",
   stillLoading: "Still loading · cindro-core is slow",
   retry: "Retry",
@@ -887,13 +889,23 @@ export const settings = {
   allSettings: "All settings",
   toSetUp: (n: number) => `${String(n)} to set up`,
   allConnected: "All connected",
-  canUsePc: "Can use this PC",
-  cantUsePc: "Can't use this PC",
+  canUsePc: "Can use this computer",
+  cantUsePc: "Can't use this computer",
+  /** The Safety tile while a change waits for an independent OK. */
+  waitingOk: "Waiting for your OK",
   coreVersion: (v: string) => `Core ${v}`,
   aboutCore: (v: string) => `Cindro Core ${v} is running.`,
   computerToggle: "Let Cindro use this computer",
-  needsPin: "Set a recovery PIN first: Core needs a second way to confirm this.",
+  needsPin: "Set a recovery PIN first, so you can OK this from here.",
   setPin: "Set a recovery PIN",
-  refused: (why: string) => `It didn't turn on: ${why}.`,
-  refusedWhy: { deny: "you said no", expired: "the ask ran out", cancelled: "it was cancelled" } as Readonly<Record<string, string>>,
+  savePin: (on: boolean) => (on ? "Save and turn on" : "Save and turn off"),
+  refused: (on: boolean) => (on ? "It didn't turn on." : "It didn't turn off."),
+  /** How a held change ended, when Core said no words of its own. */
+  refusedWhy: { deny: "You said no.", expired: "The ask ran out.", cancelled: "It was cancelled.", unknown: "Cindro Core lost track of it." } as Readonly<Record<string, string>>,
+  askAgain: "Ask again",
+  /** Core's refusals of a security change that the app has its own words for. */
+  errorWhy: {
+    too_many_pending: "Too many changes are waiting for your OK. Answer those first.",
+    approval_unavailable: "Couldn't save the ask for your OK. Try again.",
+  } as Readonly<Record<string, string>>,
 } as const;

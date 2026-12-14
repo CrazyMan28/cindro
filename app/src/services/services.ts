@@ -151,16 +151,22 @@ export function createServices(link: CoreLink | null, opts: { persist?: PersistS
 }
 
 export async function seed(link: CoreLink, app: StoreApi<AppStore>): Promise<void> {
-  await Promise.all(
-    SEED_CALLS.map(async ([method, params]) => {
-      try {
-        const result = await link.callRaw(method, { ...params });
-        app.getState().applyResult(method, params, result);
-      } catch {
-        // A missing or refused list leaves its slice as it was; the next connect tries again.
-      }
-    }),
-  );
+  const read = async (method: string, params: Record<string, unknown>) => {
+    try {
+      const result = await link.callRaw(method, { ...params });
+      app.getState().applyResult(method, params, result);
+    } catch {
+      // A missing or refused read leaves its slice as it was; the next connect tries again.
+    }
+  };
+  // A held security change may have ended while the link was down (S12 review B2): Core's
+  // approval.status says how, with its receipt. A phone may not ask (DeviceServer); it settles from
+  // settings.get, which a reconnect reads again anyway.
+  const held = link.role === "phone" ? [] : Object.values(app.getState().data.security).filter((w) => w.state === "awaiting");
+  await Promise.all([
+    ...SEED_CALLS.map(([method, params]) => read(method, params)),
+    ...held.map((w) => read("approval.status", { approval_id: w.approval_id })),
+  ]);
 }
 
 export const ServicesContext = createContext<Services | null>(null);
