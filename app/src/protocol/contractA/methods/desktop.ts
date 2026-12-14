@@ -121,8 +121,42 @@ export const mirrorStart = defineMethod(
 );
 export const mirrorStop = defineMethod("mirror.stop", z.object({ session_id: z.string() }), z.object({ ok: z.boolean().default(true) }));
 
+/**
+ * L02 the bot's browser (`desktop.browser`): one operation per call, never mutating, never queued,
+ * no `request_id` (Core would replay an old screenshot). Reads need no controls; changes do.
+ * Host fields (`windowId`, `index`, the loading `status`) are not kept.
+ */
+export const browserOperation = z.enum(["status", "screenshot", "snapshot", "tabs", "navigate", "back", "forward", "reload", "click", "type", "scroll", "tab_new", "tab_close", "tab_activate"]);
+export type BrowserOperation = z.infer<typeof browserOperation>;
+export const browserTabInfo = z.object({
+  id: z.number(),
+  title: z.string().default(""),
+  url: z.string().default(""),
+  active: z.boolean().default(false),
+  can_back: z.boolean().optional(),
+  can_forward: z.boolean().optional(),
+});
+export type BrowserTabInfo = z.infer<typeof browserTabInfo>;
+export const browserNode = z.object({ ref: z.string(), role: z.string().default(""), name: z.string().default("") });
+export const desktopBrowser = defineMethod(
+  "desktop.browser",
+  z.object({ bot_id: z.string(), operation: browserOperation, arguments: z.record(z.string(), z.unknown()).default({}) }),
+  z.object({
+    id: z.number().optional(),
+    title: z.string().optional(),
+    url: z.string().optional(),
+    active: z.boolean().optional(),
+    can_back: z.boolean().optional(),
+    can_forward: z.boolean().optional(),
+    image_b64: z.string().optional(),
+    tabs: z.array(browserTabInfo).optional(),
+    nodes: z.array(browserNode).optional(),
+  }),
+);
+
 declare module "../registry" {
   interface Methods {
+    "desktop.browser": typeof desktopBrowser;
     "desktop.watch": typeof desktopWatch;
     "desktop.unwatch": typeof desktopUnwatch;
     "agent_desktop.info": typeof agentDesktopInfo;

@@ -1,6 +1,6 @@
 /**
- * Jobs (S07). Shapes as a live jarvisd answers them (ControlServerJobs jobs.get, jobs.cancel,
- * jobs.respond). `jobs.respond` answers a coding agent's permission only; with nothing waiting
+ * Jobs (S07, L02). Shapes as a live jarvisd answers them (ControlServerJobs jobs.get, jobs.cancel,
+ * jobs.respond, jobs.message, jobs.list). `jobs.respond` answers a coding agent's permission only; with nothing waiting
  * Core refuses it `stale`.
  */
 import { z } from "zod";
@@ -35,8 +35,24 @@ export const jobsRespond = defineMethod(
   z.object({}).loose(),
 );
 
+/** L02: tell a coding agent something. `sent` means Core took it, not that the agent has it. */
+export const jobsMessage = defineMethod(
+  "jobs.message",
+  z.object({ id: z.string(), text: z.string().min(1).max(8000) }),
+  z.object({ sent: z.boolean().default(true), id: z.string().optional() }),
+  { mutating: true },
+);
+/** A chat's jobs (or every active one); `instructions` (the prompt) is never kept. */
+export const jobsList = defineMethod(
+  "jobs.list",
+  z.object({ session_id: z.string().optional(), active_only: z.boolean().optional() }),
+  z.object({ jobs: z.array(z.object({ id: z.string() }).loose().transform(({ instructions: _i, ...j }) => j)).default([]) }),
+);
+
 declare module "../registry" {
   interface Methods {
+    "jobs.message": typeof jobsMessage;
+    "jobs.list": typeof jobsList;
     "jobs.get": typeof jobsGet;
     "jobs.cancel": typeof jobsCancel;
     "jobs.respond": typeof jobsRespond;

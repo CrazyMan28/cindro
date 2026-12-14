@@ -41,6 +41,8 @@
     "@tauri-apps/api": "2.13.0",
     "@vanilla-extract/css": "1.21.3",
     "@vanilla-extract/vite-plugin": "5.2.6",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0",
     "lucide-react": "1.91.0",
     "motion": "15.0.2",
     "radix-ui": "1.8.4",
