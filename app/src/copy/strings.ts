@@ -560,6 +560,21 @@ export const cards = {
     answerFailed: "Couldn't send that answer. Try again.",
     /** The status line while a permission waits on a card in this chat. */
     waitingOnCard: "Waiting for your OK above",
+    /** A live job with no status of its own: how long it has run (the chip already says Working). */
+    runningFor: (elapsed: string) => `Running for ${elapsed}`,
+    stopping: "Stopping…",
+    allowing: "Allowing…",
+    denying: "Denying…",
+    /** Didn't start or failed: ask the bot to start it again, in this chat. */
+    tryAgain: "Try again",
+    retryMessage: (title: string) => (title ? `Try starting "${title}" again` : "Try starting that task again"),
+    retried: "Asked again",
+    openConnected: "Open Connected",
+    /** Core's known reasons, in plain words (its own text is written for the bot, and shows in Detailed). */
+    noLaptop: "No laptop with coding agents is online.",
+    /** The coding card's head: agent · repo · laptop · no window · mode. */
+    noWindow: "no window",
+    mode: { plan: "Plans only", ask: "Asks first", edit: "Edits files", full: "Full access" },
   },
   failed: "Couldn't send that. Try again.",
 } as const;

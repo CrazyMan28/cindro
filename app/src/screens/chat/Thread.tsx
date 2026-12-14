@@ -206,7 +206,7 @@ function ItemView({ item, botName, sessionId, working, pending, onReply, jobIds,
         </div>
       );
     case "job":
-      return <JobCard item={item} jobId={jobIds.get(item.key)} detail={detail} />;
+      return <JobCard item={item} jobId={jobIds.get(item.key)} detail={detail} sid={sessionId} />;
     case "card":
       return (
         <div className={s.meta}>

@@ -27,7 +27,8 @@ export const job = style({
   },
 });
 
-export const head = style({ display: "flex", alignItems: "center", gap: vars.space.s3, minWidth: 0 });
+export const head = style({ display: "flex", flexWrap: "wrap", alignItems: "center", gap: vars.space.s3, minWidth: 0 });
+export const icon = style({ flex: "none", color: vars.color.mut });
 export const kind = style({
   flex: 1,
   minWidth: 0,
@@ -84,7 +85,18 @@ export const body = style({
   whiteSpace: "pre-wrap",
 });
 export const bad = style([body, { color: vars.color.redText }]);
-export const quietLine = style({ margin: 0, color: vars.color.mut, fontSize: vars.type.small.size });
+export const quietLine = style({ margin: 0, color: vars.color.mut, fontSize: vars.type.small.size, overflowWrap: "anywhere" });
+/** An in-place fix Core's reason points at (Open Connected). */
+export const fixLink = style({
+  alignSelf: "flex-start",
+  color: vars.color.blueText,
+  fontSize: vars.type.small.size,
+  fontWeight: vars.weight.medium,
+  textDecoration: "underline",
+  textUnderlineOffset: vars.size.focusGap,
+  borderRadius: vars.radius.r1,
+  selectors: { "&:focus-visible": { outline: `${vars.size.focus} solid ${vars.color.focus}`, outlineOffset: vars.size.focusGap } },
+});
 
 export const tail = style({
   margin: 0,

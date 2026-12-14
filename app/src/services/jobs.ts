@@ -4,7 +4,7 @@
  * agent's Allow/Deny, and the ghost's 20 s wait, timed on the shared clock.
  */
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { cards } from "../copy/strings";
 import { wait } from "../design/motion";
 import { qk } from "../query/keys";
@@ -89,19 +89,98 @@ export function useJobSteps(id: string | undefined, count: number, enabled: bool
   return { steps: q.data?.job.steps, loading: q.isPending && enabled };
 }
 
-/** Stop the job, and answer a coding agent's permission. Nothing changes until Core's job.changed. */
-export function useJobActions(id: string | undefined) {
+export interface JobActions {
+  stop: () => void;
+  /** Answer the permission `ask` (its identity: a new ask can be answered again). */
+  respond: (allow: boolean, ask: string) => void;
+  /** Stop was pressed and Core hasn't refused: "Stopping…" until the job ends. */
+  stopping: boolean;
+  /** The answer sent to `ask`, while Core hasn't refused it. */
+  answered: (ask: string) => "allow" | "deny" | undefined;
+}
+
+/**
+ * Stop the job, and answer a coding agent's permission. A press shows at once (BRIEF §4: within
+ * 100 ms): Stop reads "Stopping…" and Allow/Deny "Allowing…"/"Denying…", and nothing can be sent
+ * twice, until Core's job.changed moves the job on, or Core refuses (a toast, and the buttons back).
+ */
+export function useJobActions(id: string | undefined): JobActions {
   const { link } = useServices();
   const { show } = useToasts();
+  const [stopping, setStopping] = useState(false);
+  const [answer, setAnswer] = useState<{ ask: string; allow: boolean } | undefined>(undefined);
   const stop = useCallback(() => {
     if (!link || id === undefined) return;
-    link.call("jobs.cancel", { id }).catch(() => { show(cards.job.stopFailed); });
+    setStopping(true);
+    link.call("jobs.cancel", { id }).catch(() => {
+      setStopping(false);
+      show(cards.job.stopFailed);
+    });
   }, [link, id, show]);
-  const respond = useCallback((allow: boolean) => {
-    if (!link || id === undefined) return;
-    link.call("jobs.respond", { id, allow }).catch(() => { show(cards.job.answerFailed); });
+  // What was sent, read synchronously: two quick presses must never send two answers.
+  const sentFor = useRef<string | undefined>(undefined);
+  const respond = useCallback((allow: boolean, ask: string) => {
+    if (!link || id === undefined || sentFor.current === ask) return;
+    sentFor.current = ask;
+    setAnswer({ ask, allow });
+    link.call("jobs.respond", { id, allow }).catch(() => {
+      sentFor.current = undefined;
+      setAnswer(undefined);
+      show(cards.job.answerFailed);
+    });
   }, [link, id, show]);
-  return useMemo(() => ({ stop, respond }), [stop, respond]);
+  const answered = useCallback((ask: string) => (answer?.ask === ask ? (answer.allow ? "allow" : "deny") : undefined), [answer]);
+  return useMemo(() => ({ stop, respond, stopping, answered }), [stop, respond, stopping, answered]);
+}
+
+/** Try again: one plain message asking the bot to start the task again (sent once per card). */
+export function useRetryJob(sid: string | undefined, title: string): { retry: () => void; sent: boolean } {
+  const { link } = useServices();
+  const { show } = useToasts();
+  const [sent, setSent] = useState(false);
+  const once = useRef(false);
+  const retry = useCallback(() => {
+    if (!link || sid === undefined || once.current) return;
+    once.current = true;
+    setSent(true);
+    link.send({ session_id: sid, text: cards.job.retryMessage(title) }).catch(() => {
+      once.current = false;
+      setSent(false);
+      show(cards.failed);
+    });
+  }, [link, sid, title, show]);
+  return { retry, sent };
+}
+
+/** Words written for the bot, not the user: tool names, `snake_case` arguments, orders to the model. */
+const FOR_THE_BOT = /\b[a-z]+_[a-z_]+\b|Settings →|\bTell the user\b|\bdo not list\b|\bthe user\b/;
+
+/** One sentence at a time (Core's text ends sentences with ". "). */
+const sentences = (text: string): string[] => text.split(/(?<=[.!?])\s+/).map((x) => x.trim()).filter((x) => x !== "");
+
+export const sentenceCase = (text: string): string => text.replace(/^\s*([a-z])/, (_m, c: string) => c.toUpperCase());
+
+export interface PlainReason {
+  /** What to show in Simple, if anything is fit to show. */
+  words: string | undefined;
+  /** An in-place fix Core's reason points at. */
+  fix: "connected" | undefined;
+}
+
+/**
+ * Core's reason or error in plain words for Simple (S07, glossary, no dead ends): its known cases
+ * mapped to the app's own words and fix, else only the sentences written for a person (they start
+ * with a capital and name no tool or argument), with "coding session" said as "coding agent".
+ */
+export function plainReason(text: string | undefined): PlainReason {
+  if (!text) return { words: undefined, fix: undefined };
+  if (/no laptop with coding agents is online/i.test(text)) return { words: cards.job.noLaptop, fix: "connected" };
+  const kept: string[] = [];
+  for (const x of sentences(text)) {
+    if (FOR_THE_BOT.test(x) || !/^[A-Z"“]/.test(x)) break;
+    kept.push(x.replace(/\bcoding session\b/g, "coding agent"));
+  }
+  return { words: kept.length > 0 ? kept.join(" ") : undefined, fix: undefined };
 }
 
 /** Whether `ms` has passed on the shared clock since `since`; the clock is only listened to while `waiting`. */
