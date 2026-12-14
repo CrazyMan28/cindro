@@ -104,7 +104,8 @@ function Sheet({ approval, flow, compact, onClose }: { approval: Approval; flow:
   const title = flow.phase === "phone" ? t.phone : flow.phase === "pin" ? t.pin : t.setPin;
   const left = approval.expiresAt !== undefined ? Math.max(0, Math.ceil((approval.expiresAt - now) / MINUTE)) : undefined;
   const life = approval.expiresAt !== undefined ? approval.expiresAt - approval.seenAt : 0;
-  const low = approval.expiresAt !== undefined && life > 0 && approval.expiresAt - now <= life * LOW_SHARE;
+  const share = approval.expiresAt !== undefined && life > 0 ? Math.min(1, Math.max(0, (approval.expiresAt - now) / life)) : undefined;
+  const low = share !== undefined && share <= LOW_SHARE;
   const refused = error !== undefined && !PIN_ERRORS.has(error) ? refusal(error) : undefined;
 
   const sendPin = () => {
@@ -139,7 +140,18 @@ function Sheet({ approval, flow, compact, onClose }: { approval: Approval; flow:
       >
         <div className={s.head}>
           <h2 id={id} className={s.title}>{title}</h2>
-          {left !== undefined && <span className={low ? s.expiresLow : s.expires}>{t.expires(left)}</span>}
+          {left !== undefined && (
+            <span role="timer" className={low ? s.expiresLow : s.expires}>
+              {share !== undefined && (
+                // The expiry ring (DESIGN §7): it empties as the ask runs out, amber in its last fifth.
+                <svg className={s.ring} viewBox="0 0 16 16" aria-hidden="true">
+                  <circle className={s.ringTrack} cx="8" cy="8" r="6" pathLength={100} />
+                  <circle className={s.ringFill} cx="8" cy="8" r="6" pathLength={100} strokeDasharray={`${String(share * 100)} 100`} data-left={share.toFixed(3)} />
+                </svg>
+              )}
+              {t.expires(left)}
+            </span>
+          )}
           <button ref={closeButton} type="button" className={s.close} aria-label={t.close} onClick={onClose}>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
               <path d="M6 6l12 12M18 6 6 18" />

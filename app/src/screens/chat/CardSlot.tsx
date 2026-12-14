@@ -68,6 +68,7 @@ function Card({ card, botName, detail, face }: { card: ChatCard; botName: string
               <span>{r.error}</span> <span>{cards.receipt.applyFix(botName)}</span>
             </p>
           )}
+          {r.note && <p className={cs.receiptNote}>{r.note}</p>}
         </div>
       );
     }

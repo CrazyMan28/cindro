@@ -79,6 +79,8 @@ export interface ReceiptWords {
   parts: string[];
   /** Core approved it but couldn't apply it: its error. */
   error?: string | undefined;
+  /** Core's warning: it approved once, as it couldn't keep the grant. */
+  note?: string | undefined;
 }
 
 /** Whether a resolve is this app's own answer (sent from here, or passed to the phone from here). */
@@ -101,7 +103,7 @@ export function approvalReceipt(r: Resolved, mine: Mine | undefined): ReceiptWor
     if (r.apply_error) return { tone: "failed", parts: [w.notApplied, ...subject], error: r.apply_error };
     const s = r.scope ?? mine.scope;
     const scope: "once" | "task" | "standing" = s === "task" || s === "standing" ? s : "once";
-    return { tone: "done", parts: [w.approved[scope], ...phone, ...subject, at] };
+    return { tone: "done", parts: [w.approved[scope], ...phone, ...subject, at], ...(r.warning ? { note: r.warning } : {}) };
   }
   if (r.apply_error && r.decision === "allow") return { tone: "failed", parts: [w.notApplied, ...subject], error: r.apply_error };
   return { tone: r.decision === "deny" ? "denied" : "done", parts: [w.elsewhere, ...subject] };

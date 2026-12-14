@@ -126,6 +126,10 @@ describe("approvalReceipt", () => {
     expect(words(resolved({ scope: "once", warning: "The action was approved once. disk full" }), { decision: "allow", scope: "standing" })[0]).toBe("Approved once");
   });
 
+  it("says Core's warning when it couldn't keep the grant", () => {
+    expect(approvalReceipt(resolved({ scope: "once", warning: "The action was approved once. disk full" }), { decision: "allow", scope: "standing" }).note).toBe("The action was approved once. disk full");
+  });
+
   it("an emergency stop's deny says STOP denied it", () => {
     expect(approvalReceipt(resolved({ decision: "deny", by: "", note: "emergency stop" }), undefined)).toMatchObject({ tone: "denied", parts: ["Denied by STOP", "Delete the old build folder"] });
   });

@@ -74,6 +74,9 @@ export const expires = style({
   fontVariantNumeric: vars.type.timer.numeric,
 });
 export const expiresLow = style([expires, { background: vars.color.amberDim, color: vars.color.amberText }]);
+export const ring = style({ width: vars.size.glyph, height: vars.size.glyph, marginInlineEnd: vars.space.s2, transform: "rotate(-90deg)", flex: "none", overflow: "visible" });
+export const ringTrack = style({ fill: "none", stroke: "currentColor", strokeOpacity: vars.opacity.track, strokeWidth: vars.size.focus });
+export const ringFill = style({ fill: "none", stroke: "currentColor", strokeWidth: vars.size.focus, strokeLinecap: "round" });
 export const refused = style({ display: "flex", flexWrap: "wrap", alignItems: "center", gap: vars.space.s3, color: vars.color.redText, fontSize: vars.type.small.size });
 export const link = style([ui.link]);
 export const danger = style([ui.button.danger]);

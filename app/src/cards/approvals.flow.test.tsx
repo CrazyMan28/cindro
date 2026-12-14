@@ -442,6 +442,16 @@ describe("approval cards in the chat (S06)", () => {
     expect(await screen.findByText("Cancelled · Open the browser")).toBeInTheDocument();
   });
 
+  it("the sheet shows how long the ask still waits: a ring that empties, and the minutes in words", async () => {
+    open("/team/forge", core({ pin: { set: true } }));
+    await approveIn(await card());
+    const sheet = await pinSheet();
+    const timer = within(sheet).getByRole("timer");
+    expect(timer).toHaveTextContent(/^Runs out in (59|60) min$/);
+    const ring = timer.querySelector("svg circle[data-left]");
+    expect(Number(ring?.getAttribute("data-left"))).toBeGreaterThan(0.95);
+  });
+
   it("Back closes the sheet", async () => {
     const { history } = open("/team/forge", core({ pin: { set: true } }));
     await approveIn(await card());
