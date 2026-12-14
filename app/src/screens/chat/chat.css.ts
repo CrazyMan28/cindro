@@ -181,6 +181,9 @@ export const stop = style([
   press,
   {
     position: "relative",
+    display: "inline-flex",
+    alignItems: "center",
+    gap: vars.space.s2,
     border: `${vars.size.hairline} solid ${vars.color.redDim}`,
     borderRadius: vars.radius.pill,
     minHeight: vars.size.pillAction,

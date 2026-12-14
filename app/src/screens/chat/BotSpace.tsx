@@ -5,10 +5,12 @@
  * the rest. The composer is S05 (it takes Stop beside Send).
  */
 import { useParams } from "@tanstack/react-router";
-import { useCallback, useMemo, useState } from "react";
+import { Square } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { pages, ui } from "../../copy/strings";
 import { tokens } from "../../design/tokens";
 import { Face } from "../../face/Face";
+import { SharedFace } from "../../face/SharedFace";
 import { clientFaceState } from "../../face/faceState";
 import { Ready } from "../../routes/pages";
 import { useBotActivity, useBotRows } from "../../services/bots";
@@ -75,6 +77,18 @@ function Space({ botId, sessionId }: { botId: string; sessionId: string | undefi
 
   const working = session?.working === true;
   const stopping = session?.stopping === true;
+  // Ctrl+. stops the turn that runs here (BRIEF §4); S05 keeps it when Stop moves beside Send.
+  useEffect(() => {
+    if (!working || stopping) return undefined;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey && !e.metaKey && !e.altKey && e.key === ".") {
+        e.preventDefault();
+        stop();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => { window.removeEventListener("keydown", onKey); };
+  }, [working, stopping, stop]);
   const faceState = clientFaceState(working ? "working" : (row?.faceState ?? "idle"), { offline: state !== "connected" });
   const isExec = row?.kind === "executive";
   const t = pages.chat;
@@ -82,7 +96,9 @@ function Space({ botId, sessionId }: { botId: string; sessionId: string | undefi
   return (
     <div className={s.space}>
       <header className={s.head}>
-        <Face name={name} {...(row?.body ? { body: row.body } : {})} color={row?.color ?? tokens.color.mut} state={faceState} activity={activity.text} size={tokens.size.faceRow} botId={botId} />
+        <SharedFace botId={botId}>
+          <Face name={name} {...(row?.body ? { body: row.body } : {})} color={row?.color ?? tokens.color.mut} state={faceState} activity={activity.text} size={tokens.size.faceRow} botId={botId} />
+        </SharedFace>
         <div className={s.who}>
           <h1 className={s.name}>{name}</h1>
           {/* The live line; on a side chat, quiet, it says what this chat is. */}
@@ -102,7 +118,12 @@ function Space({ botId, sessionId }: { botId: string; sessionId: string | undefi
             <span className={s.mode} data-on={!detailed} aria-hidden="true">{t.simple}</span>
             <span className={s.mode} data-on={detailed} aria-hidden="true">{t.detailed}</span>
           </button>
-          {working && <button type="button" className={s.stop} disabled={stopping} onClick={stop}>{t.stop}</button>}
+          {working && (
+            <button type="button" className={s.stop} aria-label={t.stopReply} aria-keyshortcuts="Control+." disabled={stopping} onClick={stop}>
+              <Square size={tokens.size.glyph} aria-hidden="true" />
+              {t.stop}
+            </button>
+          )}
         </div>
       </header>
       {isExec && <TodayStrip />}

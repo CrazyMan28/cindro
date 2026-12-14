@@ -230,6 +230,8 @@ export const pages = {
     loadEarlier: "Load earlier",
     loadingEarlier: "Loading earlier…",
     stop: "Stop",
+    /** The chat's Stop, named apart from the top bar's STOP (which stops everything). */
+    stopReply: "Stop this reply",
     stopping: "Stopping…",
     stopped: "Stopped",
     stoppedHere: "Stopped here",

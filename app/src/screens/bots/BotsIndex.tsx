@@ -11,6 +11,7 @@ import { pages } from "../../copy/strings";
 import { motion, reduced } from "../../design/motion";
 import { tokens } from "../../design/tokens";
 import { Face } from "../../face/Face";
+import { SharedFace } from "../../face/SharedFace";
 import { Page, Ready } from "../../routes/pages";
 import {
   useBotActivity,
@@ -136,7 +137,9 @@ function PinnedFace({ row, tabbable, onFocus, onDrop }: { row: BotRow; tabbable:
         onClick={() => { void navigate({ to: "/team/$botId", params: { botId: row.id } }); }}
         {...prefetch}
       >
-        <Face name={row.name} body={row.body} color={row.color || tokens.botPalette[0]} state="idle" size={tokens.size.facePin} botId={row.id} />
+        <SharedFace botId={row.id}>
+          <Face name={row.name} body={row.body} color={row.color || tokens.botPalette[0]} state="idle" size={tokens.size.facePin} botId={row.id} />
+        </SharedFace>
         <span aria-hidden="true">{row.name}</span>
         {text && <span id={doing} hidden>{text}</span>}
       </button>
@@ -207,7 +210,10 @@ function ChatRow({ row, pinned, onPin, subs, count }: { row: BotRow; pinned: boo
     <Appear label={row.name}>
       <div className={s.row}>
         <Link to="/team/$botId" params={{ botId: row.id }} data-row="" className={s.open} {...prefetch}>
-          <Face name={row.name} body={row.body} color={row.color || tokens.botPalette[0]} state="idle" activity={text} size={tokens.size.faceRow} botId={row.id} />
+          {/* A pinned bot's face above carries the shared id; only one copy may. */}
+          <SharedFace botId={row.id} shared={!pinned}>
+            <Face name={row.name} body={row.body} color={row.color || tokens.botPalette[0]} state="idle" activity={text} size={tokens.size.faceRow} botId={row.id} />
+          </SharedFace>
           <span className={s.who}>
             <span className={s.name}>{row.name}</span>
             <span className={s.line} data-needs={needsYou ? "true" : undefined}>{said}</span>
