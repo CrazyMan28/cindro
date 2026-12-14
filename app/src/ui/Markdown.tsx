@@ -26,6 +26,8 @@ export function Markdown({ source, className, label }: { source: string; classNa
             return <pre key={key}><code>{b.text}</code></pre>;
           case "paragraph":
             return <p key={key}>{b.text}</p>;
+          case "rule":
+            return <hr key={key} />;
         }
       })}
     </article>

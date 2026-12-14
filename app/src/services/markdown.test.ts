@@ -17,6 +17,23 @@ describe("parseMarkdown", () => {
     expect(parseMarkdown("---\nname: x\n---\nHello")).toEqual([{ type: "paragraph", text: "Hello" }]);
   });
 
+  it("a page that opens with a rule keeps everything (only a block of key: value lines is frontmatter)", () => {
+    expect(parseMarkdown("---\nIntro words\n\n---\nMore words")).toEqual([
+      { type: "rule" },
+      { type: "paragraph", text: "Intro words" },
+      { type: "rule" },
+      { type: "paragraph", text: "More words" },
+    ]);
+  });
+
+  it("a code block closes only with the fence that opened it", () => {
+    expect(parseMarkdown("```\na\n~~~\nb\n```\nafter")).toEqual([
+      { type: "code", text: "a\n~~~\nb" },
+      { type: "paragraph", text: "after" },
+    ]);
+    expect(parseMarkdown("~~~~\nx\n```\n~~~\ny\n~~~~")).toEqual([{ type: "code", text: "x\n```\n~~~\ny" }]);
+  });
+
   it("HTML stays text", () => {
     expect(parseMarkdown("<script>alert(1)</script>")).toEqual([{ type: "paragraph", text: "<script>alert(1)</script>" }]);
   });

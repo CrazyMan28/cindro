@@ -6,19 +6,33 @@ export type Block =
   | { type: "heading"; level: number; text: string }
   | { type: "paragraph"; text: string }
   | { type: "list"; ordered: boolean; items: string[] }
-  | { type: "code"; text: string };
+  | { type: "code"; text: string }
+  | { type: "rule" };
 
 const HEADING = /^(#{1,6})\s+(.*)$/;
 const BULLET = /^\s*[-*+]\s+(.*)$/;
 const NUMBERED = /^\s*\d+[.)]\s+(.*)$/;
-const FENCE = /^\s*(```|~~~)/;
+const FENCE = /^\s*(`{3,}|~{3,})/;
+const RULE = /^\s*([-*_])(\s*\1){2,}\s*$/;
+const FRONT_KEY = /^[\w-]+\s*:/;
 
-/** Drops a leading `---` frontmatter block: it is the skill's settings, not its page. */
+/**
+ * Drops a leading frontmatter block: `---`, then only `key: value` lines (and blanks), then `---`.
+ * Anything else that opens with `---` is a rule on the page, and stays.
+ */
 function withoutFrontmatter(lines: string[]): string[] {
   if (lines[0]?.trim() !== "---") return lines;
   const end = lines.findIndex((l, i) => i > 0 && l.trim() === "---");
-  return end < 0 ? lines : lines.slice(end + 1);
+  if (end < 0) return lines;
+  const inside = lines.slice(1, end).filter((l) => l.trim());
+  return inside.length > 0 && inside.every((l) => FRONT_KEY.test(l.trim()) || /^\s+/.test(l)) ? lines.slice(end + 1) : lines;
 }
+
+/** Whether `line` closes a code block opened with `open` (same character, at least as long). */
+const closes = (line: string, open: string) => {
+  const t = line.trim();
+  return t.length >= open.length && t === (open[0] ?? "`").repeat(t.length);
+};
 
 export function parseMarkdown(src: string): Block[] {
   const lines = withoutFrontmatter(src.replace(/\r\n?/g, "\n").split("\n"));
@@ -33,15 +47,22 @@ export function parseMarkdown(src: string): Block[] {
   };
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i] ?? "";
-    if (FENCE.test(line)) {
+    const fence = FENCE.exec(line);
+    if (fence) {
       flush();
+      const open = fence[1] ?? "```";
       const code: string[] = [];
-      for (i++; i < lines.length && !FENCE.test(lines[i] ?? ""); i++) code.push(lines[i] ?? "");
+      for (i++; i < lines.length && !closes(lines[i] ?? "", open); i++) code.push(lines[i] ?? "");
       out.push({ type: "code", text: code.join("\n") });
       continue;
     }
     if (!line.trim()) {
       flush();
+      continue;
+    }
+    if (RULE.test(line)) {
+      flush();
+      out.push({ type: "rule" });
       continue;
     }
     const h = HEADING.exec(line);
