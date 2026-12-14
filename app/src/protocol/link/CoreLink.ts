@@ -15,8 +15,9 @@ import "../contractA/methods";
 import { methodDef, methodMeta, type MethodName, type ParamsOf, type ResultOf } from "../contractA/registry";
 import { newRequestId } from "../requestId";
 import { timeoutFor } from "../timeouts";
+import { splitFrame, type BinaryFrame, type FrameError } from "../frames/binaryFrame";
 
-export type { LinkRole, OutboxItem, OutboxMessage, OutboxStore, SendOutcome };
+export type { BinaryFrame, FrameError, LinkRole, OutboxItem, OutboxMessage, OutboxStore, SendOutcome };
 
 export type LinkState = "idle" | "connecting" | "connected" | "offline" | "no_token" | "blocked";
 export const LINK_STATES: readonly LinkState[] = ["idle", "connecting", "connected", "offline", "no_token", "blocked"];
@@ -34,6 +35,8 @@ export type Diagnostic =
   | { kind: "bad_frame"; text: string }
   /** An events() reader fell behind and the oldest queued event was dropped. */
   | { kind: "dropped"; event: string }
+  /** A binary frame that did not split (F12, FEATURES X7); never its bytes. */
+  | { kind: "frame_dropped"; reason: FrameError }
   | { kind: "bad_request"; message: string }
   | { kind: "shape"; method: string; message: string };
 
@@ -76,6 +79,8 @@ export interface CoreLink {
   onEvent(fn: (e: CoreEvent) => void): () => void;
   events(): AsyncIterable<CoreEvent>;
   onDiagnostic(fn: (d: Diagnostic) => void): () => void;
+  /** F12 (ARCHITECTURE 4.5): binary frames, already split; `desktop.watch` and the mirror send them. */
+  onFrame(fn: (f: BinaryFrame) => void): () => void;
   /** Delays between in_progress retries; one more attempt than delays. */
   setRetryDelays(ms: readonly number[]): void;
   /**
@@ -141,6 +146,7 @@ export abstract class BaseLink implements CoreLink {
   private readonly states = listeners<LinkState>();
   private readonly eventFns = listeners<CoreEvent>();
   private readonly diagFns = listeners<Diagnostic>();
+  private readonly frameFns = listeners<BinaryFrame>();
   private retryDelays: readonly number[] = IN_PROGRESS_DELAYS;
   private retryAt: number | undefined;
   private attempts = 0;
@@ -216,6 +222,16 @@ export abstract class BaseLink implements CoreLink {
   }
   protected diagnose(d: Diagnostic) {
     this.diagFns.emit(d);
+  }
+  /** A binary message from Core: split and handed on, or counted as a diagnostic. */
+  protected emitFrame(data: ArrayBuffer | Uint8Array) {
+    const r = splitFrame(data);
+    if (r.ok) this.frameFns.emit(r.frame);
+    else this.diagnose({ kind: "frame_dropped", reason: r.error });
+  }
+
+  onFrame(fn: (f: BinaryFrame) => void) {
+    return this.frameFns.add(fn);
   }
 
   onState(fn: (s: LinkState) => void) {

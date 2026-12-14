@@ -6,7 +6,7 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import WebSocket from "ws";
 import { freePort } from "./ports";
 
@@ -95,6 +95,8 @@ export interface JarvisdOpts {
   mockBrain?: { baseUrl: string };
   /** Extra environment for the daemon. */
   env?: Record<string, string>;
+  /** Files written into the throwaway HOME before Core starts (path relative to HOME → contents). */
+  files?: Record<string, string>;
   /** Where stop({failed: true}) keeps the daemon's log; default app/test-results/jarvisd. */
   logDir?: string;
 }
@@ -297,6 +299,11 @@ async function startOnce(bin: string, opts: JarvisdOpts): Promise<Jarvisd> {
   mkdirSync(join(home, "run"), { mode: 0o700 });
   const [controlPort, devicePort] = [await freePort(), await freePort()];
   writeFileSync(join(cfg, "config.toml"), `let_jarvis_use_computer = false\n[ports]\ncontrol = ${String(controlPort)}\ndevice = ${String(devicePort)}\n`);
+  for (const [rel, body] of Object.entries(opts.files ?? {})) {
+    const path = join(home, rel);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, body, { mode: 0o600 });
+  }
   const env = daemonEnv(home, { ...(opts.mockBrain ? { JARVIS_API_BASE_URL: opts.mockBrain.baseUrl } : {}), ...opts.env });
   const logPath = join(home, "jarvisd.log");
   const readLog = () => (existsSync(logPath) ? readFileSync(logPath, "utf8") : "");

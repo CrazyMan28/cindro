@@ -462,6 +462,7 @@ export const tokens = {
   "nativePush": 1000,
   "clockHidden": 1000,
   "stillWorking": 30000,
+  "canvasFree": 5000,
   "prefsWait": 1500,
   "ping": 10000,
   "localProbe": 4000
