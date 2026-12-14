@@ -205,7 +205,12 @@ export const tokens = {
   "faceRow": 32,
   "faceSub": 20,
   "approvalSheet": 480,
-  "threadRow": 88
+  "threadRow": 88,
+  "check": 18,
+  "ring": 64,
+  "ringStroke": 3,
+  "setupPage": 560,
+  "brainTile": 180
  },
  "opacity": {
   "disabled": 0.5,

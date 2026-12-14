@@ -22,7 +22,7 @@ beforeAll(async () => {
     { say: "Here is your name card." },
     { say: "Okay." },
   ]);
-  d = await startJarvisd({ mockBrain: brain });
+  d = await startJarvisd({ mockBrain: brain, firstRun: true });
   admin = new WsLink({ url: d.url, token: d.adminToken });
   await admin.connect();
 }, 90_000);

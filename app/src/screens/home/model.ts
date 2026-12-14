@@ -93,6 +93,6 @@ export function countdown(at: number, now: number, fmt: Intl.DateTimeFormat): st
 /** Setup objectives still open; null once setup is done or nothing is open. */
 export function setupLeft(o: Pick<OnboardingState, "done" | "objectives"> | undefined): number | null {
   if (!o || o.done === true) return null;
-  const open = Object.values(o.objectives ?? {}).filter((v) => v === "open").length;
+  const open = Object.values(o.objectives).filter((v) => v === "open").length;
   return open > 0 ? open : null;
 }

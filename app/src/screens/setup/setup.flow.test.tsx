@@ -115,7 +115,7 @@ describe("Stage mode", () => {
 
   it("finished, paused or an older Core (no phase) never redirects", async () => {
     for (const st of [state({ phase: "completed", done: true }), state({ phase: "suspended", session_id: "s_setup" }), { done: false, objectives: { identity: "open" } }]) {
-      const { c } = core(st as Obj);
+      const { c } = core(st);
       const { history } = open("/home", c);
       await screen.findByRole("main");
       await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
@@ -218,7 +218,7 @@ describe("the look and the brain", () => {
     expect(call).toHaveBeenCalledWith("settings.set", expect.anything(), { secure: true });
     expect((field as HTMLInputElement).value).toBe("");
     expect(document.body.innerHTML).not.toContain(SECRET);
-    expect(JSON.stringify({ ...localStorage })).not.toContain(SECRET);
+    expect(JSON.stringify(Object.entries(localStorage))).not.toContain(SECRET);
     expect(JSON.stringify(outbox.load() ?? null)).not.toContain(SECRET);
     for (const spy of logs) expect(JSON.stringify(spy.mock.calls)).not.toContain(SECRET);
     await waitFor(() => { expect(c.seen("onboarding.get").length).toBeGreaterThan(1); });
@@ -305,7 +305,7 @@ describe("the setup chat", () => {
     expect(team).not.toBeNull();
     fireEvent.click(within(team as HTMLElement).getByRole("button", { name: "Do it now" }));
     await waitFor(() => { expect(history.location.pathname).toBe("/team/exec"); });
-    await waitFor(() => { expect(screen.getByRole("textbox", { name: /Message/ })).toHaveValue("Help me set up your team"); });
+    await waitFor(() => { expect(screen.getByRole("combobox", { name: /Message/ })).toHaveValue("Help me set up your team"); });
   });
 
   it("You're set offers Show me around and Start a task", async () => {
@@ -336,12 +336,12 @@ describe("setup cards in any chat", () => {
   it("\"set up my phone\" in a chat brings the pair card into that chat", async () => {
     const t = core(state({ phase: "completed", done: true }));
     const { history } = open("/team/exec", t.c);
-    const box = await screen.findByRole("textbox", { name: /Message/ });
+    const box = await screen.findByRole("combobox", { name: /Message/ });
     fireEvent.change(box, { target: { value: "set up my phone" } });
     fireEvent.click(await screen.findByRole("button", { name: /Show the pair card/ }));
     const card = await screen.findByRole("region", { name: "Pair your phone" });
     expect(history.location.pathname).toBe("/team/exec");
     fireEvent.click(within(card).getByRole("button", { name: "Open phone setup" }));
-    await waitFor(() => { expect(history.location.search).toMatchObject({ sheet: "connected" }); });
+    await waitFor(() => { expect(history.location.search).toMatch(/sheet=connected/); });
   });
 });

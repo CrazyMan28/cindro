@@ -135,6 +135,11 @@
   --size-face-sub: 20px;
   --size-approval-sheet: 480px;
   --size-thread-row: 88px;
+  --size-check: 18px;
+  --size-ring: 64px;
+  --size-ring-stroke: 3px;
+  --size-setup-page: 560px;
+  --size-brain-tile: 180px;
   --opacity-disabled: 0.5;
   --opacity-track: 0.22;
   --weight-regular: 400;

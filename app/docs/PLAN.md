@@ -701,6 +701,27 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
   - **The same cards in any chat:** a `setup_review` / `specialist_review` card row in any thread renders the live setup card from the onboarding state. The `pair` intent ("set up my phone") in a chat puts the pair card in that chat (its main action opens phone setup in the Connected tile), instead of leaving the chat.
   - **Secrets:** the vault card uses `SecureField` (value only in the input; taken once and cleared at Save; a secure call, never queued offline, never recorded). `api_keys` joins the redaction keys. Tests: a spy logger and the outbox/store never hold the value, and a Playwright scan of the DOM, localStorage and the recorded frames after Save.
   - **Not in S11:** the paste guard (S3), detectors and "Use them" (S1/S2 Core), the QR pair code (P04), proofs per card (S5), the Android bottom sheet (A-phases).
+- **Outcome (2026-12-14, `claude/app-s11-onboarding`):**
+  - **Built per the build notes.** `methods/onboarding.ts` (v2 state, every `onboarding.*` RPC, `auth.chatgpt.login/status/cancel`, `settings.get/set`); `services/onboarding.ts` (Stage mode, setup actions, the device code, the vault save, the setup card in any chat); `screens/setup/SetupPage.tsx` (Wake, setup chat with the "Set up so far" glance, Paused, You're set); `cards/SetupCard/` with `BrainPickerCard`, `DeviceCodeCard`, `SecureFieldCard` and `ConnectorCard`; `Shell` runs `useStageRedirect`.
+  - **Red-run notes.** 25 tests failed in the red commit. Two passed by accident: the v2 get-shape test (the old schema was loose enough) and "an older Core never redirects" (nothing redirected yet).
+  - **Test edits after red.**
+    - `setup.flow.test.tsx`: the composer is a `combobox`, not a `textbox` (two lookups).
+    - `setup.flow.test.tsx`: the Connected-sheet check reads `location.search` as a string (`toMatch(/sheet=connected/)`), as every other flow test does.
+    - `setup.flow.test.tsx`: lint-only fixes (an unneeded cast; storage read with `Object.entries` instead of spread). `setup.live.spec.ts` got the same storage fix.
+    - `setup.live.spec.ts` and `onboarding.contract.test.ts` start Core with the new harness option `firstRun: true`.
+  - **Harness:** `startJarvisd` now writes `setup_complete = true` unless `firstRun` is set. A fresh Core is in the `appearance` phase, and Stage mode would send every other live test to `/setup`.
+  - **Bugs found and fixed on the way.**
+    - **Brain names:** live Core labels API brains with the bare vendor word ("openai"); `brainName` names them "OpenAI API" and so on (`services/brainName.test.ts`). The live test caught it.
+    - **Composer drafts:** words typed before a chat's session was known were lost when it arrived. They now sit under `bot:<id>` and move to the session (`useChatDraft`, `adoptDraft`); the words on screen win over an older draft (`services/drafts.test.tsx`).
+    - **Method inventory:** it now also reads Core's `is…Method` routing sets, so `onboarding.card` and `onboarding.answer` count as handled (new test).
+  - **Cassette:** `app-chat-turn.json` was re-recorded because the app's connect now includes `onboarding.get`.
+  - **Choices.**
+    - The vault card says "Saved to the vault · {provider}" and never shows the "…a3f" suffix, so not even part of a key reaches the screen.
+    - A connector card's main action opens the Connected sheet until N06 brings Google's loopback sign-in.
+    - A brain with no label shows a known name or "Another brain", never its id (`brainName`).
+    - The objective "proactivity" reads "Reaching out" (the glossary bars "check-ins"; "Routines" is its own objective).
+  - **Deferred:** the paste guard (S3), detectors and "Use them" (S1/S2), the QR pair code (P04), proofs per card (S5), the Android bottom sheet (A-phases).
+  - **Suites:** lint, `tsc -b --force` and tokens:check are clean. Unit and component: 137 files, 1859 passed. e2e 52, visual 20, contract 16 files and 66 tests, all passed. Live (jobs-cancel jarvisd): 18 passed, 1 failed. The failure is `chat.live.spec.ts` "queued, then delivered", which already failed on S08, S09 and S10 and is owned by S05. `setup.live` passes.
 
 **S12 Settings shell**
 - Features: P.settings-grok, A.settings-prefs (shell), X5 (Toggle3 wiring), X8 (host-only hiding), C.config-tools-devices (shell).

@@ -13,10 +13,12 @@ export interface Intent {
   to: string;
   /** Or a Cindro sheet tile, opened over the current page. */
   sheet?: Sheet;
+  /** Or, in a chat, a setup card shown in that chat (S11). */
+  card?: "pair";
 }
 
 export const INTENTS: readonly Intent[] = [
-  { id: "pair", phrases: ["set up my phone", "pair my phone", "connect my phone", "add my phone"], label: "↵ Open phone setup", to: "/home", sheet: "connected" },
+  { id: "pair", phrases: ["set up my phone", "pair my phone", "connect my phone", "add my phone"], label: "↵ Show the pair card", to: "/home", sheet: "connected", card: "pair" },
   { id: "inbox", phrases: ["open my inbox", "open the inbox", "open inbox", "show my inbox", "what needs me"], label: "↵ Open Inbox", to: "/inbox" },
   { id: "team", phrases: ["show my team", "open my team", "open team", "show my bots"], label: "↵ Open Team", to: "/team" },
   { id: "home", phrases: ["go home", "open home", "show home"], label: "↵ Open Home", to: "/home" },

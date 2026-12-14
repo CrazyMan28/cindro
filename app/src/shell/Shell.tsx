@@ -16,6 +16,7 @@ import { NowSheet } from "./NowSheet";
 import { SideContext } from "./side";
 import { layout, SIZES } from "./layout";
 import * as s from "./shell.css";
+import { useStageRedirect } from "../services/onboarding";
 import { Toaster } from "./Toaster";
 import { TopBar } from "./TopBar";
 
@@ -26,6 +27,7 @@ export function Shell() {
   const l = layout(width, { screen, sideOpen });
   const compact = l.bar === "bottom";
   useGoKeys();
+  useStageRedirect();
   const [host, setHost] = useState<HTMLDivElement | null>(null);
   const side = useMemo(() => ({ kind: l.side, open: sideOpen, toggle: () => { setSideOpen((o) => !o); } }), [l.side, sideOpen]);
 

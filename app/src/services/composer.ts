@@ -32,6 +32,38 @@ export function setDraft(sid: string, text: string): void {
   for (const l of draftListeners) l();
 }
 
+/**
+ * What was typed before a chat's session was known (kept under `pending`) moves to the session
+ * once it is. They win over an older draft there: they are the words on screen (S11: typing early
+ * lost the words).
+ */
+export function adoptDraft(pending: string, sid: string | undefined): void {
+  if (!sid) return;
+  const early = drafts.get(pending);
+  if (!early) return;
+  drafts.delete(pending);
+  drafts.set(sid, early);
+  for (const l of draftListeners) l();
+}
+
+/**
+ * A chat's draft before and after its session is known: the early words (under `early`) stay on
+ * screen until they move to the session, so nothing flickers or is lost (S11).
+ */
+export function useChatDraft(sid: string | undefined, early: string): [string, (text: string) => void] {
+  const pending = useSyncExternalStore(subscribeDrafts, () => (drafts.get(early) ?? ""));
+  const own = useSyncExternalStore(subscribeDrafts, () => (sid ? (drafts.get(sid) ?? "") : ""));
+  const key = sid && !pending ? sid : early;
+  useEffect(() => { adoptDraft(early, sid); }, [early, sid]);
+  const set = useCallback((next: string) => { setDraft(key, next); }, [key]);
+  return [key === early ? pending : own, set];
+}
+
+function subscribeDrafts(on: () => void): () => void {
+  draftListeners.add(on);
+  return () => { draftListeners.delete(on); };
+}
+
 /** This chat's draft, kept in memory while the app runs (leaving and coming back keeps it). */
 export function useDraft(sid: string | undefined): [string, (text: string) => void] {
   const key = sid ?? "";

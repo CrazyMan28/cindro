@@ -5,11 +5,12 @@
  * with this chat's Stop beside Send) sits under it.
  */
 import { useParams } from "@tanstack/react-router";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { pages, panel as panelWords } from "../../copy/strings";
 import { tokens } from "../../design/tokens";
 import { Face } from "../../face/Face";
 import { clientFaceState } from "../../face/faceState";
+import { SetupCard } from "../../cards/SetupCard/SetupCard";
 import { Ready } from "../../routes/pages";
 import { useChatCards, useYesNo } from "../../services/approvals";
 import { useBotActivity, useBotRows } from "../../services/bots";
@@ -24,6 +25,7 @@ import {
   useThreadFeed,
 } from "../../services/chat";
 import { useBubbles, useSendMessage } from "../../services/composer";
+import { useOpenSetupPlace } from "../../services/onboarding";
 import { useConnection, useReadiness } from "../../services/services";
 import { useSide } from "../../shell/side";
 import { useUrlLayer } from "../../shell/urlLayer";
@@ -40,13 +42,17 @@ export function BotSpace() {
   const params = useParams({ strict: false });
   const readiness = useReadiness();
   const botId = params.botId ?? "";
-  const space = <Space key={`${botId}/${params.sessionId ?? ""}`} botId={botId} sessionId={params.sessionId} />;
+  const space = <ChatSpace key={`${botId}/${params.sessionId ?? ""}`} botId={botId} sessionId={params.sessionId} />;
   // With no Core at all, Ready says so and leads to Connect. Otherwise the thread stays up through
   // a reconnect: it shows what was already seen (nothing it claims is new) and keeps its watch.
   return readiness === "none" ? <Ready>{space}</Ready> : space;
 }
 
-function Space({ botId, sessionId }: { botId: string; sessionId: string | undefined }) {
+/** The pair card a chat shows on the "set up my phone" intent (S11): a local card, not Core's. */
+const PAIR_CARD = { id: "local:pair", kind: "pair", status: "pending", revision: 1 } as const;
+
+/** One chat: header, thread, status line and composer. The setup page shows the setup session in it. */
+export function ChatSpace({ botId, sessionId }: { botId: string; sessionId: string | undefined }) {
   const row = useBotRows()?.find((r) => r.id === botId);
   const name = row?.name ?? botId;
   const sid = useChatSession(botId, sessionId);
@@ -74,6 +80,8 @@ function Space({ botId, sessionId }: { botId: string; sessionId: string | undefi
   const approvalSheet = useUrlLayer("approval");
   const yesNo = useYesNo(chatCards, approvalSheet.open);
   const t = pages.chat;
+  const [pair, setPair] = useState(false);
+  const openPlace = useOpenSetupPlace();
   const side = useSide();
   const panelSheet = useUrlLayer("panel");
   const face = <Face name={name} {...(row?.body ? { body: row.body } : {})} color={row?.color ?? tokens.color.mut} state={faceState} activity={activity.text} size={tokens.size.faceRow} botId={botId} />;
@@ -122,8 +130,13 @@ function Space({ botId, sessionId }: { botId: string; sessionId: string | undefi
         onSave={(o) => { save(o.file_id, o.name); }}
         caughtUp={caughtUp}
       />
+      {pair && (
+        <div className={s.cardDock}>
+          <SetupCard card={PAIR_CARD} botName={name} {...(row?.color ? { botColor: row.color } : {})} onApply={() => undefined} onLater={() => { setPair(false); }} onOpenPlace={openPlace} />
+        </div>
+      )}
       <StatusLine botId={botId} name={name} />
-      <Composer sid={sid} botId={botId} name={name} working={working} model={model.model} lastSeq={lastSeq} stop={stop} yesNo={yesNo} />
+      <Composer sid={sid} botId={botId} name={name} working={working} model={model.model} lastSeq={lastSeq} stop={stop} yesNo={yesNo} onCard={() => { setPair(true); }} />
     </div>
   );
 }

@@ -18,7 +18,7 @@ import {
   useSlashSources,
   useStartCoworker,
   useSwitchBrain,
-  useDraft,
+  useChatDraft,
 } from "../../services/composer";
 import type { YesNo } from "../../services/approvals";
 import { haptic } from "../../services/haptics";
@@ -43,6 +43,8 @@ interface Props {
   stop: () => void;
   /** `/y` and `/n` (S06): the newest live approval in this chat, when there is one. */
   yesNo?: YesNo | undefined;
+  /** A card intent (S11): show that setup card in this chat instead of leaving it. */
+  onCard?: ((kind: "pair") => void) | undefined;
 }
 
 /** The menu: open on a bare `/word`, or from Commands / Switch; `only` shows one group. */
@@ -50,11 +52,11 @@ interface Menu { only?: "brains" }
 
 const SLASH_WORD = /^\/(\S*)$/;
 
-export function Composer({ sid, botId, name, working, model, lastSeq, stop, yesNo }: Props) {
+export function Composer({ sid, botId, name, working, model, lastSeq, stop, yesNo, onCard }: Props) {
   const t = pages.chat.composer;
   const navigate = useNavigate();
   const { show } = useToasts();
-  const [text, setText] = useDraft(sid);
+  const [text, setText] = useChatDraft(sid, `bot:${botId}`);
   const [images, setImages] = useState<readonly PreparedImage[]>([]);
   const [forced, setForced] = useState<Menu | undefined>(undefined);
   const [dismissed, setDismissed] = useState(false);
@@ -136,6 +138,10 @@ export function Composer({ sid, botId, name, working, model, lastSeq, stop, yesN
   const intent = menu ? undefined : matchIntent(text);
   // Opening a place keeps the draft: the chat is still there when you come back.
   const openIntent = (i: Intent) => {
+    if (i.card && onCard) {
+      onCard(i.card);
+      return;
+    }
     if (i.sheet) void navigate({ to: i.to, search: { sheet: i.sheet } });
     else void navigate({ to: i.to });
   };

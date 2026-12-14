@@ -32,7 +32,7 @@ test("@live first run: vault card, wake, a setup card from the chat, finish, nav
     { say: "Your name card is ready." },
     { say: "Okay." },
   ]);
-  d = await startJarvisd({ mockBrain: brain });
+  d = await startJarvisd({ mockBrain: brain, firstRun: true });
   admin = await RawCore.open(d.url, d.adminToken);
   await admin.callRaw("profile.set", { profile: { role_key: "worker.default", provider: "api:openai", model: MOCK_MODEL } });
 
@@ -53,7 +53,7 @@ test("@live first run: vault card, wake, a setup card from the chat, finish, nav
   const set = (await admin.callRaw("settings.get", {})) as { api_keys_set?: Record<string, boolean> };
   expect(set.api_keys_set?.openai).toBe(true);
   expect(await page.content()).not.toContain(SECRET);
-  const stored = await page.evaluate(() => JSON.stringify({ local: { ...localStorage }, session: { ...sessionStorage } }));
+  const stored = await page.evaluate(() => JSON.stringify({ local: Object.entries(localStorage), session: Object.entries(sessionStorage) }));
   expect(stored).not.toContain(SECRET);
   expect(logs.join("\n")).not.toContain(SECRET);
 

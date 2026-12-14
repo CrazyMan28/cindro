@@ -50,8 +50,5 @@ export function TaskPage() {
   return <Page title={pages.task.title} lede={pages.task.lede} />;
 }
 
-export function SetupPage() {
-  return <Page title={pages.setup.title} lede={pages.setup.lede} />;
-}
 
 /** Pairing itself is S01's; until then this page retries a link that's down and leads back. */

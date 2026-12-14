@@ -97,6 +97,11 @@ export interface JarvisdOpts {
   env?: Record<string, string>;
   /** Where stop({failed: true}) keeps the daemon's log; default app/test-results/jarvisd. */
   logDir?: string;
+  /**
+   * A Core that was never set up (S11): onboarding starts in the appearance phase and the app's
+   * Stage mode keeps it on /setup. Default: a Core whose setup is done, as every other test expects.
+   */
+  firstRun?: boolean;
 }
 
 export interface Jarvisd {
@@ -296,7 +301,8 @@ async function startOnce(bin: string, opts: JarvisdOpts): Promise<Jarvisd> {
   mkdirSync(cfg, { recursive: true });
   mkdirSync(join(home, "run"), { mode: 0o700 });
   const [controlPort, devicePort] = [await freePort(), await freePort()];
-  writeFileSync(join(cfg, "config.toml"), `let_jarvis_use_computer = false\n[ports]\ncontrol = ${String(controlPort)}\ndevice = ${String(devicePort)}\n`);
+  const setupDone = opts.firstRun === true ? "" : "setup_complete = true\n";
+  writeFileSync(join(cfg, "config.toml"), `let_jarvis_use_computer = false\n${setupDone}[ports]\ncontrol = ${String(controlPort)}\ndevice = ${String(devicePort)}\n`);
   const env = daemonEnv(home, { ...(opts.mockBrain ? { JARVIS_API_BASE_URL: opts.mockBrain.baseUrl } : {}), ...opts.env });
   const logPath = join(home, "jarvisd.log");
   const readLog = () => (existsSync(logPath) ? readFileSync(logPath, "utf8") : "");

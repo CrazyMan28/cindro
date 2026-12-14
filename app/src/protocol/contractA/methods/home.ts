@@ -27,18 +27,13 @@ export const scheduleList = defineMethod("schedule.list", empty, z.object({ sche
 export const checkinList = defineMethod("checkin.list", empty, z.object({ checkins: z.array(scheduleRow).default([]) }).loose());
 export const briefingList = defineMethod("briefing.list", empty, z.object({ briefings: z.array(z.unknown()).default([]) }).loose());
 
-export const onboardingState = z
-  .object({ done: z.boolean().optional(), objectives: z.record(z.string(), z.string()).optional() })
-  .loose();
-export type OnboardingState = z.infer<typeof onboardingState>;
-
-export const onboardingGet = defineMethod("onboarding.get", empty, onboardingState);
+/** `onboarding.get` is declared with the rest of setup (S11). */
+export type { OnboardingState } from "./onboarding";
 
 declare module "../registry" {
   interface Methods {
     "schedule.list": typeof scheduleList;
     "checkin.list": typeof checkinList;
     "briefing.list": typeof briefingList;
-    "onboarding.get": typeof onboardingGet;
   }
 }

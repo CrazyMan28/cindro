@@ -172,7 +172,8 @@ export function allItems(rows: readonly Row[]): Item[] {
       case "message": {
         const role = str(ev.role) ?? "";
         if (role !== "user" && role !== "assistant") break;
-        const full = str(ev.text) ?? "";
+        const full = role === "assistant" ? stripCardLines(str(ev.text) ?? "") : (str(ev.text) ?? "");
+        if (role === "assistant" && !full && str(ev.text)) break;
         items.push({
           type: "message", key, seq: r.seq, role, full, ts: r.ts,
           text: full.length > MAX_SHOWN ? full.slice(0, MAX_SHOWN) : full,
@@ -248,6 +249,14 @@ function placeChips(items: Item[], rows: readonly Row[]): void {
   const ev = rows.find((r) => r.seq === at)?.ev;
   const replies = Array.isArray(ev?.suggested_replies) ? ev.suggested_replies.filter((x): x is string => typeof x === "string" && x !== "") : [];
   ask.chips = replies.slice(0, MAX_CHIPS);
+}
+
+const CARD_LINE = /^\s*CINDRO_CARD\b.*$/;
+
+/** A model's raw `CINDRO_CARD …` line is never shown (Core strips it too; S11). */
+export function stripCardLines(text: string): string {
+  if (!text.includes("CINDRO_CARD")) return text;
+  return text.split("\n").filter((l) => !CARD_LINE.test(l)).join("\n").trim();
 }
 
 export function threadItems(rows: readonly Row[], opts: { detail: DetailLevel }): Item[] {

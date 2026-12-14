@@ -4,6 +4,8 @@ import { AttachmentCard } from "../../cards/AttachmentCard";
 import { DiffCard } from "../../cards/DiffCard";
 import { FileOfferCard } from "../../cards/FileOfferCard";
 import { JobCard } from "../../cards/JobCard";
+import { SETUP_CARD_TYPES } from "../../services/onboarding";
+import { SetupCardSlot } from "./SetupCardSlot";
 import { pages } from "../../copy/strings";
 import { useVirtualList } from "../../services/virtualList";
 import { tokens } from "../../design/tokens";
@@ -186,13 +188,15 @@ function ItemView({ item, botName, sessionId, working, pending, onReply, jobIds,
       );
     case "job":
       return <JobCard item={item} jobId={jobIds.get(item.callId)} detail={detail} />;
-    case "card":
-      return (
+    case "card": {
+      const row = (
         <div className={s.meta}>
           <span>{pages.chat.card}</span>
           <span className={s.mono}>{item.title || item.cardType}</span>
         </div>
       );
+      return SETUP_CARD_TYPES.has(item.cardType) ? <SetupCardSlot cardId={item.cardId} botName={botName} fallback={row} /> : row;
+    }
     case "attachment":
       return <AttachmentCard sessionId={sessionId} fileId={item.fileId} name={item.name} mime={item.mime} size={item.size} caption={item.caption} />;
     case "diff":

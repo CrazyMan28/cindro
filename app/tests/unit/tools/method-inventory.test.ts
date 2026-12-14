@@ -18,6 +18,12 @@ describe("method inventory (ARCHITECTURE 4.1)", () => {
     expect(m.size).toBeGreaterThan(200);
   });
 
+  it("counts the methods Core routes by a set in an is…Method check (S11: onboarding.card)", () => {
+    const m = coreMethods(repo);
+    expect(m.has("onboarding.card")).toBe(true);
+    expect(m.has("onboarding.answer")).toBe(true);
+  });
+
   it("flags app methods Core does not handle, unless FEATURES.md lists them as Core gaps", () => {
     const core = new Set(["ping", "status.get"]);
     expect(checkRegistry(["ping", "made.up"], core, new Set())).toEqual(["made.up"]);

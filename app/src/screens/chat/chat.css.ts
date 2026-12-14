@@ -545,3 +545,6 @@ export const statusLine = style({
   marginBottom: `calc(${vars.space.s4} * -1)`,
   paddingInline: vars.space.s6,
 });
+
+/** S11: a setup card the chat shows itself (the pair card), just above the composer. */
+export const cardDock = style({ flex: "none", display: "flex", justifyContent: "center", padding: `${vars.space.s2} ${vars.space.s5}` });
