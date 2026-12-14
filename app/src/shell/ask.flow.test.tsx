@@ -421,8 +421,9 @@ describe("the Ask dialog (S10)", () => {
     type("?");
     const keys = await within(dialog).findByRole("region", { name: "Keys" });
     const caps = [...keys.querySelectorAll("dt")].map((d) => [...d.querySelectorAll("kbd")].map((k) => k.textContent).join(" "));
-    expect(caps).toEqual(["Ctrl K", "G H", "G T", "G I", "Esc", "/", "Tab", "Ctrl .", "↑ ↓", "↵", "?"]);
-    for (const gone of ["Ctrl N", "Ctrl 1", "Ctrl Shift", "]"]) expect(keys).not.toHaveTextContent(gone);
+    // S07 built ] (fold the side), so it is listed since the merge.
+    expect(caps).toEqual(["Ctrl K", "G H", "G T", "G I", "]", "Esc", "/", "Tab", "Ctrl .", "↑ ↓", "↵", "?"]);
+    for (const gone of ["Ctrl N", "Ctrl 1", "Ctrl Shift"]) expect(keys).not.toHaveTextContent(gone);
   });
 
   it("shows no Ctrl keys on a phone", async () => {

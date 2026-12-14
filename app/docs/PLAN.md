@@ -819,7 +819,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
     - Inbox and files are not searched (said in the coverage line; `search.*` Core gap).
     - Settings rows beyond the four tiles: S12 (its registry feeds Ask's Settings group, and a pick opens the tile's panel at the row; added to S12's Tests first).
     - A Pages pick opening the custom page instead of asking Cindro: L08 (added to its Tests first).
-    - The rest of DESIGN §3.5's keys, unlisted until built: Ctrl N (a new message to Cindro) S05; Ctrl 1 to 5 (pinned bots) S03; Hold Ctrl Shift . (STOP everything, with `HoldButton`) L07; Hold Ctrl Shift M (push to talk) N05; `]` (fold the side) S07.
+    - The rest of DESIGN §3.5's keys, unlisted until built: Ctrl N (a new message to Cindro) S05; Ctrl 1 to 5 (pinned bots) S03; Hold Ctrl Shift . (STOP everything, with `HoldButton`) L07; Hold Ctrl Shift M (push to talk) N05. `]` (fold the side) came with the merge of S07 and is listed under Anywhere.
     - The phone's channel (DeviceServer) has no `ui.manifest.get`, so on Android the Commands group holds only custom commands and Pages only the app's places; Ask's footer says "Couldn't search commands" only when both reads fail. Owner: a Core PR (FEATURES Core gaps row: `ui.manifest.get` on the device channel); the app lists them as soon as the phone's channel answers.
     - The active row's highlight gliding between rows (`layoutId`), and a pulsing dot on "Still looking…": S10 polish pass.
 

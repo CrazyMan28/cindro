@@ -1121,6 +1121,7 @@ export const ask = {
         { caps: ["G", "H"], then: true, does: "Home (not while typing)" },
         { caps: ["G", "T"], then: true, does: "Team" },
         { caps: ["G", "I"], then: true, does: "Inbox" },
+        { caps: ["]"], does: "Folds or unfolds the side column (Now on a smaller window)" },
         { caps: ["Esc"], does: "Closes the top layer. Never stops a turn." },
       ],
     },
