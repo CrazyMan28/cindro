@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import "../../src/protocol/contractA/methods";
 import { methodDef } from "../../src/protocol/contractA/registry";
 import { WsLink } from "../../src/protocol/link/WsLink";
-import { historyParams } from "../../src/screens/chat/thread";
+import { historyParams } from "../../src/screens/chat/threadModel";
 import { createAppStore } from "../../src/store/ingest";
 import { startJarvisd, type Jarvisd } from "./harness/jarvisd";
 import { trackFailures } from "./harness/failures";

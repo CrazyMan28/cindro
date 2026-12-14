@@ -5,7 +5,7 @@ import { motion } from "../../design/motion";
 import { useReducedMotion } from "../../shell/useReducedMotion";
 import { CopyButton } from "../../ui/CopyButton";
 import * as s from "./chat.css";
-import type { MessageItem } from "./thread";
+import type { MessageItem } from "./threadModel";
 
 /**
  * One message: the bot's words as reading text, yours in the ink bubble; Copy (always the full

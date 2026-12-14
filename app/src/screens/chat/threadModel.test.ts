@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { pages } from "../../copy/strings";
-import { anchorKey, historyParams, MAX_SHOWN, restoreAnchor, runningModel, threadItems, thinkingLabel, type Row } from "./thread";
+import { anchorKey, historyParams, MAX_SHOWN, restoreAnchor, runningModel, threadItems, thinkingLabel, type Row } from "./threadModel";
 
 let seq = 0;
 const row = (ev: Record<string, unknown>, ts = 1_000 + seq * 1_000): Row => ({ seq: seq++, ts, ev });

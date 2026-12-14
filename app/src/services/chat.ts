@@ -8,7 +8,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { pages } from "../copy/strings";
 import { qk } from "../query/keys";
-import { allItems, historyParams, visible } from "../screens/chat/thread";
+import { allItems, historyParams, visible } from "../screens/chat/threadModel";
 import { happeningItems } from "../screens/home/model";
 import { wait } from "../design/motion";
 import { sharedClock } from "../store/clock";

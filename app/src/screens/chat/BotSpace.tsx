@@ -31,7 +31,7 @@ import { ErrorState } from "../../ui/ErrorState";
 import * as s from "./chat.css";
 import { ModelChip } from "./ModelChip";
 import { Thread } from "./Thread";
-import { runningModel, threadItems } from "./thread";
+import { runningModel, threadItems } from "./threadModel";
 import { TodayStrip } from "./TodayStrip";
 
 export function BotSpace() {
