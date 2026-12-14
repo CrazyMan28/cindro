@@ -180,7 +180,21 @@ export const ledgerList = defineMethod("ledger.list", z.object({ target: z.strin
 
 // ------------------------------------------------------------------ memory
 
-export const memoryRow = z.object({ id: z.string(), text: z.string().default(""), kind: z.string().default(""), pinned: z.boolean().optional() }).loose();
+/**
+ * A memory as the app keeps it (P08). `source_ref`, `evidence` and the other refs are left out: they
+ * name sessions, files and links, and the `memory` root is saved to disk.
+ */
+export const memoryRow = z.object({
+  id: z.string(),
+  text: z.string().default(""),
+  kind: z.string().default(""),
+  tags: z.array(z.string()).default([]),
+  owner: z.string().default(""),
+  shared: z.boolean().default(true),
+  pinned: z.boolean().default(false),
+  updated: z.number().default(0),
+  provenance: z.string().default(""),
+});
 export type MemoryRow = z.infer<typeof memoryRow>;
 export const memoryList = defineMethod(
   "memory.list",

@@ -22,13 +22,29 @@ export const uiManifestGet = defineMethod(
   none,
   z.object({ commands: z.array(manifestCommand).default([]), pages: z.array(manifestPage).default([]) }).loose(),
 );
-export const commandList = defineMethod("command.list", none, z.object({ commands: z.array(named).default([]) }).loose());
+/** A / command without its target (a script path or a tool name): never shown (P08). */
+export const commandRow = z.object({ name: z.string(), description: z.string().default(""), action_kind: z.string().default(""), self_authored: z.boolean().default(false) });
+export type CommandRow = z.infer<typeof commandRow>;
+export const commandList = defineMethod("command.list", none, z.object({ commands: z.array(commandRow).default([]) }));
 export const commandInvoke = defineMethod(
   "command.invoke",
   z.object({ name: z.string(), args: z.string().optional() }).loose(),
   z.object({ prompt: z.string() }).loose(),
 );
-export const skillsList = defineMethod("skills.list", none, z.object({ skills: z.array(named).default([]) }).loose());
+/** A skill without its path on Core's computer: never shown, never saved (P08). */
+export const skillRow = z.object({
+  name: z.string(),
+  group: z.string().default("self"),
+  description: z.string().default(""),
+  tags: z.array(z.string()).default([]),
+  self_authored: z.boolean().default(false),
+  use_count: z.number().default(0),
+  last_used_at: z.number().default(0),
+  pinned: z.boolean().default(false),
+});
+export type SkillRow = z.infer<typeof skillRow>;
+export const skillsList = defineMethod("skills.list", none, z.object({ skills: z.array(skillRow).default([]) }));
+export const skillsListArchived = defineMethod("skills.list_archived", none, z.object({ skills: z.array(skillRow).default([]) }));
 export const skillsInvoke = defineMethod(
   "skills.invoke",
   z.object({ name: z.string(), args: z.string().optional() }).loose(),
@@ -76,6 +92,7 @@ declare module "../registry" {
     "command.list": typeof commandList;
     "command.invoke": typeof commandInvoke;
     "skills.list": typeof skillsList;
+    "skills.list_archived": typeof skillsListArchived;
     "skills.invoke": typeof skillsInvoke;
     "agents.list": typeof agentsList;
     "model.list": typeof modelList;

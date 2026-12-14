@@ -333,3 +333,42 @@ describe("deep link (#10)", () => {
     expect(scroll).toHaveBeenCalled();
   });
 });
+
+describe("Reviews in words (P08)", () => {
+  const P = (id: number, kind: string, payload: Obj): Obj => ({ id, kind, by: "forge", session_id: "s_forge", payload, state: "pending", created: 2 });
+
+  it("a memory change shows was and now, read from Core; never the method or the session", async () => {
+    const c = core({ proposals: [P(5, "memory", { _method: "memory.edit", id: "m1", text: "Likes soy milk" })] });
+    c.handle("memory.get", () => ({ id: "m1", text: "Likes oat milk", kind: "fact", tags: [], owner: "forge", state: "active" }));
+    await open("/inbox/updates", c);
+    const rows = await list("Updates");
+    const row = (await within(rows).findByText("Likes soy milk")).closest("li") as HTMLElement;
+    expect(await within(row).findByText("Likes oat milk")).toBeInTheDocument();
+    expect(row).toHaveTextContent(/Was.*Now/);
+    expect(row.textContent).not.toMatch(/memory\.edit|_method|s_forge/);
+    expect(c.seen("memory.get")).toEqual([{ id: "m1" }]);
+  });
+
+  it("forgetting says what would be forgotten", async () => {
+    const c = core({ proposals: [P(6, "memory", { _method: "memory.remove", id: "m1" })] });
+    c.handle("memory.get", () => ({ id: "m1", text: "Works at night", kind: "fact", tags: [], owner: "forge", state: "active" }));
+    await open("/inbox/updates", c);
+    const rows = await list("Updates");
+    expect(await within(rows).findByText("Forget: Works at night")).toBeInTheDocument();
+  });
+
+  it("a new skill shows its name and words", async () => {
+    await open("/inbox/updates", core({ proposals: [P(7, "skill", { _method: "skills.create", name: "standup", description: "Writes my standup", body: "…" })] }));
+    const rows = await list("Updates");
+    expect(await within(rows).findByText("New skill: standup — Writes my standup")).toBeInTheDocument();
+  });
+
+  it("a skill change Core can't apply offers only Not now, and says why", async () => {
+    await open("/inbox/updates", core({ proposals: [P(8, "skill", { _method: "skills.edit", name: "standup", body: "…" })] }));
+    const rows = await list("Updates");
+    const row = (await within(rows).findByText(/standup/)).closest("li") as HTMLElement;
+    expect(within(row).getByText("Cindro Core can't apply changes to a skill yet.")).toBeInTheDocument();
+    expect(within(row).queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(within(row).getByRole("button", { name: "Reject" })).toBeInTheDocument();
+  });
+});

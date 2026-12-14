@@ -19,3 +19,4 @@ import "./folders";
 import "./machines";
 import "./safety";
 import "./vault";
+import "./memory";

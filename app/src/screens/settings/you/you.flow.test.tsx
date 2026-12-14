@@ -669,3 +669,84 @@ describe("search reaches the You sections", () => {
     });
   });
 });
+
+describe("What Cindro knows about you (P08)", () => {
+  /** Params as sent, without the request id a non-repeatable call carries. */
+  const sent = (c: FakeCore, m: string) => c.seen(m).map((p) => Object.fromEntries(Object.entries(p).filter(([k]) => k !== "request_id")));
+
+  const LIFE = (id: string, text: string, kind: string): Obj => ({
+    id, text, kind, tags: [], created: 1, updated: 1, layer: "semantic", domain: "", owner: "exec",
+    shared: true, pinned: false, state: "active", provenance: "user", confidence: 1,
+  });
+  function withMemory(t: ReturnType<typeof core>, settings: Obj = { retention_days: 0, never_store: ["salary"], embeddings: false, epochs: { s_x: 3 } }) {
+    t.c.handle("memory.life", () => ({ life: { preference: [LIFE("m1", "Likes oat milk", "preference")], goal: [LIFE("m2", "Run a marathon", "goal")] } }));
+    t.c.handle("memory.life.set", () => ({ id: "m9" }));
+    t.c.handle("memory.settings.get", () => settings);
+    t.c.handle("memory.settings.set", () => ({ ...settings, worker_workspaces: { s_w: { directory: "/home/sam/work" } } }));
+    t.c.handle("memory.export", () => ({ version: 2, exported_at: 1, memories: [LIFE("m1", "Likes oat milk", "preference")], episodes: [] }));
+    return t;
+  }
+
+  it("shows the life profile by kind, in words, with no ids", async () => {
+    const t = withMemory(core());
+    const { panel } = await you(t.c);
+    const sec = await section(panel, "What Cindro knows about you");
+    expect(await within(sec).findByRole("heading", { name: "What you like" })).toBeInTheDocument();
+    expect(within(sec).getByText("Likes oat milk")).toBeInTheDocument();
+    expect(within(sec).getByRole("heading", { name: "Your goals" })).toBeInTheDocument();
+    expect(sec.textContent).not.toMatch(/m1|preference|epochs/);
+  });
+
+  it("Change replaces a line (memory.life.set with replaces); Add adds one of a kind", async () => {
+    const t = withMemory(core());
+    const { panel } = await you(t.c);
+    const sec = await section(panel, "What Cindro knows about you");
+    const row = (await within(sec).findByText("Likes oat milk")).closest("li") as HTMLElement;
+    fireEvent.click(within(row).getByRole("button", { name: "Change" }));
+    fireEvent.change(within(row).getByRole("textbox", { name: "What you like" }), { target: { value: "Likes soy milk" } });
+    fireEvent.click(within(row).getByRole("button", { name: "Save" }));
+    await waitFor(() => { expect(sent(t.c, "memory.life.set")).toEqual([{ text: "Likes soy milk", kind: "preference", replaces: "m1" }]); });
+    fireEvent.click(within(sec).getByRole("button", { name: "Add to Your goals" }));
+    fireEvent.change(within(sec).getByRole("textbox", { name: "Your goals" }), { target: { value: "Learn Portuguese" } });
+    fireEvent.click(within(sec).getByRole("button", { name: "Add" }));
+    await waitFor(() => { expect(sent(t.c, "memory.life.set").at(-1)).toEqual({ text: "Learn Portuguese", kind: "goal" }); });
+  });
+
+  it("Forget what bots learned after: a shorter time says what goes, then sets retention_days", async () => {
+    const t = withMemory(core());
+    const { panel } = await you(t.c);
+    const sec = await section(panel, "What Cindro knows about you");
+    const group = await within(sec).findByRole("radiogroup", { name: "Forget what bots learned after" });
+    expect(within(group).getByRole("radio", { name: "Never" })).toBeChecked();
+    fireEvent.click(within(group).getByRole("radio", { name: "30 days" }));
+    expect(within(sec).getByText("This will: forget what bots learned more than 30 days ago, now and from then on. What you told it, and anything on top, stays.")).toBeInTheDocument();
+    expect(t.c.seen("memory.settings.set")).toHaveLength(0);
+    fireEvent.click(within(sec).getByRole("button", { name: "Forget after 30 days" }));
+    await waitFor(() => { expect(t.c.seen("memory.settings.set")).toEqual([{ retention_days: 30 }]); });
+    expect(document.body.textContent).not.toContain("/home/sam");
+  });
+
+  it("Never keep: words Cindro never remembers, added and removed", async () => {
+    const t = withMemory(core());
+    const { panel } = await you(t.c);
+    const sec = await section(panel, "What Cindro knows about you");
+    const list = await within(sec).findByRole("list", { name: "Never keep" });
+    expect(within(list).getByText("salary")).toBeInTheDocument();
+    fireEvent.change(within(sec).getByRole("textbox", { name: "Never keep anything with" }), { target: { value: "passport" } });
+    fireEvent.click(within(sec).getByRole("button", { name: "Add word" }));
+    await waitFor(() => { expect(t.c.seen("memory.settings.set")).toEqual([{ never_store: ["salary", "passport"] }]); });
+    fireEvent.click(within(list).getByRole("button", { name: "Remove salary" }));
+    await waitFor(() => { expect(t.c.seen("memory.settings.set").at(-1)).toEqual({ never_store: [] }); });
+  });
+
+  it("Save a copy of all memories downloads Core's export, sent with no request id", async () => {
+    const save = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:x");
+    vi.spyOn(URL, "revokeObjectURL").mockReturnValue(undefined);
+    const t = withMemory(core());
+    const { panel } = await you(t.c);
+    const sec = await section(panel, "What Cindro knows about you");
+    fireEvent.click(await within(sec).findByRole("button", { name: "Save a copy of all memories" }));
+    await waitFor(() => { expect(save).toHaveBeenCalledTimes(1); });
+    expect(t.c.seen("memory.export")).toEqual([{}]);
+  });
+});
