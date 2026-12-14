@@ -196,3 +196,12 @@ export const device = style({ display: "flex", alignItems: "center", gap: vars.s
 
 /** One part of the activity rail: its label, then its rows. */
 export const railPart = style({ display: "flex", flexDirection: "column", gap: vars.space.s2 });
+
+/** A rail row: a small face, one line of title (the whole title on hover) and a second line. */
+export const railAction = style([action, { gridTemplateColumns: "auto minmax(0, 1fr) auto", columnGap: vars.space.s3 }]);
+
+export const railFace = style({ display: "inline-flex", width: vars.size.faceRail, height: vars.size.faceRail });
+
+export const railTitle = style([title, { whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }]);
+
+export const railSub = style([sub, { whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }]);

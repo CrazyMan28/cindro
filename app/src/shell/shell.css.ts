@@ -631,20 +631,8 @@ export const tileTitle = style({
 
 export const tileHint = style({ fontSize: vars.type.small.size, lineHeight: vars.type.small.line, color: vars.color.mut });
 
-/** The side column: one quiet placeholder card until live work fills it. */
+/** The activity rail (S02): its parts, one under another. */
 export const sidePanel = style({ display: "flex", flexDirection: "column", gap: vars.space.s7, padding: vars.space.s7 });
-
-export const sidePlaceholder = style({
-  display: "flex",
-  flexDirection: "column",
-  gap: vars.space.s3,
-  padding: vars.space.s6,
-  borderRadius: vars.radius.card,
-  border: `${vars.size.hairline} dashed ${vars.color.line2}`,
-  color: vars.color.mut,
-  fontSize: vars.type.small.size,
-  lineHeight: vars.type.small.line,
-});
 
 /** Text only screen readers get. */
 export const srOnly = style({

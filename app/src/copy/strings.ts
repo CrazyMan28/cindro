@@ -138,7 +138,8 @@ export const shell = {
   connect: "Connect",
   stopped: "Stopped everything",
   stopFailed: "Couldn't stop. Try again.",
-  side: { title: "Now", empty: "Live work and what each bot is doing show up here." },
+  /** The activity rail (S02): live work, what's next and the devices; on Home, the team and the devices. */
+  side: { title: "Now", team: "Team", pairPhone: "Pair your phone" },
   working: (n: number) => (n === 1 ? "1 task running" : `${String(n)} tasks running`),
   sheetTiles: {
     you: { title: "You", hint: "Name, voice, theme, quiet hours" },

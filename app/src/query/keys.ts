@@ -13,7 +13,10 @@ export const qk = {
   profile: () => ["profile"] as const,
   mode: () => ["mode"] as const,
   proactive: () => ["proactive"] as const,
-  /** Under `proactive`, so `proactive.changed` refetches them (S02). */
+  /**
+   * Under `proactive`, so a `proactive.changed` (Core's chief-of-staff items) refetches them too. Core
+   * sends no event when a routine is added, changed or fires, so Home also refetches on a timer (S02).
+   */
   schedules: () => ["proactive", "schedules"] as const,
   homeSummary: () => ["proactive", "home"] as const,
   workspace: () => ["workspace"] as const,

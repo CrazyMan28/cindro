@@ -5,8 +5,8 @@
  * Coming up is `schedule.list` alone: for a person it already holds every `checkin.list` row
  * (Core's briefing, recap and prep too). Core sends no event when a routine is added, changed or
  * fires (PLAN S02, Core gaps), so it is refetched once its soonest run has passed and every few
- * minutes. Queries sit under `proactive` and `onboarding`, so `proactive.changed` and
- * `onboarding.changed` refetch them too, and they are saved for offline.
+ * minutes. Queries sit under `proactive` and `onboarding`, so `proactive.changed` (sent for Core's
+ * chief-of-staff items) and `onboarding.changed` refetch them too, and they are saved for offline.
  */
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useReducer, useSyncExternalStore } from "react";
@@ -24,7 +24,7 @@ import {
   setupProgress,
   type Upcoming,
 } from "../screens/home/model";
-import { EXEC_BOT } from "../store/selectors/activity";
+import { EXEC_BOT, selectActivity } from "../store/selectors/activity";
 import { MINUTE_MS, sharedMinuteClock } from "../store/clock";
 import { useCoreQuery } from "./coreQuery";
 import { useAppData } from "./services";
@@ -159,4 +159,12 @@ export function useNeedsYouItems(): NeedsItem[] {
   const expiry = nextExpiry(asks, now);
   useWakeAt(expiry === undefined ? undefined : expiry + 1);
   return [...asks, ...problems, ...reviews];
+}
+
+/**
+ * What a bot is doing, in a few words (its activity line without the running seconds, which a
+ * minute clock can't keep): empty when it's idle.
+ */
+export function useActivityText(botId: string, now: number): string {
+  return useAppData((d) => selectActivity(d, botId, now).text);
 }
