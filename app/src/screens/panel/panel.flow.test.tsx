@@ -190,11 +190,11 @@ describe("the head and tabs", () => {
     await waitFor(() => { expect(c.seen("ui.prefs.set").at(-1)).toMatchObject({ pins: ["forge"] }); });
   });
 
-  it("has three tabs; arrow keys move between them", async () => {
+  it("has four tabs (P02 adds How it works); arrow keys move between them", async () => {
     open();
     const p = await panel();
     const tabs = within(p).getAllByRole("tab");
-    expect(tabs.map((t) => t.textContent)).toEqual(["Activity", "Tasks", "Library"]);
+    expect(tabs.map((t) => t.textContent)).toEqual(["Activity", "Tasks", "Library", "How it works"]);
     expect(tabs[0]).toHaveAttribute("aria-selected", "true");
     fireEvent.keyDown(tabs[0] as HTMLElement, { key: "ArrowRight" });
     expect(within(p).getByRole("tab", { name: "Tasks" })).toHaveAttribute("aria-selected", "true");
