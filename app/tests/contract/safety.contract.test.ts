@@ -124,6 +124,18 @@ describe("P06 methods against a live jarvisd", () => {
     await expect(link().call("snapshot.restore", { id: "bad" })).rejects.toMatchObject({ code: "bad_request" });
   });
 
+  it("teammates: a link is made both ways, listed, and undone; an unknown bot is refused", async () => {
+    const hired = (await link().callRaw("bots.hire", { bot: { name: "Forge", personality: "Fixes builds", voice_id: "" } })) as { bot: { id: string } };
+    const forge = hired.bot.id;
+    const scout = ((await link().callRaw("bots.hire", { bot: { name: "Scout", personality: "Finds things", voice_id: "" } })) as { bot: { id: string } }).bot.id;
+    await expect(link().call("team.links.set", { a: scout, b: forge, linked: true })).resolves.toMatchObject({ ok: true });
+    const listed = await link().call("team.links.list", {});
+    expect(listed.links.some((l) => [l.a, l.b].sort().join() === [scout, forge].sort().join())).toBe(true);
+    await expect(link().call("team.links.set", { a: forge, b: scout, linked: false })).resolves.toMatchObject({ ok: true });
+    expect((await link().call("team.links.list", {})).links).toEqual([]);
+    await expect(link().call("team.links.set", { a: scout, b: "nobody", linked: true })).rejects.toMatchObject({ code: "not_found" });
+  });
+
   it("once the computer was exposed, a mode change waits for an OK, then applies", async () => {
     await link().callRaw("recovery_pin.set", { pin: RECOVERY_PIN });
     const expose = (await link().callRaw("settings.set", { patch: { let_jarvis_use_computer: true } })) as { approval_id?: string };
