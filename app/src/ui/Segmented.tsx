@@ -69,7 +69,7 @@ export function Segmented<T extends string>({
     const o = options[to];
     if (!o) return;
     setFocused(to);
-    if (commit === "follow") pick(o);
+    if (commit === "follow" && !disabled) onChange(o.id);
     (e.currentTarget.parentElement?.children[to] as HTMLElement | undefined)?.focus();
   };
   const onBlur = (e: FocusEvent<HTMLDivElement>) => {

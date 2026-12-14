@@ -30,7 +30,7 @@ const colourName = (hex: string) => {
 
 export function LookPart({ bot }: { bot: BotFacts }) {
   const fold = useFold();
-  const voices = useVoices();
+  const voices = useVoices().data;
   const voiceLabel = voices?.voices.find((v) => v.id === bot.voiceId)?.label ?? bot.voiceId;
   const voice = bot.voiceId ? copy.look.ownVoice(voiceLabel) : bot.exec ? copy.look.cindrosVoice : copy.look.sameVoice;
   return (
@@ -57,7 +57,7 @@ function Studio({ bot, onDone }: { bot: BotFacts; onDone: () => void }) {
   const [step, setStep] = useState<number | undefined>(undefined);
   const first = useFirstFocus<HTMLInputElement>();
   const look = useSaveLook(bot);
-  const voices = useVoices();
+  const voices = useVoices().data;
   // Play every state: one state per `seeIt`, then back to the one chosen.
   useEffect(() => {
     if (step === undefined) return;

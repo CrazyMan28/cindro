@@ -21,7 +21,8 @@ test("the executive's panel shows beside the chat from the recorded connect", as
   await page.goto(`/team/exec#${frag}`);
   const panel = page.getByRole("region", { name: "Cindro's panel" });
   await expect(panel).toBeVisible({ timeout: 15_000 });
-  await expect(panel.getByRole("tab")).toHaveText(["Activity", "Tasks", "Library"]);
+  // P02 adds How it works as the fourth tab.
+  await expect(panel.getByRole("tab")).toHaveText(["Activity", "Tasks", "Library", "How it works"]);
   await expect(panel.getByRole("tab", { name: "Activity" })).toHaveAttribute("aria-selected", "true");
   await expect(panel.getByText("Cindro hasn't done anything yet")).toBeVisible({ timeout: 15_000 });
   await expect(panel.getByRole("button", { name: "Give it a task" })).toBeEnabled();

@@ -98,7 +98,9 @@ describe("the Settings registry", () => {
 
   it("the rows set on Cindro's page say where they open (P02)", () => {
     const opens = Object.fromEntries(SETTINGS_ROWS.flatMap((r) => ("opens" in r ? [[r.id, r.opens]] : [])));
-    expect(opens).toEqual({ brain: "brain", team: "team", briefing: "chief", routines: "routines" });
+    expect(opens).toEqual({ brain: "brain", briefing: "chief", routines: "routines" });
+    // Team opens the team page through S12's `place`.
+    expect(SETTINGS_ROWS.find((r) => r.id === "team")?.place).toBe("/team");
   });
 
   it("host-only rows are hidden on a client or a phone, and say so once", () => {

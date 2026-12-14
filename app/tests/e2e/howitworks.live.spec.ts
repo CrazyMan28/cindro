@@ -18,7 +18,10 @@ test.afterEach(async () => {
 async function how(page: Page, bot: string) {
   const panel = page.getByRole("region", { name: `${bot}'s panel` });
   await panel.getByRole("tab", { name: "How it works" }).click({ timeout: 20_000 });
-  return panel.getByRole("tabpanel");
+  const tab = panel.getByRole("tabpanel");
+  // The tab's body slides in over the leaving one (P01): wait until only How it works is there.
+  await expect(tab.locator(":scope > *")).toHaveCount(1);
+  return tab;
 }
 
 /** Whether a press at the target's centre, and 20 px above and below it, lands on the target. */

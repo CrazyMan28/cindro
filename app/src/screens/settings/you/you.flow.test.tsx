@@ -231,11 +231,10 @@ async function change(voice: HTMLElement, label: string) {
   fireEvent.click(await within(voice).findByRole("button", { name: `Change ${label}` }));
 }
 
-/** The toast with this text, and its Undo. */
+/** The toast with this text, and its Undo (each toast is a status named by its words, P02). */
 async function undoToast(text: RegExp | string) {
-  const log = await screen.findByRole("log");
-  await within(log).findByText(text);
-  return within(log).getByRole("button", { name: "Undo" });
+  const toast = await within(screen.getByTestId("toasts")).findByRole("status", { name: text });
+  return within(toast).getByRole("button", { name: "Undo" });
 }
 
 beforeEach(() => {

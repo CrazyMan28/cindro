@@ -283,9 +283,8 @@ describe("mode chip, finished", () => {
     fireEvent.click(await within(await bar()).findByRole("button", { name: /Mode: Focus/ }));
     fireEvent.click(await screen.findByRole("button", { name: "End now" }));
     await waitFor(() => { expect(c.seen("mode.clear_override")).toHaveLength(1); });
-    const log = screen.getByRole("log");
-    expect(await within(log).findByText("Focus ended")).toBeInTheDocument();
-    fireEvent.click(within(log).getByRole("button", { name: "Undo" }));
+    const toast = await within(screen.getByTestId("toasts")).findByRole("status", { name: "Focus ended" });
+    fireEvent.click(within(toast).getByRole("button", { name: "Undo" }));
     await waitFor(() => { expect(c.seen("mode.set_override")).toHaveLength(1); });
     const p = c.seen("mode.set_override")[0];
     expect(p).toMatchObject({ mode: "focus", reason: "Deep work block" });

@@ -620,7 +620,7 @@ export function useAddRoutine(): Outcome & { add: (params: { name: string; cron:
 
 /** Puts words in the bot's chat composer ("Tell Forge"). */
 export function useTellBot(botId: string): (text: string) => void {
-  const sid = useChatSession(botId, undefined);
+  const sid = useChatSession(botId, undefined).sid;
   return useCallback((text: string) => { setDraft(sid ?? `bot:${botId}`, text); }, [sid, botId]);
 }
 

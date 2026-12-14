@@ -179,11 +179,19 @@ describe("rows", () => {
     expect(devices).toHaveAccessibleName(/Devices .+/);
   });
 
+  // Brain, Morning briefing and Routines open Cindro's How it works since P02; Accounts still asks.
   it("a row that hands off to Cindro says so", async () => {
+    const { c } = core();
+    open("/home?sheet=connected", c);
+    const connected = await within(await sheet()).findByRole("region", { name: "Connected" });
+    expect(within(connected).getByRole("button", { name: /^Accounts/ })).toHaveAccessibleDescription("Opens a chat with Cindro");
+  });
+
+  it("a row set on Cindro's page says where it goes (P02)", async () => {
     const { c } = core();
     open("/home?sheet=you", c);
     const you = await within(await sheet()).findByRole("region", { name: "You" });
-    expect(within(you).getByRole("button", { name: /^Brain/ })).toHaveAccessibleDescription("Opens a chat with Cindro");
+    expect(within(you).getByRole("button", { name: /^Brain/ })).toHaveAccessibleDescription("Opens Cindro's How it works");
   });
 
   // BRIEF §3: bots are hired on Team, so the Team row opens it.
@@ -432,12 +440,12 @@ describe("Ask Cindro instead", () => {
 
   it("a row asks Cindro about itself, in a sentence, with the composer focused", async () => {
     const { c } = core();
-    const { history } = open("/home?sheet=you", c);
-    const you = await within(await sheet()).findByRole("region", { name: "You" });
-    fireEvent.click(within(you).getByRole("button", { name: /^Look over memories/ }));
+    const { history } = open("/home?sheet=connected", c);
+    const connected = await within(await sheet()).findByRole("region", { name: "Connected" });
+    fireEvent.click(within(connected).getByRole("button", { name: /^Accounts/ }));
     await waitFor(() => { expect(history.location.pathname).toBe("/team/exec"); });
     const box = await screen.findByRole("combobox", { name: /Message/ });
-    await waitFor(() => { expect(box).toHaveValue("Help me set up my morning briefing"); });
+    await waitFor(() => { expect(box).toHaveValue("Help me connect an account"); });
     await waitFor(() => { expect(box).toHaveFocus(); });
   });
 
@@ -458,13 +466,13 @@ describe("Ask Cindro instead", () => {
   it("before Cindro's chat is known, the words wait for it", async () => {
     const { c } = core();
     c.handle("bots.standing", () => c.defer());
-    const { history } = open("/home?sheet=you", c);
-    const you = await within(await sheet()).findByRole("region", { name: "You" });
-    fireEvent.click(within(you).getByRole("button", { name: /^Morning briefing/ }));
+    const { history } = open("/home?sheet=connected", c);
+    const connected = await within(await sheet()).findByRole("region", { name: "Connected" });
+    fireEvent.click(within(connected).getByRole("button", { name: /^Accounts/ }));
     await waitFor(() => { expect(history.location.pathname).toBe("/team/exec"); });
     act(() => { c.settle("bots.standing", { bot_id: "exec", session_id: "s_exec" }); });
     const box = await screen.findByRole("combobox", { name: /Message/ });
-    await waitFor(() => { expect(box).toHaveValue("Help me set up my morning briefing"); });
+    await waitFor(() => { expect(box).toHaveValue("Help me connect an account"); });
   });
 });
 

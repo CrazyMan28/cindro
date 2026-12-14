@@ -26,7 +26,8 @@ export const INVALIDATION: Readonly<Record<string, readonly RootKeyName[]>> = {
   "memory.changed": ["memory", "search"],
   "notes.changed": ["notes"],
   "ui.prefs.changed": ["prefs"],
-  "profile.changed": ["profile", "bots"],
+  // P02: a bot's Brain line is its panel's `voice_brain`, under its own `panels` root.
+  "profile.changed": ["profile", "bots", "panels"],
   "mode.changed": ["mode"],
   "proactive.changed": ["proactive", "items", "reviews"],
   "workspace.changed": ["workspace", "files"],

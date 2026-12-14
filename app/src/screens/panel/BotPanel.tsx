@@ -112,13 +112,15 @@ export function PanelTabs({ botId, name }: { botId: string; name: string }) {
   const search: AppSearch = useSearch({ strict: false });
   const asked = setupPartOf(search.row);
   const [seen, setSeen] = useState<typeof asked>(undefined);
-  const fresh = asked !== seen;
-  const tab: PanelTab = fresh && asked ? "setup" : kept;
-  useEffect(() => {
-    if (!fresh) return;
+  const [want, setWant] = useState(false);
+  if (asked !== seen) {
     setSeen(asked);
-    if (asked) keep("setup");
-  }, [fresh, asked, keep]);
+    setWant(asked !== undefined);
+  } else if (want && kept === "setup") setWant(false);
+  const tab: PanelTab = want ? "setup" : kept;
+  useEffect(() => {
+    if (want) keep("setup");
+  }, [want, keep]);
   const [dir, setDir] = useState(1);
   const setTab = (k: PanelTab) => {
     setDir(TABS.indexOf(k) >= TABS.indexOf(tab) ? 1 : -1);
@@ -271,14 +273,17 @@ function Sheet({ botId, compact, onClose }: { botId: string; compact: boolean; o
 export function BotPanelSheet({ compact, sheet }: { compact: boolean; sheet: boolean }) {
   const { value, close } = useUrlLayer("panel");
   const { ask } = useFocusHead();
+  // A Settings row's part (P02) takes the focus itself, in the column as in the sheet.
+  const search: AppSearch = useSearch({ strict: false });
+  const part = setupPartOf(search.row);
   const open = value !== undefined && sheet;
   // Grown into a column: the panel is there beside the chat, so the sheet closes and its focus
-  // moves to the panel's heading.
+  // moves to the panel's heading (or to the part a Settings row asked for).
   useEffect(() => {
     if (value === undefined || sheet) return;
-    ask();
+    if (!part) ask();
     close();
-  }, [value, sheet, close, ask]);
+  }, [value, sheet, close, ask, part]);
   return (
     <LayerPortal>
       <AnimatePresence>{open && <Sheet key={value} botId={value} compact={compact} onClose={close} />}</AnimatePresence>
