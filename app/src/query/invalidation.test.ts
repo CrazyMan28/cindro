@@ -14,8 +14,11 @@ describe("event → query keys", () => {
     ["devices.changed", [qk.devices()]],
     ["policy.changed", [qk.policy()]],
     ["models.changed", [qk.models()]],
-    ["memory.changed", [qk.memory()]],
-    ["bots.changed", [qk.bots()]],
+    // S10: Ask's search answers are read again when memories change.
+    ["memory.changed", [qk.memory(), qk.search()]],
+    // S10: a new bot or chat is in Ask's chat list (and routes under its bot) at once.
+    ["bots.changed", [qk.bots(), qk.sessions()]],
+    ["session.opened", [qk.sessions()]],
     ["ui.prefs.changed", [qk.prefs()]],
     ["workspace.roots.changed", [qk.workspace()]],
     ["ui.manifest.changed", [qk.manifest()]],
@@ -32,7 +35,7 @@ describe("event → query keys", () => {
   });
 
   it("only names events Core sends (daemon/src broadcastAdminEvent and direct frames)", () => {
-    const core = new Set(["action.updated", "approval.requested", "approval.resolved", "auth.chatgpt.login", "auth.claude.login", "auth.health", "bots.changed", "coding.changed", "coding.install", "context.compacted", "context.meter", "desktop.changed", "devices.changed", "inbox.delivered", "inbox.delivery.held", "inbox.message", "job.changed", "memory.changed", "mode.changed", "models.changed", "notes.changed", "notify.event", "onboarding.changed", "phone.call.changed", "phone.calls.settings.changed", "policy.changed", "proactive.changed", "profile.changed", "profile.test.result", "question.asked", "question.resolved", "security.configuration_applied", "ui.prefs.changed", "usage.chatgpt.limits", "workspace.changed", "workspace.conflict.detected", "workspace.folders.changed", "workspace.roots.changed", "ui.manifest.changed", "tui.layout.changed"]);
+    const core = new Set(["action.updated", "approval.requested", "approval.resolved", "auth.chatgpt.login", "auth.claude.login", "auth.health", "bots.changed", "coding.changed", "coding.install", "context.compacted", "context.meter", "desktop.changed", "devices.changed", "inbox.delivered", "inbox.delivery.held", "inbox.message", "job.changed", "memory.changed", "mode.changed", "models.changed", "notes.changed", "notify.event", "onboarding.changed", "phone.call.changed", "phone.calls.settings.changed", "policy.changed", "proactive.changed", "profile.changed", "profile.test.result", "question.asked", "question.resolved", "security.configuration_applied", "session.opened", "ui.prefs.changed", "usage.chatgpt.limits", "workspace.changed", "workspace.conflict.detected", "workspace.folders.changed", "workspace.roots.changed", "ui.manifest.changed", "tui.layout.changed"]);
     for (const name of Object.keys(INVALIDATION)) expect(core.has(name), name).toBe(true);
   });
 });

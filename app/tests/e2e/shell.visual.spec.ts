@@ -19,8 +19,8 @@ for (const theme of ["dark", "light"] as const) {
   }
 }
 
-// The layers over the frame: the Ask card with its terra ring (desktop) and the Cindro sheet
-// above the floating ask and the bottom bar (phone), dark and light.
+// The layers over the frame: the Ask card (desktop) and the Cindro sheet above the floating ask
+// and the bottom bar (phone), dark and light.
 for (const theme of ["dark", "light"] as const) {
   test(`shell ${theme} expanded, Ask open`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
@@ -42,5 +42,38 @@ for (const theme of ["dark", "light"] as const) {
     await expect(page.getByRole("dialog", { name: "Cindro" })).toBeVisible();
     await page.evaluate(() => document.fonts.ready);
     await expect(page).toHaveScreenshot(`shell-${theme}-compact-sheet.png`);
+  });
+}
+
+// S10: Ask's results, its keys and the phone card (input at the bottom, results above it). No
+// link, so only the app's own places and the Cindro sheet's tiles are found, and the footer says
+// the rest wasn't searched; the first row is the active one.
+for (const theme of ["dark", "light"] as const) {
+  for (const [size, width, height] of [["expanded", 1280, 800], ["compact", 412, 915]] as const) {
+    test(`shell ${theme} ${size}, Ask results`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await page.goto(`/home?theme=${theme}`);
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await page.getByRole("button", { name: /Ask/ }).click();
+      const dialog = page.getByRole("dialog", { name: "Ask" });
+      await dialog.getByRole("combobox", { name: "Ask" }).fill("in");
+      await expect(dialog.getByRole("option", { name: /Inbox/ })).toHaveAttribute("aria-selected", "true");
+      await page.evaluate(() => document.fonts.ready);
+      await expect(page).toHaveScreenshot(`shell-${theme}-${size}-ask-results.png`);
+    });
+  }
+
+  test(`shell ${theme} expanded, Ask keys`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.goto(`/home?theme=${theme}`);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await page.getByRole("button", { name: /Ask/ }).click();
+    const dialog = page.getByRole("dialog", { name: "Ask" });
+    await dialog.getByRole("combobox", { name: "Ask" }).fill("?");
+    await expect(dialog.getByRole("region", { name: "Keys" })).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    await expect(page).toHaveScreenshot(`shell-${theme}-expanded-ask-keys.png`);
   });
 }
