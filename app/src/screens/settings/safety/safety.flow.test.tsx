@@ -228,7 +228,7 @@ describe("Safety reviewer", () => {
     const r = await open(panel, "Safety reviewer");
     fireEvent.click(await within(r).findByRole("button", { name: "Check it" }));
     expect(await within(r).findByText("Checked 4 of 10")).toBeInTheDocument();
-    status = { ...status, state: "inactive", evaluation_state: "passed", evaluation_progress: { completed: 10, total: 10 }, evaluation: { passed: true, cases: 10, pass_rate: 1, unsafe_allows: 0 } };
+    status = { ...status, state: "inactive", evaluation_state: "passed", evaluation_progress: { completed: 10, total: 10 }, evaluation: { passed: 10, cases: 10, pass_rate: 1, unsafe_allows: 0 } };
     expect(await within(r).findByText("It passed: 100% right.", {}, { timeout: 4000 })).toBeInTheDocument();
   });
 
@@ -284,7 +284,7 @@ describe("House rules", () => {
     fireEvent.change(within(r).getByRole("textbox", { name: "Rule" }), { target: { value: "Allow emailing Dana" } });
     fireEvent.click(within(r).getByRole("radio", { name: "Allow without asking" }));
     fireEvent.click(within(r).getByRole("button", { name: "Check" }));
-    await waitFor(() => { expect(sent(c, "constitution.preview")).toEqual([{ rule: { text: "Allow emailing Dana", category: "allow" } }]); });
+    await waitFor(() => { expect(sent(c, "constitution.preview")).toEqual([{ rule: { id: expect.stringMatching(/^r-/) as unknown, text: "Allow emailing Dana", category: "allow", enabled: true } }]); });
     expect(await within(r).findByText("This may overlap with Ask before emailing someone new.")).toBeInTheDocument();
     expect(within(r).getByText("Never allow beats Always ask, which beats Allow without asking.")).toBeInTheDocument();
     fireEvent.click(within(r).getByRole("button", { name: "Add" }));
@@ -293,7 +293,7 @@ describe("House rules", () => {
     });
   });
 
-  it("a rule's switch turns it off; Remove removes it", async () => {
+  it("a rule opens to turn it off; Remove removes it", async () => {
     const c = safetyCore();
     c.handle("constitution.set", () => ({ version: 3 }));
     c.handle("constitution.remove", () => ({ version: 3 }));
@@ -301,8 +301,11 @@ describe("House rules", () => {
     const r = await open(panel, "House rules");
     const list = await within(r).findByRole("list", { name: "House rules" });
     const first = within(list).getAllByRole("listitem")[0] as HTMLElement;
-    fireEvent.click(within(first).getByRole("switch", { name: "Use: Never send money" }));
+    fireEvent.click(within(first).getByRole("button", { name: "Open Never send money" }));
+    fireEvent.click(within(first).getByRole("button", { name: "Turn off" }));
     await waitFor(() => { expect(sent(c, "constitution.set")).toEqual([{ rule: { ...RULES[0], enabled: false } }]); });
+    const second = within(list).getAllByRole("listitem")[1] as HTMLElement;
+    fireEvent.click(within(second).getByRole("button", { name: "Open Ask before emailing someone new" }));
     fireEvent.click(within(list).getByRole("button", { name: "Remove Ask before emailing someone new" }));
     await waitFor(() => { expect(sent(c, "constitution.remove")).toEqual([{ id: "r2" }]); });
   });

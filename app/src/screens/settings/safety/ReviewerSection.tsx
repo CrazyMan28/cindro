@@ -51,21 +51,43 @@ function Reviewer({ j }: { j: JudgeStatus }) {
     <>
       <p className={c.hint}>{copy.reviewer.why}</p>
       {(j.state === "misconfigured" || j.state === "degraded") && j.detail && <p className={c.error}>{j.detail}</p>}
-      {brains && <SetUp brains={brains} />}
+      {brains && <Brain j={j} brains={brains} />}
       {set && <Actions j={j} />}
     </>
   );
 }
 
-function SetUp({ brains }: { brains: Brains }) {
-  const [provider, setProvider] = useState(brains.providers[0] ?? "");
-  const [model, setModel] = useState("");
-  const [effort, setEffort] = useState("");
+/** The brain it uses: one line and Change once set (review fix: the form starts from it). */
+function Brain({ j, brains }: { j: JudgeStatus; brains: Brains }) {
+  const [editing, setEditing] = useState(false);
+  const p = j.profile;
+  const current = p?.model ? { provider: p.connection_provider ?? "", model: p.model, effort: p.effort ?? "" } : undefined;
+  if (current && !editing) {
+    return (
+      <div className={c.itemHead}>
+        <span className={c.line}>{copy.reviewer.brain(service(current.provider || (p?.provider ?? "")), current.model)}</span>
+        <button type="button" className={c.quiet} aria-expanded={false} aria-label={copy.reviewer.changeBrain} onClick={() => { setEditing(true); }}>
+          {copy.reviewer.change}
+        </button>
+      </div>
+    );
+  }
+  return <SetUp brains={brains} start={current} />;
+}
+
+function SetUp({ brains, start }: { brains: Brains; start: { provider: string; model: string; effort: string } | undefined }) {
+  const first = start && brains.providers.includes(start.provider) ? start.provider : (brains.providers[0] ?? "");
+  const [provider, setProvider] = useState(first);
+  const [model, setModel] = useState(start?.model ?? "");
+  const [effort, setEffort] = useState(start && (brains.efforts[first] ?? []).includes(start.effort) ? start.effort : "");
   const change = useChange("judge.profile.set", REREAD);
   const efforts = brains.efforts[provider] ?? [];
+  const words = model.trim();
+  // Core refuses a reviewer with no model: Save waits for one.
+  const blocked = change.busy || !provider || !words;
   const save = () => {
-    if (change.busy || !provider) return;
-    const selection = effort ? { provider, model: model.trim(), effort } : { provider, model: model.trim() };
+    if (blocked) return;
+    const selection = effort ? { provider, model: words, effort } : { provider, model: words };
     void change.run({ selection });
   };
   return (
@@ -89,7 +111,7 @@ function SetUp({ brains }: { brains: Brains }) {
       </label>
       <label className={c.label}>
         {copy.reviewer.model}
-        <input className={c.input} value={model} placeholder={copy.reviewer.modelHint} onChange={(e) => { setModel(e.target.value); }} />
+        <input className={c.input} value={model} placeholder={copy.reviewer.modelHint} aria-required="true" onChange={(e) => { setModel(e.target.value); }} />
       </label>
       {efforts.length > 0 && (
         <label className={c.label}>
@@ -105,9 +127,10 @@ function SetUp({ brains }: { brains: Brains }) {
         </label>
       )}
       <div className={c.buttons}>
-        <button type="button" className={c.primary} aria-disabled={change.busy || !provider || undefined} onClick={save}>
+        <button type="button" className={c.primary} aria-disabled={blocked || undefined} onClick={save}>
           {copy.reviewer.save}
         </button>
+        {!words && <span className={c.hint}>{copy.reviewer.needsModel}</span>}
       </div>
       <Said outcome={change.outcome} onAgain={change.again} />
     </div>

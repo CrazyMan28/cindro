@@ -90,3 +90,50 @@ export const textarea = style({
 });
 
 export const mono = style({ fontFamily: vars.font.mono, fontSize: vars.type.mono.size, overflowWrap: "anywhere" });
+
+/** Unordered choices: chips, the chosen one inked. */
+export const chips = style({ display: "flex", flexWrap: "wrap", gap: vars.space.s2, minWidth: 0 });
+
+export const chip = style({
+  display: "inline-flex",
+  alignItems: "center",
+  gap: vars.space.s2,
+  minHeight: vars.size.control,
+  padding: `0 ${vars.space.s4}`,
+  borderRadius: vars.radius.pill,
+  border: `${vars.size.hairline} solid ${vars.color.controlLine}`,
+  background: "transparent",
+  color: vars.color.text,
+  fontFamily: vars.type.small.family,
+  fontSize: vars.type.small.size,
+  cursor: "pointer",
+  transition: `background-color ${vars.duration.tap} ${vars.curve.out}, color ${vars.duration.tap} ${vars.curve.out}`,
+  selectors: {
+    "&:hover:not([aria-disabled='true'])": { background: vars.color.s2, color: vars.color.fg },
+    "&[aria-checked='true']": { background: vars.color.s1, color: vars.color.fg, borderColor: vars.color.fg, fontWeight: vars.weight.medium },
+    "&[aria-disabled='true']": { opacity: vars.opacity.disabled, cursor: "default" },
+    "&:focus-visible": { outline: `${vars.size.focus} solid ${vars.color.focus}`, outlineOffset: vars.size.focusGap },
+  },
+});
+
+export const chipDot = style({
+  width: vars.size.dot,
+  height: vars.size.dot,
+  borderRadius: vars.radius.pill,
+  background: vars.color.mut,
+  selectors: {
+    "&[data-tone='red']": { background: vars.color.redText },
+    "&[data-tone='terra']": { background: vars.color.terraText },
+    "&[data-tone='green']": { background: vars.color.greenText },
+  },
+});
+
+/** A rule's kind, as a small tag on its row. */
+export const tag = style({
+  display: "inline-flex",
+  alignItems: "center",
+  gap: vars.space.s2,
+  color: vars.color.text,
+  fontSize: vars.type.chip.size,
+  lineHeight: vars.type.small.line,
+});

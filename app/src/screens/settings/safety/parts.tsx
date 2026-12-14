@@ -51,7 +51,7 @@ export interface Step<T extends string> {
 }
 
 /** A ladder of choices, least to most; the rungs fill up to the chosen one. */
-export function Steps<T extends string>({ label, steps, value, onChange }: { label: string; steps: readonly Step<T>[]; value: T | undefined; onChange: (id: T) => void }) {
+export function Steps<T extends string>({ label, steps, value, onChange, disabled }: { label: string; steps: readonly Step<T>[]; value: T | undefined; onChange: (id: T) => void; disabled?: boolean }) {
   const current = Math.max(0, steps.findIndex((x) => x.id === value));
   const chosen = steps.findIndex((x) => x.id === value);
   const move = (from: number, by: number, el: HTMLElement) => {
@@ -62,6 +62,7 @@ export function Steps<T extends string>({ label, steps, value, onChange }: { lab
     (el.parentElement?.children[i] as HTMLElement | undefined)?.focus();
   };
   const onKey = (i: number) => (e: KeyboardEvent<HTMLButtonElement>) => {
+    if (disabled) return;
     if (e.key === "ArrowDown" || e.key === "ArrowRight") {
       e.preventDefault();
       move(i, 1, e.currentTarget);
@@ -71,19 +72,62 @@ export function Steps<T extends string>({ label, steps, value, onChange }: { lab
     }
   };
   return (
-    <div role="radiogroup" aria-label={label} className={s.steps}>
+    <div role="radiogroup" aria-label={label} aria-disabled={disabled || undefined} className={s.steps}>
       {steps.map((x, i) => (
         <button
           key={x.id}
           type="button"
           role="radio"
           aria-checked={x.id === value}
+          aria-disabled={disabled || undefined}
           tabIndex={i === current ? 0 : -1}
           className={s.step}
-          onClick={() => { if (x.id !== value) onChange(x.id); }}
+          onClick={() => { if (!disabled && x.id !== value) onChange(x.id); }}
           onKeyDown={onKey(i)}
         >
           <span className={s.rung} data-on={chosen >= 0 && i <= chosen} aria-hidden="true" />
+          {x.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export interface Chip<T extends string> {
+  id: T;
+  label: string;
+  /** A small dot in this tone before the words. */
+  tone?: "red" | "terra" | "green";
+}
+
+/** One of a few unordered choices (a radio group of chips): arrows move the choice and the focus. */
+export function Chips<T extends string>({ label, chips, value, onChange, disabled }: { label: string; chips: readonly Chip<T>[]; value: T | undefined; onChange: (id: T) => void; disabled?: boolean }) {
+  const current = Math.max(0, chips.findIndex((x) => x.id === value));
+  const onKey = (i: number) => (e: KeyboardEvent<HTMLButtonElement>) => {
+    const by = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
+    if (!by || disabled) return;
+    e.preventDefault();
+    const n = (i + by + chips.length) % chips.length;
+    const next = chips[n];
+    if (!next) return;
+    onChange(next.id);
+    (e.currentTarget.parentElement?.children[n] as HTMLElement | undefined)?.focus();
+  };
+  return (
+    <div role="radiogroup" aria-label={label} aria-disabled={disabled || undefined} className={s.chips}>
+      {chips.map((x, i) => (
+        <button
+          key={x.id}
+          type="button"
+          role="radio"
+          aria-checked={x.id === value}
+          aria-disabled={disabled || undefined}
+          tabIndex={i === current ? 0 : -1}
+          className={s.chip}
+          onClick={() => { if (!disabled && x.id !== value) onChange(x.id); }}
+          onKeyDown={onKey(i)}
+        >
+          {x.tone && <span className={s.chipDot} data-tone={x.tone} aria-hidden="true" />}
           {x.label}
         </button>
       ))}

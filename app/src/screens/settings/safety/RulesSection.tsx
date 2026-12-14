@@ -1,27 +1,33 @@
 /**
- * House rules (P06): your rules in your words, each Always ask, Allow without asking or Never
- * allow. Check shows what a new rule clashes with before you add it; a rule can be switched off or
- * removed; Earlier versions goes back to one. Each change is a security change Core may hold.
+ * House rules (P06): your rules in your words, each Never allow, Always ask or Allow without
+ * asking. Check shows what a new rule clashes with before you add it; a rule opens in place to
+ * change when it applies, turn it off or remove it; Earlier versions goes back to one. Each change
+ * is a security change Core may hold.
+ *
+ * A rule goes back to Core whole, as Core listed it, with only the changed field changed: Core
+ * replaces the rule with the same id, so a rule rebuilt from a few fields would lose its bot,
+ * scope, expiry and exceptions (review fix).
  */
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { safety as copy } from "../../../copy/strings";
-import { type HouseRule, RULE_KINDS, type RuleKind } from "../../../protocol/contractA/methods/safety";
+import { connected as common, safety as copy } from "../../../copy/strings";
+import { type HouseRule, RULE_KINDS, type RuleIn, type RuleKind } from "../../../protocol/contractA/methods/safety";
 import { qk } from "../../../query/keys";
-import { newRuleId, useChange, useHouseRules, useRulePreview, when } from "../../../services/safety";
+import { type Change, kindOf, newRuleId, useChange, useHouseRules, useRulePreview, when, whole } from "../../../services/safety";
 import * as c from "../connected/connected.css";
-import { Fold, Said, type Step, Steps } from "./parts";
+import { type Chip, Chips, Fold, Said } from "./parts";
 import * as s from "./safety.css";
 
 const REREAD = [qk.houseRules(), qk.safety()] as const;
-const KINDS: readonly Step<RuleKind>[] = RULE_KINDS.map((id) => ({ id, label: copy.rules.kinds[id] ?? id }));
-const kindOf = (k: string): RuleKind => (RULE_KINDS as readonly string[]).includes(k) ? (k as RuleKind) : "ask";
-/** Only what a rule is: Core adds its own fields to what it lists. */
-const bare = (r: HouseRule) => ({ id: r.id, text: r.text, category: kindOf(r.category), enabled: r.enabled });
+const TONES: Readonly<Record<RuleKind, NonNullable<Chip<RuleKind>["tone"]>>> = { deny: "red", ask: "terra", allow: "green" };
+/** Strongest first: Never allow beats Always ask, which beats Allow without asking. */
+const ORDER: readonly RuleKind[] = ["deny", "ask", "allow"];
+const KINDS: readonly Chip<RuleKind>[] = ORDER.filter((k) => RULE_KINDS.includes(k)).map((id) => ({ id, label: copy.rules.kinds[id] ?? id, tone: TONES[id] }));
 
 export function RulesSection({ open, onToggle }: { open: boolean; onToggle: () => void }) {
   const data = useHouseRules();
   const client = useQueryClient();
+  const set = useChange("constitution.set", REREAD);
   let line: string | undefined;
   if (data) line = data.rules.length > 0 ? copy.rules.count(data.rules.length) : copy.rules.none;
   return (
@@ -35,7 +41,7 @@ export function RulesSection({ open, onToggle }: { open: boolean; onToggle: () =
     >
       {data && (
         <>
-          <Rules rules={data.rules} clashing={new Set(data.conflicts.flatMap((x) => x.rule_ids))} />
+          <Rules rules={data.rules} clashing={new Set(data.conflicts.flatMap((x) => x.rule_ids))} set={set} />
           <AddRule />
           <Earlier version={data.version} history={data.history} />
         </>
@@ -44,47 +50,67 @@ export function RulesSection({ open, onToggle }: { open: boolean; onToggle: () =
   );
 }
 
-function Rules({ rules, clashing }: { rules: HouseRule[]; clashing: ReadonlySet<string> }) {
-  const set = useChange("constitution.set", REREAD);
+function Rules({ rules, clashing, set }: { rules: HouseRule[]; clashing: ReadonlySet<string>; set: Change<"constitution.set"> }) {
   const remove = useChange("constitution.remove", REREAD);
-  const busy = set.busy || remove.busy;
+  const [opened, setOpened] = useState<string | undefined>(undefined);
   if (rules.length === 0) return null;
   return (
     <>
       <ul className={c.list} aria-label={copy.titles.rules}>
-        {rules.map((r) => (
-          <li key={r.id} className={c.item}>
-            <div className={c.itemHead}>
-              <div className={c.itemText}>
-                <span className={c.itemName}>{r.text}</span>
-                <span className={c.itemSub}>{copy.rules.kinds[r.category] ?? r.category}</span>
-                {clashing.has(r.id) && <span className={c.error}>{copy.rules.clash}</span>}
+        {rules.map((r) => {
+          const kind = kindOf(r);
+          const on = r.enabled !== false;
+          const isOpen = opened === r.id;
+          return (
+            <li key={r.id} className={c.item} aria-label={r.text}>
+              <div className={c.itemHead}>
+                <div className={c.itemText}>
+                  <span className={c.itemName}>{r.text}</span>
+                  <span className={s.tag}>
+                    <span className={s.chipDot} data-tone={kind === "preference" ? undefined : TONES[kind]} aria-hidden="true" />
+                    {copy.rules.kinds[kind] ?? kind}
+                    {on ? "" : ` · ${copy.rules.off}`}
+                  </span>
+                  {clashing.has(r.id) && <span className={c.error}>{copy.rules.clash}</span>}
+                </div>
+                <button
+                  type="button"
+                  className={c.small}
+                  aria-expanded={isOpen}
+                  aria-label={isOpen ? copy.rules.closeRule(r.text) : copy.rules.openRule(r.text)}
+                  onClick={() => { setOpened(isOpen ? undefined : r.id); }}
+                >
+                  {isOpen ? common.close : common.open}
+                </button>
               </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={r.enabled}
-                aria-label={copy.rules.use(r.text)}
-                aria-disabled={busy || undefined}
-                className={c.switchTrack}
-                onClick={() => { if (!busy) void set.run({ rule: { ...bare(r), enabled: !r.enabled } }); }}
-              >
-                <span className={c.switchKnob} />
-              </button>
-            </div>
-            <div className={c.buttons}>
-              <button
-                type="button"
-                className={c.quiet}
-                aria-label={copy.rules.remove(r.text)}
-                aria-disabled={busy || undefined}
-                onClick={() => { if (!busy) void remove.run({ id: r.id }); }}
-              >
-                {copy.rules.removeShort}
-              </button>
-            </div>
-          </li>
-        ))}
+              {isOpen && (
+                <div className={c.fold}>
+                  <Chips
+                    label={copy.rules.when}
+                    chips={KINDS}
+                    value={kind === "preference" ? undefined : kind}
+                    disabled={set.busy}
+                    onChange={(k) => { void set.run({ rule: whole(r, { category: k }) }); }}
+                  />
+                  <div className={c.buttons}>
+                    <button type="button" className={c.small} aria-disabled={set.busy || undefined} onClick={() => { if (!set.busy) void set.run({ rule: whole(r, { enabled: !on }) }); }}>
+                      {on ? copy.rules.turnOff : copy.rules.turnOn}
+                    </button>
+                    <button
+                      type="button"
+                      className={c.quiet}
+                      aria-label={copy.rules.remove(r.text)}
+                      aria-disabled={remove.busy || undefined}
+                      onClick={() => { if (!remove.busy) void remove.run({ id: r.id }); }}
+                    >
+                      {copy.rules.removeShort}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </li>
+          );
+        })}
       </ul>
       <Said outcome={set.outcome} onAgain={set.again} />
       <Said outcome={remove.outcome} onAgain={remove.again} />
@@ -96,10 +122,13 @@ function AddRule() {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
   const [kind, setKind] = useState<RuleKind>("ask");
+  // The new rule's id, named once: Check and Add send the same rule (Core refuses one without).
+  const [id, setId] = useState(newRuleId);
   const preview = useRulePreview();
   const add = useChange("constitution.set", REREAD);
   const words = text.trim();
   const p = preview.state;
+  const rule: RuleIn = { id, text: words, category: kind, enabled: true };
   return (
     <>
       <div className={c.buttons}>
@@ -123,13 +152,13 @@ function AddRule() {
             />
           </label>
           <p className={c.subhead}>{copy.rules.when}</p>
-          <Steps label={copy.rules.when} steps={KINDS} value={kind} onChange={(k) => { setKind(k); preview.reset(); }} />
+          <Chips label={copy.rules.when} chips={KINDS} value={kind} onChange={(k) => { setKind(k); preview.reset(); }} />
           <div className={c.buttons}>
             <button
               type="button"
               className={c.small}
               aria-disabled={!words || p?.kind === "checking" || undefined}
-              onClick={() => { if (words && p?.kind !== "checking") void preview.check(words, kind); }}
+              onClick={() => { if (words && p?.kind !== "checking") void preview.check(rule); }}
             >
               {copy.rules.check}
             </button>
@@ -139,9 +168,10 @@ function AddRule() {
               aria-disabled={!words || add.busy || undefined}
               onClick={() => {
                 if (!words || add.busy) return;
-                void add.run({ rule: { id: newRuleId(), text: words, category: kind, enabled: true } }).then((r) => {
+                void add.run({ rule }).then((r) => {
                   if (r && !r.needs_approval) {
                     setText("");
+                    setId(newRuleId());
                     preview.reset();
                   }
                 });
@@ -154,7 +184,7 @@ function AddRule() {
           {p?.kind === "error" && <p className={c.error} role="status">{p.why}</p>}
           {p?.kind === "done" && (
             <div className={c.itemText} role="status">
-              {p.conflicts.length === 0 ? <p className={c.good}>{copy.rules.noConflicts}</p> : p.conflicts.map((why) => <p key={why} className={c.error}>{why}</p>)}
+              {p.conflicts.length === 0 ? <p className={c.good}>{copy.rules.noConflicts}</p> : p.conflicts.map((why, i) => <p key={`${String(i)}:${why}`} className={c.error}>{why}</p>)}
               <p className={c.hint}>{copy.rules.order}</p>
             </div>
           )}

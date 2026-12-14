@@ -38,20 +38,28 @@ export function ModesSection({ open, onToggle }: { open: boolean; onToggle: () =
 }
 
 function Modes({ mode, bots }: { mode: string; bots: PolicyBot[] }) {
-  const [choice, setChoice] = useState(mode);
+  const [picked, setPicked] = useState<string | undefined>(undefined);
   const [each, setEach] = useState(false);
   const change = useChange("policy.mode.set", REREAD);
+  // While a change waits for your OK the ladder shows what was asked and can't move; otherwise it
+  // follows Core's step until you move it (review fix: never re-apply a step Core no longer has).
+  const asked = change.busy && change.pending && !change.pending.bot_id ? change.pending.mode : undefined;
+  const choice = asked ?? picked ?? mode;
   const example = copy.modes.examples[choice];
+  const same = choice === mode;
   return (
     <>
-      <Steps label={copy.titles.modes} steps={STEPS} value={choice} onChange={(id) => { setChoice(id); change.clear(); }} />
+      <Steps label={copy.titles.modes} steps={STEPS} value={choice} disabled={change.busy} onChange={(id) => { if (!change.busy) setPicked(id); }} />
       {example && <p className={s.example}>{example}</p>}
       <div className={c.buttons}>
         <button
           type="button"
           className={c.primary}
-          aria-disabled={change.busy || undefined}
-          onClick={() => { if (!change.busy) void change.run({ mode: choice }); }}
+          aria-disabled={change.busy || same || undefined}
+          onClick={() => {
+            if (change.busy || same) return;
+            void change.run({ mode: choice }).then(() => { setPicked(undefined); });
+          }}
         >
           {copy.modes.use}
         </button>

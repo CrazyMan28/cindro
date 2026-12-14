@@ -191,6 +191,16 @@ export interface SecurityChange {
   expiresAt?: number;
   /** When it was applied or failed (this app's clock). */
   settledAt?: number;
+  /** The change's params, so Safety can ask again after a section reopens (P06). */
+  params?: unknown;
+  /** When Core held it (this app's clock): the ask runs out this long after, if Core never said when. */
+  startedAt?: number;
+  /** Allowed with no apply_error: done on a phone, which never gets configuration_applied. */
+  allowed?: true;
+  /** Core applied it but couldn't keep its receipt: check the real configuration before retrying. */
+  receiptError?: string;
+  /** The person has seen how it ended (Safety stops showing it). */
+  seen?: true;
 }
 
 export interface AppState {
@@ -537,7 +547,7 @@ function toQuestion(d: unknown, at: number, prev?: Question): Question | undefin
  * An approval is over: it leaves the pending slice and is kept as a receipt (S06), with the
  * question this app saw (or "" when it never saw the ask). A withdrawal is `cancelled` by `policy`.
  */
-function resolveApproval(st: AppState, id: string, decision: string, by: string, sessionId: string | undefined, at: number): AppState {
+function resolveApproval(st: AppState, id: string, decision: string, by: string, sessionId: string | undefined, at: number, applyError?: string): AppState {
   const prev = st.approvals[id];
   const receipt: Resolved = {
     approval_id: id,
@@ -549,7 +559,7 @@ function resolveApproval(st: AppState, id: string, decision: string, by: string,
     seenAt: prev?.seenAt ?? at,
   };
   const out = slice(st, "resolved", put(st.resolved, id, receipt));
-  return securityResolved(slice(out, "approvals", drop(out.approvals, id)), id, decision, at);
+  return securityResolved(slice(out, "approvals", drop(out.approvals, id)), id, decision, applyError, at);
 }
 
 /** A question is over (answered here or elsewhere, replaced, gone): kept so its card can say so. */
@@ -681,14 +691,23 @@ function callsList(st: AppState, result: unknown, at: number): AppState {
  * path says state:"awaiting_authorization" (ControlServerSecurityApproval.cpp); install and
  * workspace approvals also say needs_approval but never get security.configuration_applied.
  */
-function authorityWait(st: AppState, method: string, result: unknown): SecurityChange | undefined {
-  if (!isObj(result) || result.needs_approval !== true || result.state !== "awaiting_authorization") return undefined;
+function authorityWait(st: AppState, method: string, params: unknown, result: unknown, at: number): SecurityChange | undefined {
+  if (!isObj(result)) return undefined;
   const id = str(result.approval_id);
   if (!id) return undefined;
-  const w: SecurityChange = { approval_id: id, method, state: "awaiting" };
+  // Turning the Safety reviewer on answers only an ask id (P06): it waits for the OK like a held change.
+  const promote = method === "judge.promote";
+  if (!promote && (result.needs_approval !== true || result.state !== "awaiting_authorization")) return undefined;
+  const prev = st.security[id];
+  // The OK (or its end) can arrive before Core's reply: what it said is kept.
+  if (prev && prev.state !== "awaiting") return { ...prev, method: prev.method || method, params, startedAt: at };
+  const w: SecurityChange = { ...prev, approval_id: id, method, state: "awaiting", params, startedAt: at };
   if (result.card !== undefined) w.card = result.card;
   const expiresAt = st.approvals[id]?.expiresAt;
   if (expiresAt !== undefined) w.expiresAt = expiresAt;
+  const done = st.resolved[id];
+  if (done && !done.decision.startsWith("allow")) return { ...w, state: "failed", error: done.decision, settledAt: done.at };
+  if (done) w.allowed = true;
   return w;
 }
 
@@ -699,10 +718,18 @@ function securityExpiry(st: AppState, a: Approval): AppState {
   return slice(st, "security", put(st.security, a.approval_id, { ...w, expiresAt: a.expiresAt }));
 }
 
-/** A deny, expiry or cancel ends a wait: Core sends no configuration_applied for those. */
-function securityResolved(st: AppState, id: string, decision: string | undefined, at: number): AppState {
+/**
+ * A deny, expiry or cancel ends a wait: Core sends no configuration_applied for those. An allow
+ * whose change failed carries `apply_error`; a clean allow is marked, as a phone gets no
+ * configuration_applied and ends there.
+ */
+function securityResolved(st: AppState, id: string, decision: string | undefined, applyError: string | undefined, at: number): AppState {
   const w = st.security[id];
-  if (!w || w.state !== "awaiting" || decision === undefined || decision === "allow") return st;
+  if (!w || w.state !== "awaiting" || decision === undefined) return st;
+  if (decision === "allow") {
+    if (applyError) return slice(st, "security", put(st.security, id, { ...w, state: "failed", error: applyError, settledAt: at }));
+    return w.allowed ? st : slice(st, "security", put(st.security, id, { ...w, allowed: true }));
+  }
   return slice(st, "security", put(st.security, id, { ...w, state: "failed", error: decision, settledAt: at }));
 }
 
@@ -714,7 +741,16 @@ function securityApplied(st: AppState, d: Obj, at: number): AppState {
   const next: SecurityChange = { ...(prev ?? { approval_id: id, method: str(d.method) ?? "" }), state: ok ? "applied" : "failed", settledAt: at };
   const error = str(d.error);
   if (!ok && error) next.error = error;
+  const receipt = str(d.receipt_error);
+  if (receipt) next.receiptError = receipt;
   return slice(st, "security", put(st.security, id, next));
+}
+
+/** The person has seen how a change ended; returns `st` when there is nothing to mark. */
+export function securitySeen(st: AppState, id: string): AppState {
+  const w = st.security[id];
+  if (!w || w.seen) return st;
+  return slice(st, "security", put(st.security, id, { ...w, seen: true }));
 }
 
 // ── the reducer ──────────────────────────────────────────────────────────────
@@ -735,7 +771,7 @@ function onEvent(st: AppState, e: CoreEvent, at: number): AppState {
     }
     case "approval.resolved": {
       const id = str(d.approval_id);
-      return id ? resolveApproval(st, id, str(d.decision) ?? "", str(d.by_device) ?? "", str(d.session_id), at) : st;
+      return id ? resolveApproval(st, id, str(d.decision) ?? "", str(d.by_device) ?? "", str(d.session_id), at, str(d.apply_error)) : st;
     }
     case "question.asked": {
       const q = toQuestion(d, at);
@@ -793,7 +829,7 @@ function onResult(st: AppState, method: string, params: unknown, result: unknown
     case "phone.calls.list":
       return callsList(st, result, at);
     default: {
-      const wait = authorityWait(st, method, result);
+      const wait = authorityWait(st, method, params, result, at);
       return wait ? slice(st, "security", put(st.security, wait.approval_id, wait)) : st;
     }
   }
@@ -835,6 +871,8 @@ export interface AppStore {
   applyResult(method: string, params: unknown, result: unknown): void;
   /** Start taking a link's events; returns the stop function. */
   attach(link: { onEvent(fn: (e: CoreEvent) => void): () => void }): () => void;
+  /** The person has seen how a held change ended (P06). */
+  seenSecurity(id: string): void;
 }
 
 export function createAppStore(opts: { now?: () => number } = {}): StoreApi<AppStore> {
@@ -853,5 +891,10 @@ export function createAppStore(opts: { now?: () => number } = {}): StoreApi<AppS
       link.onEvent((event) => {
         get().ingest({ type: "event", event, at: now() });
       }),
+    seenSecurity: (id) => {
+      const prev = get().data;
+      const data = securitySeen(prev, id);
+      if (data !== prev) set({ data });
+    },
   }));
 }

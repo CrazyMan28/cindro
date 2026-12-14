@@ -10,11 +10,12 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { safety as copy, settings as settingsCopy } from "../copy/strings";
 import { CoreError } from "../protocol/contractA/errors";
-import type { RuleKind } from "../protocol/contractA/methods/safety";
+import { type HouseRule, type JudgeStatus, RULE_OUTPUT_ONLY, type RuleIn, type RuleKind } from "../protocol/contractA/methods/safety";
 import type { MethodName, ParamsOf, ResultOf } from "../protocol/contractA/registry";
 import { qk } from "../query/keys";
 import { useCoreQuery } from "./coreQuery";
 import { refusal } from "./howitworks";
+import type { AppState, SecurityChange } from "../store/ingest";
 import { useAppData, useServices } from "./services";
 
 type Obj = Record<string, unknown>;
@@ -58,17 +59,11 @@ export function useRecord(on: boolean) {
   return useCoreQuery(qk.record(), (l) => l.call("audit.list", { limit: 50 }), { when: on }).data;
 }
 
-/** The Safety reviewer's state; read every 2 s while its check runs (no event). */
+const checking = (j: JudgeStatus | undefined): boolean => j?.state === "evaluating" || j?.evaluation_state === "running";
+
+/** The Safety reviewer's state; read every 2 s while its check runs (no event), and only while connected. */
 export function useReviewer() {
-  const q = useCoreQuery(qk.judge(), (l) => l.call("judge.status", {}));
-  const running = q.data?.state === "evaluating" || q.data?.evaluation_state === "running";
-  const { refetch } = q;
-  useEffect(() => {
-    if (!running) return;
-    const t = setInterval(() => void refetch(), CHECK_POLL_MS);
-    return () => { clearInterval(t); };
-  }, [running, refetch]);
-  return q.data;
+  return useCoreQuery(qk.judge(), (l) => l.call("judge.status", {}), { refetchInterval: (j) => (checking(j) ? CHECK_POLL_MS : false) }).data;
 }
 
 export interface StandingOk {
@@ -116,7 +111,7 @@ export type Outcome =
   | { kind: "idle" }
   | { kind: "saving" }
   | { kind: "waiting"; id: string }
-  | { kind: "saved" }
+  | { kind: "saved"; receipt?: true }
   | { kind: "saidNo" }
   | { kind: "withdrawn" }
   | { kind: "ranOut" }
@@ -132,7 +127,7 @@ export function outcomeWords(o: Outcome): string | undefined {
     case "waiting":
       return copy.waiting;
     case "saved":
-      return copy.saved;
+      return o.receipt ? copy.savedCheck : copy.saved;
     case "saidNo":
       return copy.saidNo;
     case "withdrawn":
@@ -153,108 +148,145 @@ export interface Change<M extends MethodName> {
   again: () => void;
   /** The last answer Core gave, when it applied at once. */
   result: ResultOf<M> | undefined;
+  /** Forgets how the last change ended; a change still waiting for your OK is kept. */
   clear: () => void;
+  /** The params of the change waiting for your OK (or how it ended), so the screen can show what was asked. */
+  pending: ParamsOf<M> | undefined;
 }
 
-/** The ask's id when Core held the change (or, for `judge.promote`, always: turning on is an ask). */
-const heldId = (method: MethodName, r: unknown): string | undefined => {
-  const o = (r ?? {}) as Obj;
-  const id = typeof o.approval_id === "string" && o.approval_id ? o.approval_id : undefined;
-  const held = o.needs_approval === true || o.state === "needs_approval" || o.state === "awaiting_authorization" || method === "judge.promote";
-  return held ? id : undefined;
-};
+/** The newest held change of `method` the person hasn't seen end: one wait per kind of change. */
+function latestWait(st: AppState, method: string): SecurityChange | undefined {
+  let out: SecurityChange | undefined;
+  for (const w of Object.values(st.security)) {
+    if (w.method !== method || w.seen) continue;
+    if (!out || (w.startedAt ?? 0) >= (out.startedAt ?? 0)) out = w;
+  }
+  return out;
+}
+
+/** How a held change stands, from the store (F08's security slice). */
+function waitOutcome(w: SecurityChange, ranOut: boolean): Outcome {
+  if (w.state === "applied") return w.receiptError ? { kind: "saved", receipt: true } : { kind: "saved" };
+  if (w.state === "awaiting") {
+    // A phone gets no configuration_applied: a clean allow is the end there.
+    if (w.allowed) return { kind: "saved" };
+    return ranOut ? { kind: "ranOut" } : { kind: "waiting", id: w.approval_id };
+  }
+  const e = (w.error ?? "").toLowerCase();
+  if (e === "cancelled" || e === "canceled") return { kind: "withdrawn" };
+  if (e === "expired") return { kind: "ranOut" };
+  if (e.startsWith("den") || e.startsWith("reject")) return { kind: "saidNo" };
+  return { kind: "failed", why: copy.notChanged(w.error ?? ""), code: "" };
+}
 
 /**
  * One security change: says Saving…, then Saved, or waits for your OK and says how the ask ended.
- * `reread` are the queries read again once it applies. `holdMs` is how long Core keeps the ask.
+ * `reread` are the queries read again once it applies. `holdMs` is how long Core keeps the ask
+ * when its approval never said.
+ *
+ * A held change lives in the app's store by its ask id (P06 review fixes), not in this hook: the
+ * store hears every event from the start, so an OK that lands before Core's reply, or while the
+ * section is closed, is never missed. Every use of the same method shows the same wait, so a
+ * second ask can't pile up on the first; a section that opens again picks the wait back up.
  */
 export function useChange<M extends MethodName>(method: M, reread: readonly Key[], holdMs = HOLD_MS): Change<M> {
   const { link, app } = useServices();
   const client = useQueryClient();
-  const [outcome, setOutcome] = useState<Outcome>({ kind: "idle" });
+  const [local, setLocal] = useState<Outcome>({ kind: "idle" });
+  const [mine, setMine] = useState<string | undefined>(undefined);
+  const [ranOutId, setRanOutId] = useState<string | undefined>(undefined);
   const [result, setResult] = useState<ResultOf<M> | undefined>(undefined);
   const last = useRef<ParamsOf<M> | undefined>(undefined);
   const keys = useRef(reread);
   useEffect(() => {
     keys.current = reread;
   }, [reread]);
+  const wait = useAppData((st) => (mine ? st.security[mine] : latestWait(st, method)));
+
+  let outcome: Outcome = local;
+  if (local.kind === "idle" && wait) outcome = waitOutcome(wait, ranOutId === wait.approval_id);
+  else if (local.kind === "idle" && mine) outcome = { kind: "waiting", id: mine };
+
+  // Core erases an expired ask without an event: the wait ends at its approval's expiry.
   const waitingId = outcome.kind === "waiting" ? outcome.id : undefined;
-  const expiresAt = useAppData((st) => (waitingId ? st.approvals[waitingId]?.expiresAt : undefined));
+  const end = waitingId && wait ? (wait.expiresAt ?? (wait.startedAt ?? 0) + holdMs) : undefined;
+  useEffect(() => {
+    if (!waitingId || end === undefined) return;
+    const t = setTimeout(() => { setRanOutId(waitingId); }, Math.max(0, end - Date.now()));
+    return () => { clearTimeout(t); };
+  }, [waitingId, end]);
+
+  // Once a held change lands, what it changed is read again (once per ask).
+  const landed = outcome.kind === "saved" && wait && local.kind === "idle" ? wait.approval_id : undefined;
+  const reread_ = useRef(new Set<string>());
+  useEffect(() => {
+    if (!landed || reread_.current.has(landed)) return;
+    reread_.current.add(landed);
+    for (const k of keys.current) void client.invalidateQueries({ queryKey: k });
+  }, [landed, client]);
 
   const readAgain = useCallback(() => {
     for (const k of keys.current) void client.invalidateQueries({ queryKey: k });
   }, [client]);
 
-  // How a held change ends.
-  useEffect(() => {
-    if (!link || !waitingId) return;
-    return link.onEvent((e) => {
-      const d = (e.data ?? {}) as Obj;
-      if (d.approval_id !== waitingId) return;
-      if (e.event === "security.configuration_applied") {
-        if (d.ok === true) {
-          setOutcome({ kind: "saved" });
-          readAgain();
-        } else setOutcome({ kind: "failed", why: copy.notChanged(typeof d.error === "string" ? d.error : ""), code: "" });
-        return;
-      }
-      if (e.event !== "approval.resolved") return;
-      const decision = typeof d.decision === "string" ? d.decision.toLowerCase() : "";
-      const applyError = typeof d.apply_error === "string" ? d.apply_error : "";
-      if (decision.startsWith("allow") || decision.startsWith("approve")) {
-        if (applyError) setOutcome({ kind: "failed", why: copy.notChanged(applyError), code: "" });
-        else {
-          setOutcome({ kind: "saved" });
-          readAgain();
-        }
-      } else if (decision === "cancelled" || decision === "canceled") setOutcome({ kind: "withdrawn" });
-      else if (decision === "expired") setOutcome({ kind: "ranOut" });
-      else setOutcome({ kind: "saidNo" });
-    });
-  }, [link, waitingId, readAgain]);
-
-  // Core erases an expired ask without an event.
-  const startedAt = useRef(0);
-  useEffect(() => {
-    if (!waitingId) return;
-    const end = expiresAt ?? startedAt.current + holdMs;
-    const t = setTimeout(() => { setOutcome((o) => (o.kind === "waiting" && o.id === waitingId ? { kind: "ranOut" } : o)); }, Math.max(0, end - Date.now()));
-    return () => { clearTimeout(t); };
-  }, [waitingId, expiresAt, holdMs]);
+  /** Marks the wait on show as seen, so it stops showing once something new starts or it is cleared. */
+  const seeShown = useCallback(() => {
+    const st = app.getState();
+    const w = mine ? st.data.security[mine] : latestWait(st.data, method);
+    if (w && w.state !== "awaiting") st.seenSecurity(w.approval_id);
+    else if (w?.allowed) st.seenSecurity(w.approval_id);
+  }, [app, mine, method]);
 
   const run = useCallback(
     async (params: ParamsOf<M>): Promise<ResultOf<M> | undefined> => {
       if (!link) return undefined;
       last.current = params;
-      setOutcome({ kind: "saving" });
+      seeShown();
+      setMine(undefined);
+      setRanOutId(undefined);
+      setLocal({ kind: "saving" });
       setResult(undefined);
       try {
         const r = await link.call(method, params);
         app.getState().applyResult(method, params, r);
-        const id = heldId(method, r);
-        if (id) {
-          startedAt.current = Date.now();
-          setOutcome({ kind: "waiting", id });
+        const o = (r ?? {}) as Obj;
+        const askId = typeof o.approval_id === "string" && o.approval_id ? o.approval_id : undefined;
+        const held = o.needs_approval === true || o.state === "needs_approval" || o.state === "awaiting_authorization" || method === "judge.promote";
+        if (held && askId) {
+          setMine(askId);
+          setLocal({ kind: "idle" });
+          return r;
+        }
+        if (held) {
+          // Held, but with nothing to OK: never claim it saved.
+          setLocal({ kind: "failed", why: copy.notChanged(copy.noAsk), code: "" });
           return r;
         }
         setResult(r);
-        setOutcome({ kind: "saved" });
+        setLocal({ kind: "saved" });
         readAgain();
         return r;
       } catch (e) {
-        setOutcome({ kind: "failed", why: refusal(e), code: e instanceof CoreError ? e.code : "" });
+        setLocal({ kind: "failed", why: refusal(e), code: e instanceof CoreError ? e.code : "" });
         return undefined;
       }
     },
-    [link, app, method, readAgain],
+    [link, app, method, readAgain, seeShown],
   );
+  const pending = (wait?.params ?? undefined) as ParamsOf<M> | undefined;
   const again = useCallback(() => {
-    if (last.current !== undefined) void run(last.current);
-  }, [run]);
+    const params = last.current ?? pending;
+    if (params !== undefined) void run(params);
+  }, [run, pending]);
+  const busy = outcome.kind === "saving" || outcome.kind === "waiting";
   const clear = useCallback(() => {
-    setOutcome({ kind: "idle" });
-  }, []);
-  return { outcome, busy: outcome.kind === "saving" || outcome.kind === "waiting", run, again, result, clear };
+    if (busy) return;
+    seeShown();
+    setMine(undefined);
+    setRanOutId(undefined);
+    setLocal({ kind: "idle" });
+  }, [busy, seeShown]);
+  return { outcome, busy, run, again, result, clear, pending };
 }
 
 /** The Safety reviewer's Test: Core answers once the reviewer has looked at a sample step. */
@@ -356,11 +388,11 @@ export function useRulePreview() {
   const { link } = useServices();
   const [state, setState] = useState<{ kind: "checking" } | { kind: "done"; conflicts: string[] } | { kind: "error"; why: string } | undefined>(undefined);
   const check = useCallback(
-    async (text: string, category: RuleKind) => {
+    async (rule: RuleIn) => {
       if (!link) return;
       setState({ kind: "checking" });
       try {
-        const r = await link.call("constitution.preview", { rule: { text, category } });
+        const r = await link.call("constitution.preview", { rule });
         setState({ kind: "done", conflicts: r.conflicts.map((x) => x.reason).filter(Boolean) });
       } catch (e) {
         setState({ kind: "error", why: refusal(e) });
@@ -376,3 +408,16 @@ export function useRulePreview() {
 
 /** A new rule's id: Core keeps whatever id it is given (≤128 characters). */
 export const newRuleId = (): string => `r-${Date.now().toString(36)}`;
+
+/** What a rule does: its category, else its legacy kind (hard is Never allow; preference is left to the Safety reviewer). */
+export const kindOf = (r: HouseRule): RuleKind | "preference" => r.category ?? (r.kind === "hard" ? "deny" : "preference");
+
+/**
+ * Core's rule as it listed it, without what Core adds to a listing, with `change` applied. Core
+ * replaces a rule by id, so anything left out would be lost (its bot, scope, expiry, exceptions).
+ */
+export function whole(r: HouseRule, change: Partial<RuleIn>): RuleIn {
+  const gone: ReadonlySet<string> = new Set(RULE_OUTPUT_ONLY);
+  const kept = Object.fromEntries(Object.entries(r).filter(([k]) => !gone.has(k))) as RuleIn;
+  return { ...kept, ...change };
+}

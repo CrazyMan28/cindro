@@ -157,7 +157,7 @@ describe("House rules are sent whole", () => {
     fireEvent.click(within(row).getByRole("button", { name: `Open ${SCOPED.text}` }));
     fireEvent.click(await within(row).findByRole("button", { name: "Turn off" }));
     await waitFor(() => { expect(sent(c, "constitution.set")).toHaveLength(1); });
-    const { compiled: _c, enforcement: _e, indirect_actions_require_review: _i, interpretation: _n, ...rule } = SCOPED;
+    const rule = Object.fromEntries(Object.entries(SCOPED).filter(([k]) => !["compiled", "enforcement", "indirect_actions_require_review", "interpretation"].includes(k)));
     expect(sent(c, "constitution.set")[0]).toEqual({ rule: { ...rule, enabled: false } });
   });
 
@@ -222,8 +222,8 @@ describe("Safety reviewer set up", () => {
     c.handle("judge.profile.set", () => ({ ...JUDGE_OFF, state: "inactive", ok: true }));
     const { panel } = await openSafety(c);
     const r = await open(panel, "Safety reviewer");
-    const change = within(r).queryByRole("button", { name: "Change the Safety reviewer's brain" });
-    if (change) fireEvent.click(change);
+    expect(await within(r).findByText("Claude · claude-haiku-4-5")).toBeInTheDocument();
+    fireEvent.click(within(r).getByRole("button", { name: "Change the Safety reviewer's brain" }));
     expect(await within(r).findByRole("combobox", { name: "Service" })).toHaveValue("claude");
     const model = within(r).getByRole("textbox", { name: "Model" });
     expect(model).toHaveValue("claude-haiku-4-5");
