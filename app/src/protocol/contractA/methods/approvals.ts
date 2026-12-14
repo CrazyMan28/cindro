@@ -41,7 +41,8 @@ export const recoveryPinStatus = defineMethod(
       set: z.boolean(),
       locked_until: z.number().default(0),
       usable: z.boolean().default(true),
-      approval_phones: z.array(z.string()).default([]),
+      // Core lists each enrolled phone as `{device_id, biometric, enrolled_at, …}`; older builds sent ids.
+      approval_phones: z.array(z.union([z.string(), z.object({ device_id: z.string().default("") }).loose()])).default([]),
     })
     .loose(),
 );

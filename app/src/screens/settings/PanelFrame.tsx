@@ -1,6 +1,7 @@
 /**
  * A tile's panel, in place under the tiles (S12): its rows from the registry, host-only rows hidden
- * on a client or a phone with one note (X8), the computer toggle (X5), and Ask Cindro instead.
+ * on a client or a phone with one note (X8), the computer toggle (X5), Safety's sections (P06), and
+ * Ask Cindro instead.
  */
 import { useEffect, useId, useRef } from "react";
 import { settings as copy, shell } from "../../copy/strings";
@@ -12,6 +13,7 @@ import { HostOnlyNote } from "../../ui/HostOnlyNote";
 import { Toggle3 } from "../../ui/Toggle3";
 import { rowLabel, SETTINGS_ROWS, visibleRows, type SettingsRow } from "./registry";
 import { ConnectedPanel } from "./connected/ConnectedPanel";
+import { SafetyPanel } from "./safety/SafetyPanel";
 import { YouPanel } from "./you/YouPanel";
 import * as s from "./settings.css";
 
@@ -38,6 +40,21 @@ export function PanelFrame({ tile, focusRow }: { tile: Sheet; focusRow?: string 
   const { hidden } = visible;
   const rows = visible.rows.filter((r) => !r.section);
   const title = shell.sheetTiles[tile].title;
+  const rowList = rows.length > 0 && (
+    <ul className={s.rows}>
+      {rows.map((r) =>
+        r.toggle === "computer" ? (
+          <ComputerRow key={r.id} row={r} />
+        ) : (
+          <li key={r.id}>
+            <button type="button" className={s.row} data-row={r.id} onClick={() => { ask(rowLabel(r)); }}>
+              {rowLabel(r)}
+            </button>
+          </li>
+        ),
+      )}
+    </ul>
+  );
 
   useEffect(() => {
     if (!focusRow) return;
@@ -51,21 +68,9 @@ export function PanelFrame({ tile, focusRow }: { tile: Sheet; focusRow?: string 
       {tile === "about" && version && <p className={s.note}>{copy.aboutCore(version)}</p>}
       {tile === "you" && <YouPanel />}
       {tile === "connected" && <ConnectedPanel />}
-      {rows.length > 0 && (
-        <ul className={s.rows}>
-          {rows.map((r) =>
-            r.toggle === "computer" ? (
-              <ComputerRow key={r.id} row={r} />
-            ) : (
-              <li key={r.id}>
-                <button type="button" className={s.row} data-row={r.id} onClick={() => { ask(rowLabel(r)); }}>
-                  {rowLabel(r)}
-                </button>
-              </li>
-            ),
-          )}
-        </ul>
-      )}
+      {rowList}
+      {/* Safety leads with Use of this PC, then its sections (P06). */}
+      {tile === "safety" && <SafetyPanel />}
       {hidden > 0 && <HostOnlyNote />}
       <div className={s.foot}>
         <AskCindro panel={title} onAsk={() => { ask(title); }} />

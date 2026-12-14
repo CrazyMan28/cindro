@@ -17,3 +17,4 @@ import "./connected";
 import "./devices";
 import "./folders";
 import "./machines";
+import "./safety";

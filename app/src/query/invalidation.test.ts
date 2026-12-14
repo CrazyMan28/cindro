@@ -12,7 +12,7 @@ import { qk } from "./keys";
 describe("event → query keys", () => {
   it.each([
     ["devices.changed", [qk.devices()]],
-    ["policy.changed", [qk.policy()]],
+    ["policy.changed", [qk.policy(), qk.safety()]],
     ["models.changed", [qk.models()]],
     ["memory.changed", [qk.memory()]],
     ["bots.changed", [qk.bots()]],

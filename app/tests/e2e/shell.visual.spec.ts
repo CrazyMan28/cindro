@@ -56,6 +56,18 @@ for (const theme of ["dark", "light"] as const) {
     await expect(page).toHaveScreenshot(`shell-${theme}-expanded-sheet-connected.png`);
   });
 
+  // P06: Safety leads with Use of this PC, then eight sections that open short.
+  test(`shell ${theme} expanded, Cindro sheet on Safety`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.goto(`/home?theme=${theme}&sheet=safety`);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    const sheet = page.getByRole("dialog", { name: "Cindro" });
+    await expect(sheet.getByRole("region", { name: "Activity record" })).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    await expect(page).toHaveScreenshot(`shell-${theme}-expanded-sheet-safety.png`);
+  });
+
   test(`shell ${theme} expanded, Settings search`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.emulateMedia({ reducedMotion: "reduce" });

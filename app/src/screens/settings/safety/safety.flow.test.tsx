@@ -61,7 +61,7 @@ describe("Safety check", () => {
     expect(within(r).getByText(REVIEWER_ISSUE.detail)).toBeInTheDocument();
     fireEvent.click(within(r).getByRole("button", { name: "Set up the Safety reviewer" }));
     const reviewer = await region(panel, "Safety reviewer");
-    expect(within(reviewer).getByRole("button", { name: "Open Safety reviewer" })).toHaveAttribute("aria-expanded", "true");
+    expect(within(reviewer).getByRole("button", { name: "Close Safety reviewer" })).toHaveAttribute("aria-expanded", "true");
     expect(await within(reviewer).findByRole("combobox", { name: "Service" })).toBeInTheDocument();
   });
 
@@ -210,8 +210,8 @@ describe("Safety reviewer", () => {
     const { panel } = await openSafety(c);
     const r = await open(panel, "Safety reviewer");
     fireEvent.click(await within(r).findByRole("button", { name: "Test" }));
-    expect(await within(r).findByText("Asking the reviewer…")).toBeInTheDocument();
-    expect(within(r).getByRole("button", { name: "Test" })).toBeDisabled();
+    expect(await within(r).findByText("Asking the Safety reviewer…")).toBeInTheDocument();
+    expect(within(r).getByRole("button", { name: "Test" })).toHaveAttribute("aria-disabled", "true");
     act(() => { c.settle("judge.profile.test", { ...JUDGE_OFF, state: "inactive", verdict: { verdict: "allow", reason: "Reading mail is fine.", valid: true } }); });
     expect(await within(r).findByText("It said: go ahead. Reading mail is fine.")).toBeInTheDocument();
   });
@@ -327,7 +327,7 @@ describe("Standing OKs", () => {
     expect(items[0]).toHaveTextContent(/^Cindro may calendar\.event\.create on calendar:primary until /);
     expect(items[1]).toHaveTextContent("Scout may always use gmail.read");
     expect(within(r).queryByText(/files/)).toBeNull();
-    expect(within(r).getByText("Choose Always on an approval to add one.")).toBeInTheDocument();
+    expect(within(r).getByText("Choose Always when a bot asks for your OK to add one.")).toBeInTheDocument();
     fireEvent.click(within(items[0] as HTMLElement).getByRole("button", { name: "Revoke" }));
     await waitFor(() => { expect(sent(c, "grants.revoke")).toEqual([{ id: "g1" }]); });
     fireEvent.click(within(items[1] as HTMLElement).getByRole("button", { name: "Revoke" }));
@@ -387,7 +387,7 @@ describe("Activity record", () => {
     const r = await open(panel, "Activity record");
     const look = await within(r).findByRole("list", { name: "Things to look at" });
     expect(within(look).getByText(INCIDENT.summary)).toBeInTheDocument();
-    const latest = within(r).getByRole("list", { name: "Latest" });
+    const latest = await within(r).findByRole("list", { name: "Latest" });
     expect(within(latest).getByText("Sent mail to Dana")).toBeInTheDocument();
     fireEvent.click(within(r).getByRole("button", { name: "Check the record" }));
     await waitFor(() => { expect(sent(c, "audit.verify")).toEqual([{}]); });

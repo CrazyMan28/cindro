@@ -15,7 +15,7 @@ import { qk, type QueryKeyName } from "./keys";
 export const INVALIDATION: Readonly<Record<string, readonly QueryKeyName[]>> = {
   "bots.changed": ["bots"],
   "devices.changed": ["devices"],
-  "policy.changed": ["policy"],
+  "policy.changed": ["policy", "safety"],
   "models.changed": ["models"],
   "memory.changed": ["memory"],
   "notes.changed": ["notes"],
@@ -31,7 +31,7 @@ export const INVALIDATION: Readonly<Record<string, readonly QueryKeyName[]>> = {
   "coding.changed": ["coding"],
   "desktop.changed": ["desktop"],
   "onboarding.changed": ["onboarding"],
-  "security.configuration_applied": ["coreSettings", "connected"],
+  "security.configuration_applied": ["coreSettings", "connected", "policy", "safety"],
   "auth.health": ["auth"],
   "phone.calls.settings.changed": ["phoneSettings"],
   "phone.call.changed": ["calls"],

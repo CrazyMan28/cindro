@@ -48,7 +48,14 @@ export const SETTINGS_ROWS: readonly SettingsRow[] = [
   { id: "machines", tile: "connected", card: null, section: true },
   { id: "vms", tile: "connected", card: null, section: true, in: "machines" },
   { id: "computer", tile: "safety", card: "permissions", toggle: "computer" },
-  { id: "botPermissions", tile: "safety", card: "bot_permission" },
+  { id: "safetyCheck", tile: "safety", card: null, section: true },
+  { id: "botPermissions", tile: "safety", card: "bot_permission", section: true },
+  { id: "reviewer", tile: "safety", card: null, section: true },
+  { id: "houseRules", tile: "safety", card: null, section: true },
+  { id: "standingOks", tile: "safety", card: null, section: true },
+  { id: "offSwitches", tile: "safety", card: null, section: true },
+  { id: "restorePoints", tile: "safety", card: null, section: true },
+  { id: "record", tile: "safety", card: null, section: true },
   { id: "accountAccess", tile: "safety", card: "connector_access" },
 ];
 
@@ -64,6 +71,13 @@ export const NO_CARD: Readonly<Record<string, string>> = {
   tools: "Core has no setup card for tool connections or add-ons (P03): adding one is a host-security change made here.",
   coding: "Core has no setup card for coding agents (P04): installing and signing in are coding.install/coding.login, made here.",
   machines: "Core has no setup card for remote machines (P05): pairing one runs an install command on that machine, made here.",
+  safetyCheck: "Core has no setup card for the Safety check (P06): it reads security.overview and each fix opens its own section here.",
+  reviewer: "Core has no setup card for the Safety reviewer (P06): choosing its brain is a held security change made here.",
+  houseRules: "House rules change through a held security change made here, or a bot's proposal you OK in chat (P06).",
+  standingOks: "Standing OKs come from choosing Always on an ask; here they are only listed and revoked (P06).",
+  offSwitches: "Off switches act at once (P06): a card would add a step to stopping something.",
+  restorePoints: "Core takes restore points itself before a write; putting one back is made here (P06).",
+  record: "The activity record is read-only (P06): checking and saving a copy need no card.",
   vms: "Core has no setup card for virtual machines (P05): they live inside a remote machine that runs Proxmox, set here.",
 };
 

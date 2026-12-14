@@ -19,6 +19,18 @@ export const qk = {
   /** Sharing on this computer (P04). */
   sharing: () => ["devices", "sharing"] as const,
   policy: () => ["policy"] as const,
+  /** Settings › Safety (P06): under `policy`, so `policy.changed` reads them again. */
+  policyMode: () => ["policy", "mode"] as const,
+  judge: () => ["policy", "judge"] as const,
+  houseRules: () => ["policy", "rules"] as const,
+  standingOks: () => ["policy", "grants"] as const,
+  /** What Safety shows of right now (P06): Safety check, Off switches, Restore points, the record. Never saved. */
+  safety: () => ["safety"] as const,
+  safetyCheck: () => ["safety", "check"] as const,
+  switches: () => ["safety", "switches"] as const,
+  restorePoints: () => ["safety", "restore"] as const,
+  incidents: () => ["safety", "incidents"] as const,
+  record: () => ["safety", "record"] as const,
   models: () => ["models"] as const,
   /** The default brain's models (`model.list`) for the / menu's Brains (S05). */
   brains: () => ["models", "list"] as const,

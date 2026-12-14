@@ -47,6 +47,9 @@ const DECIDED: Record<Root, boolean> = {
   // The Connected tile (P03): who may use an account and which tools are on must be what Core
   // says now, never a saved guess.
   connected: false,
+  // Safety (P06): Off switches, the Safety check and the activity record must be what Core says
+  // now; a saved "Everything is on" could hide a switch that is off.
+  safety: false,
   // Live subagents: a saved list would claim work Core hasn't confirmed (X9).
   agents: false,
   // Chat pages (S04): a page holds up to 60 rows of 16k characters each, too big for the
