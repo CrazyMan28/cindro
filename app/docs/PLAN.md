@@ -196,6 +196,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Tests first: one event-in/state-out test per slice from cassette fixtures; the `selectActivity` ladder table (each rung, the 30 s "Still working", needs-OK beating everything); the clock (one rAF, hidden-tab interval); event → query invalidation map; needs_approval → pending state → applied on `security.configuration_applied`; reminder dedupe (128 per fp).
 - Live test: feed a recorded live session through `ingest` and compare to the stored-state snapshot from `session.history`.
 - DoD: no component calls the network directly (lint rule `no-link-in-components`).
+- From P01 (2026-12-14): a selector for P.simple-detailed's per-screen override (`ui.prefs.screens[screen].detail` over the global `detail`), used by S04.
 - Outcome: one pure reducer, `store/ingest.ts` `ingest(state, {type:"event"|"rpc", at})`, where `at` is this app's receipt time (`Date.now()`). Slices: `sessions`, `sessionBots`, `jobs`, `approvals`, `questions`, `calls` and `security`, plus F06's `store/connection.ts`; the other ARCHITECTURE §5.1 slices come with their units (see there).
   - **One clock.** Every liveness time (a session's `lastEventAt`, `turnStartedAt`, `finishedAt`, `stoppedAt`; a job's `seenAt` and `since`; an approval's `expiresAt`; a call's `seenAt`) is a receipt time, so a skewed Core cannot fake silence. Core's `ts` stays on messages for display only. `browserClock().now` is `Date.now()`.
   - **sessions:** messages deduped by seq (Core numbers a session's events from 0, so "nothing seen" is -1); turn, thinking, tool and streaming text. Core's `tool_call` carries `call_id`, `name`, `args`, `server` only, so the tool keeps its name, receipt time and, for `start_job`, `args.title`. `final{cancelled:true}` (Stop) stamps `stoppedAt`; a plain final stamps `finishedAt` only when the turn had no error. `session.history` replays only rows past the live cursor on top of the live turn; older rows add messages by seq (the live copy wins on a duplicate, since compact history caps fields; unsequenced messages keep their place; linear time); on an equal cursor the live turn stands; when the history has caught up and `session.state` is not `running`/`starting`, the turn is over (a daemon that died mid-turn leaves no final). History rows never stamp Done or Stopped.
@@ -269,6 +270,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Tests first: the Wake timeline uses real `status.get{boot:true}` lines (FakeLink), any key skips, reduced motion becomes a fade; the Connect state machine (local silent, Windows tiles, find server list states, code entry, lend step pre-filled from the INI fake); the identity-changed block; mode chip countdown text.
 - Live test: e2e `@live` connect to a local jarvisd (silent path). Pair as a client against jarvisd's device port with a minted code (harness) → title shows latency.
 - DoD: every Connect error has an action (Open Tailscale, Retry, Pair again).
+- From P01 (2026-12-14): the Wake animation choice (`ui.prefs.boot`) under Settings › You › More (DESIGN §6.12, trimmed by BRIEF §3).
 - Build notes (written before the build):
   - **Wake** (`screens/wake/`): `timeline.ts` is pure. `wakeBeats(reduced)` gives the beats with start times from new `wake*` motion tokens (dot, two breaths, swell into the face, eyes open, blink + particle burst + glow settle, the name, the boot lines, the glide), ending in 2–4 s; reduced motion is one 300 ms `wakeFade`. `bootLines(boot)` makes plain lines only from what `status.get{boot:true}` returned ("3 bots awake", "2 devices online", "1 thing needs you"), skipping zeros and missing fields, so nothing is invented; a late or failed call shows no lines. `particles.ts` is a pure step function for the one canvas layer (MOTION §2: one rAF loop that stops when nothing plays). `Wake.tsx` draws the point of light, then `<Face>` in the executive's body and colour from the boot reply (Cindro's default otherwise), the particles canvas, the name and the lines; any key, click or tap skips to the end; `onDone` fires once. `WakeGate` (shell) shows it once per app start before the frame, unless `ui.prefs.boot` is false or the window was opened by a deep link; with no link it goes straight to Connect.
   - **Connect** (`screens/connect/`): `machine.ts` is a pure reducer over `{phase, …}`: `probing` (local Core, silent: success goes straight in with no screen) → `choose` (Windows tiles "On this PC" / "Another computer"; Linux shows the same choice only when no local Core answers) → `finding` → `found{servers}` / `none` / `tailscale_missing` / `tailscale_signed_out` → `code{host}` → `pairing` → `lend` (pre-filled from the INI) → `done`; `identity_changed` blocks on an fp mismatch and only "Pair again" or "Use this PC" leave it. Every error phase carries at least one action (a test walks them all). The native side is one interface, `native/connect.ts` `ConnectNative` (probeLocal, discover, pair, lendDefaults, setLend, openTailscale, platform). The Tauri impl uses `device_pair`; discovery, the lend INI and install mode are N03/N04 commands that answer `unsupported` until then, and the machine turns `unsupported` into "Type the address" (no dead end). `Connect.tsx` replaces F09's `/connect` frame.
@@ -342,6 +344,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Tests first: rendering for every `ev.kind`; `aside` hidden in Simple; the 12k cap with full Copy; "Thinking… Ns" → "Thought for Ns" from timestamps; history paging (`limit:60`, `before_seq`, `max_field_chars`); Stop shown on reopen with no `final`; `final{cancelled}` → "Stopped"; lossless Simple/Detailed switch keeps the anchor; reply chip → bubble morph sends text; the model chip shows the running model and fallback reason; the TodayStrip only in the executive chat; "Caught up · N new" toast.
 - Live test: e2e `@live`: send → stream → final with the mock brain; reopen a long chat (500 seeded events) under 100 ms from cache; cancel → "Stopped".
 - DoD: virtualized thread, no frame over 16 ms at 2,000 messages. Wire F07's cassette daemon into the Playwright `e2e` layer with a cassette of the app's own connect and one turn (F07 Outcome).
+- From P01 (2026-12-14): P.simple-detailed's per-screen override in `ui.prefs` (only the global level is set in Settings › You › More); the thread is the first screen to honour one.
 - **Build notes (2026-12-14, before the red commit):**
   - **Core shapes** (core/src/Protocol.cpp `NormalizedBrainEvent`, daemon ControlServer):
     - Session events are `session.event{session_id, seq, ts, ev}`. `ev.kind` is one of thread_started, turn_started, thinking{text}, message{role, text, message_id?, aside?, via?, suggested_replies?}, message_delta{text}, tool_call{call_id, name, args, server?}, tool_result{call_id, ok?, output/result}, approval, chat_card{card_id, card_type, title, spec}, widget_state, attachment{file_id, name, mime, size, caption?}, diff{path?, diff/patch}, usage{tokens…, model?}, final{cancelled?}, error{message} or driving.state.
@@ -790,12 +793,12 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Live test: e2e `@live`: change Detail on client A → client B updates; create and rename a voice clone (when a voice provider is configured; otherwise assert the honest "Set up voice" card).
 - DoD: every row has its chat card counterpart.
 - Build notes (2026-12-14). Sources: `daemon/src/ControlServerUi.cpp` (ui.prefs), `ControlServerModes.cpp` and `core/src/Modes.cpp` (mode.*), `ControlServer.cpp` (`voice.*`, `settings.get/set`), and `ControlServerOnboarding.cpp` (card kinds). BRIEF §3 puts in You: name, voice, theme, quiet hours, notifications.
-  - **The You panel** (`screens/settings/you/YouPanel.tsx`) replaces S12's ask rows for the rows P01 owns. Each section carries `data-row`, so a search hit still focuses it. The rows other units own stay ask rows: Brain (P05), Team (P02), memories (P03), briefing and Routines (P08).
+  - **The You panel** (`screens/settings/you/YouPanel.tsx`) replaces S12's ask rows for the rows P01 owns. Each section carries `data-row`, so a search hit still focuses it. The rows other units own stay ask rows: Brain (P02), Team (P02), Things to remember and Look over memories (P08), Morning briefing and Routines (P02). BRIEF §3 and §2.2 move them out of You; their owners take them there.
   - **Names** (card `identity`): "Your name" (`user_name`) and "My name" (`assistant_name`), saved with `settings.set {patch}` on Enter or blur. Each shows "Saved", or Core's words when Core says no.
   - **Look** (no card: Core has no look card, and only a person may call `ui.prefs.set`): Theme (Dark · Light · System), Detail (Simple · Detailed) and Motion (Full · Reduced). Each is a segmented radio group on `ui.prefs.set`, applied optimistically and rolled back on error.
     - `shell/PrefsSync.tsx` applies Core's `theme` and `motion` to `<html>` (`data-theme`, `data-motion`).
     - Another client follows through `ui.prefs.changed`, which already invalidates `prefs`.
-    - A `?theme=` at launch wins for that page; it is the dev and test hook. The `--reduced-motion` launch flag keeps motion reduced whatever Core says.
+    - A `?theme=` at launch wins for that page; it is the dev and test hook. The `--reduced-motion` launch flag reaching `data-motion` is N01's (deferred, see the Outcome); PrefsSync leaves a `data-motion` it did not set alone.
   - **Voice** (card `voice`):
     - Core's voices: your own first, then the stock voices from `voice.list_voices`. "Cindro speaks with" is a radio group calling `voice.set_default`.
     - Each voice has Listen (`voice.preview_clone` → play `audio_b64`).
@@ -806,7 +809,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
     - "Right now" shows the active mode, with Back to normal (`mode.clear_override`). Each mode offers "For an hour" or "Until I change it" (`mode.set_override {mode, minutes}`).
     - Times: the rules, read as "Quiet · Mon–Fri · 22:00–07:00" or "Driving · when your phone says driving", each with Remove (`mode.rules.remove`).
     - "Add a time": mode, days, start and end → `mode.rules.set {rule:{mode, kind:"schedule", days, start, end}}`. A rule can instead follow a phone signal (`kind:"signal"`).
-    - "New mode": label and who can reach you (`allow_from` high · all · none) → `mode.define`.
+    - "New mode": label and who can reach you (`allow_from` low · normal · high · critical) → `mode.define`.
   - **Notifications** (no card):
     - "When Cindro finishes something in the background": Stay quiet · Ping me · Always tell me (`settings.set {wake_notify}`).
     - "Show notifications on this computer" is a device switch kept on this device (`localStorage`). N01/N02 wire the toasts to it.
@@ -859,6 +862,23 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
     - Contract: 16 files, 66 passed.
     - Live: 21 passed, 1 failed. The failure is the known S05 `chat.live` "queued, then delivered". `you.live` (2) and `settings.live` pass.
 
+  - **Review fixes (2026-12-14, after the code, plan and UI reviews):**
+    - **Voices:** Core answers every voice change with your library only (no stock voices; a rename has no `default` and a new id; `create_clone`'s `voice.id` is the bare slug). `mergeVoices` keeps the stock voices and takes the chosen one from `default`, else the flag. Voices and modes are read again each time You opens (no Core event covers them).
+    - **A short first view (about ten things to touch):** Detail, Motion and this device's notification switch fold under "More about you"; Voice shows your voices and the chosen one, with "All voices (N)" folding out the stock voices and adding from a file; Add a time and New mode stay closed until asked; "Say it instead" hands a whole sentence to Cindro.
+    - **Keyboard and focus:** the voice list and every choice have one tab stop and arrow keys; choices that change Core (a voice, a mode, background news) move focus only and pick on Space or Enter. Focus stays in the sheet after saving a name, renaming, adding or removing a voice, removing a time and closing a form. Esc closes only the edit it is in.
+    - **Undo and errors:** a 6 s Undo for names, the voice, a mode switch, removing a time and background news. Refusals show under what failed, in plain words (known codes mapped), with Try again where it helps, and a 2 px nudge. Duplicate voice names are refused (rename) or asked about (add); From = To is refused; a new mode named like an existing one asks "This will: change your X mode."; "Normal!" and names with no letter are refused.
+    - **Quiet hours:** Normal while a time or a phone signal holds a mode sends an override for as long as it would have lasted (clearing would only hand back to it). "How long" shows only for a mode you turned on, and re-sends the override. The status line says the mode, its reason and its end ("Sleep · scheduled · until 7:00 AM"), or what starts next. Times use the device's clock.
+    - **Look:** the theme switches in one go (a view-transition reveal from the pressed segment; transitions off for that frame without view transitions); the last theme is kept on the device, so a light user never sees a dark first frame; an invalid `?theme=` no longer blocks Core's theme; PrefsSync leaves a `data-motion` it didn't set alone. Prefs changes in a row never undo each other (`services/prefsPatch.ts`, shared with pins and the thread's Detail).
+    - **Lock** moves to Safety (BRIEF §3) as a security switch row; its note says turning it off *may* need a second OK, and a missing recovery PIN offers "Set a recovery PIN". Once Core applies a held change and the setting is read again, the switch follows Core.
+    - **Look and feel:** the chosen segment is an ink thumb (`fg` on `s3`, over 3:1 in both themes) that slides; many or long options are chips; every control is a 44 px target with the shared press, disabled and hover states and a 3:1 edge (`controlLine`); switch words are clickable; outlines while each section loads; the voice row is two lines with Rename and Remove behind "…", and the remove ask is its own block.
+    - **Copy:** "This will: …" confirmations; "Match device" says which theme the device is on; "this device" instead of "this computer"; the executive's own name ("Nova speaks with"); no release talk.
+    - **Rows without a card:** `NO_CARD` entries carry `{why, owner}`. Look, Quiet hours and Notifications are a Core gap (no `look`, `modes` or `notifications` card kind; FEATURES "Core gaps summary"), so the DoD "every row has its chat card counterpart" is unmet for them until Core adds the kinds. The lock's counterpart is the approval flow (S06).
+    - **Red-run notes:** each behaviour fix had a failing test first (voice merge 14 of 16 unit tests and 3 flow tests red; Segmented 4 red; theme switch and PrefsSync red; concurrent prefs 2 red; the You flow file rewritten first, 38 of 44 red; the registry owner test red; Core's create id red in the flow fake after the contract case found it; Match device red). The mojibake repair (built with its test in the green commit, found live) was checked again: both its unit test and the new end-to-end flow test fail without it. The two `@live` tests in the first red commit failed at `region "Voice"`/`"Look"` not found (no sections yet).
+    - **Test edits after red:** the Lock tests open Safety; the "quick changes" tests say "Match device"; Rename and Remove open the voice's "…" first; the live Detail test opens More.
+    - **New test layers:** `tests/contract/you.contract.test.ts` (voice and mode answer shapes against jarvisd); `you.record.spec.ts` → cassettes `app-you.json` and `app-you-compact.json`; `you.cassette.spec.ts` (e2e, no Core); `you.visual.spec.ts` (dark and light × compact and expanded, top and Quiet hours). Face, primitives and the S12 sheet baselines changed with the 44 px segments and toggle rows. Reduced motion was checked: the thumb, list and card motion run under `MotionConfig`, and the screenshots run with reduced motion.
+    - **Deferred, with owners (each written on the owner's entry):** Start with the computer (N09, under More); the Record button (N05); `--reduced-motion` reaching `data-motion` (N01, N02); C.desktop-unlock-2fa's Android launch gate (A08); signal rules and Android's `mode.signal` (A03); P.simple-detailed per screen (F08 selector, S04 first screen); moving Brain, Team, briefing and Routines (P02) and the memory rows (P08) out of You; joining S11's radio group onto `ui/Segmented` (P02). The Set up voice card up front, before any Listen (L05: `voice.config` reports providers and keys, not whether speech works, so the app shows the card by the voice the first time Core says there is no voice service).
+    - **Suites after the fixes:** lint, `tsc -b --force` and tokens:check clean; unit and component 145 files, 1975 passed; e2e 53 passed; visual 28 passed; contract 17 files, 72 passed (jarvisd from the jobs-cancel build); live 21 passed, 1 failed (the known S05 `chat.live` "queued, then delivered"; `setup.live` once timed out under parallel load and passed alone and on the rerun).
+    - **DESIGN §6.12 trim:** BRIEF §3 supersedes DESIGN §6.12's You list. Wake animation and Reduce transparency go under More with their owners (S01 for the wake animation on `ui.prefs.boot`, N01/N02 for transparency); the voice service, Speak replies and "Hey Cindro" are L05's (and A04's on the phone); Shortcut is N02's (global hotkey); Start at sign-in is N09's.
 **P02 Settings › Bots**
 - Features: P.bot-studio, P.per-bot-models, A.models-signin (profiles), A.schedules-checkins, M.workflows, A.proactive (Chief of staff), A.jobs-workers (Queue board), A.bots-team (Teammates, custom agents, architecture, stage), C.tasks-queue-schedules, C.team-proactive-modes-connectors, C.models-auth-usage (profiles).
 - Files: `src/screens/settings/bots/*`.
@@ -866,6 +886,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Tests first: Bot Studio live preview of every state; Chat/Work/Phone tabs with "Use default"; `profile.test` result event; Routines (cron or natural language, time zones, enable, run now, webhook URL shown once on host); the Chief of staff panel (rules, quiet hours, VIPs, open loops, standing orders approved with exact text and re-approval on edit); the stage raise needing approval.
 - Live test: e2e `@live`: `profile.set` for the Work role → `profile.changed`; create a Routine → Coming up shows it.
 - DoD: biometric-tier calls go through TierGate on phone builds (FakeLink test with the phone role).
+- From P01 (2026-12-14): move the Brain, Team, Morning briefing and Routines rows out of the You tile (BRIEF §3 and §2.2: per-bot things live on the bot page). Join S11 `SetupPage`'s private radio group onto `ui/Segmented` (explicit commit and chips variants) when this unit first touches those choices.
 
 **P03 Settings › Connections: Accounts and Tool connections**
 - Features: A.connectors, A.mcp-plugins, P.connector-cards (settings), N.github-app-connect, C.team-proactive-modes-connectors (connectors).
@@ -914,6 +935,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Tests first: memory search, edit, supersede, revisions, pin, share, life profile, timeline, compactions, export (save dialog; biometric tier on phone); "Memories used" chip in Detailed; skills Markdown edit with diff and history, pin/archive/unarchive, invoke; custom commands.
 - Live test: e2e `@live`: `memory.add` → search finds it → edit → revisions shows 2.
 - DoD: the default memory view stays clean (Simple hides graph and ids).
+- From P01 (2026-12-14): move the "Things to remember" and "Look over memories" rows out of the You tile into the memory library (BRIEF §3).
 
 **P09 Phone calls settings**
 - Features: A.phone-calls (settings), P.phone-calls (setup card), M.call-screening-live (settings), M.sms-agent-device-sms (settings), M.relay-puck-mode (settings), M.call-voice-profiles, C.phone-calls (policy).
@@ -964,6 +986,8 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Tests first: mic → orb shared element; RMS-driven scale; hands-free pauses while thinking or speaking; FIFO playback order and barge-in; the mic hidden without a device; Summon → Open in Cindro morph; voice never approves (approval cards ignore voice input).
 - Live test: e2e `@live`: `voice.stt` with a WAV fixture → transcript in the composer (when a voice provider is configured in the harness; otherwise assert the honest setup card).
 - DoD: all audio paths have typed equivalents.
+- From P01 (2026-12-14): the voice service, Speak replies and "Hey Cindro" settings (DESIGN §6.12's You list) live with Voice, reachable from Settings › You › Voice's "Set up voice" ask and search.
+- From P01 (2026-12-14): a "can speak" answer (from `voice.config` or a new field) so Settings › You › Voice shows "Voice isn't set up yet" from the start, not only after the first Listen.
 
 **L06 Calls**
 - Features: A.phone-calls (UI), C.phone-calls (UI), P.phone-calls, M.agent-phone-inapp-calls (UI), M.call-screening-live (UI), M.war-room-conference.
@@ -997,6 +1021,8 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Tests first: the window-mode state machine (toggle table); reduced-motion parsers (kdeglobals, gsettings output); notify-send argv construction (no shell); XDG autostart file content; reminders: a `notify.event` reminder passes F08's `ReminderDedupe` (128 ids per server fingerprint, persisted), shows one notification, then sends `notify.ack{id}`, and a repeated id shows nothing.
 - Live test: on a wlroots compositor (Sway headless in CI), the Dock creates a layer surface with exclusive zone 540 (checked via `swaymsg -t get_tree`); `--toggle` cycles hidden → docked → hidden; a notification is delivered to a test notification daemon.
 - DoD: X11 or non-wlroots falls back to a normal right-edge window, with a test for the fallback.
+- From P01 (2026-12-14): Reduce transparency under Settings › You › More (DESIGN §6.12).
+- From P01 (2026-12-14): the `--reduced-motion` launch flag sets `data-motion="reduced"` on `<html>` before the first frame. PrefsSync never takes over a `data-motion` it did not set, so the flag keeps motion reduced whatever Core says.
 
 **N02 Windows shell integration**
 - Features: N.window-modes-windows, N.single-instance-windows (full), N.global-hotkey (Windows), N.tray-icon, N.desktop-notifications (Windows), N.reduced-motion (Windows), N.autostart-and-launcher (Windows), N.scheduled-reminders (balloons).
@@ -1004,6 +1030,8 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Tests first: combo parsing and validation (a bare key is refused); the placement persistence debounce; pipe command table; AUMID set at start; tray click mapping; reminders: a `notify.event` reminder passes F08's `ReminderDedupe`, shows one balloon, then sends `notify.ack{id}`, and a repeated id shows nothing.
 - Live test: Windows runner: Win+Space opens Summon (or the fallback when taken); a second launch presents; the toast shows under "Cindro"; the tray tooltip equals `selectActivity`.
 - DoD: `jarvis-launch.vbs` works unchanged (`--present-if-running` exits 1 when not running).
+- From P01 (2026-12-14): Reduce transparency and the Shortcut (global hotkey) setting under Settings › You › More (DESIGN §6.12).
+- From P01 (2026-12-14): the `--reduced-motion` launch flag sets `data-motion="reduced"` on `<html>` before the first frame (as N01). Wire the Windows toasts to the device switch in Settings › You › More (`localStorage` `cindro.notify.desktop`, `useDesktopNotify`).
 
 **N03 Remote Core client natives**
 - Features: N.remote-core-pairing, N.tailnet-discovery, N.remote-presence-heartbeat, N.local-judge-runner, C.remote-desktop-client-role (native).
@@ -1026,6 +1054,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Tests first: WAV header; resampling to 16 kHz mono s16; the RMS meter; the VAD end-of-utterance at 0.5 s on synthetic signals; FIFO queue and barge-in; device enumeration.
 - Live test: `pw-record` path on Linux CI (PipeWire null sink) and WASAPI on Windows → WAV → `voice.stt` (when configured).
 - DoD: the mic button hides when no input device exists.
+- From P01 (2026-12-14): the Record button in Settings › You › Voice (beside "Add a voice from a file" under All voices): about 20 s from the mic → `voice.create_clone {source:"record"}` through `services/you.ts` `useVoiceActions().create`.
 
 **N06 Files: folder sync, OAuth loopback, pickers**
 - Features: N.bot-folder-sync, N.google-oauth-loopback, N.github-app-connect (picker), P.files-sync, A.files-workspaces (native).
@@ -1055,6 +1084,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Runtime dependency (F05): the Linux app links `libdbus-1` (the `keyring` crate's Secret Service backend), so the `.deb` depends on `libdbus-1-3` and the AppImage relies on the host's; a Secret Service (GNOME Keyring or KWallet) must be running for the device identity.
 - Live test: `packaging/install.sh` on a clean user → `cindro-sidebar` launches and connects; a Windows installer silent install → the launcher starts Core and the app; `--shot` PNG produced offscreen.
 - DoD: the existing systemd units, Sway drop-in and KDE applet work unchanged.
+- From P01 (2026-12-14): the in-app "Start with the computer" toggle. BRIEF §3 doesn't list it for You, so it goes under Settings › You › More (the "More about you" fold), backed by N01/N02's autostart natives.
 
 ### M5 Android natives (Kotlin plugins)
 
@@ -1081,6 +1111,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Tests first: channel set; routing by `kind`; seen-set dedupe across live, FCM and replay; Later / Not important receivers; Stop all → `estop.trigger`; deep-link extras and referrer check; the ongoing notification text from `selectActivity`.
 - Live test: emulator: background the app → jarvisd `notify.send` → notification posted → tap → the right chat. An approval while locked → full-screen heads-up → Deny from the shade.
 - DoD: works with the FCM backend absent (logging stub), through the foreground service.
+- From P01 (2026-12-14): A.modes signals: the phone sends its OS signals (driving, Do Not Disturb) to `mode.signal`, and Settings › You › Quiet hours › Add a time gains "when your phone says …" (`kind:"signal"`) once a signal exists to pick. Signal rules are listed in plain words already.
 
 **A04 Voice, wake word and assistant**
 - Features: C.voice-ptt (native), C.wake-word, P.voice (assistant role, QS tile).
@@ -1119,6 +1150,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Tests first: the stepper (resumable, Later on each step, finishing answers the desktop pair stage); the 7 lend rows starting at ask; `auth.challenge` → notification → UnlockSheet → `auth.approve` with biometric; the identity-changed soft banner; unpair self only.
 - Live test: emulator + desktop app (tauri-driver) + jarvisd: desktop `auth.request` → phone approves → desktop unlocks.
 - DoD: every step has Later, and Later is recorded in "Finish setting up".
+- From P01 (2026-12-14): C.desktop-unlock-2fa's optional fingerprint gate at app launch on Android (the phone's own gate; `auth_lock_enabled` is the desktop lock, now a switch in Settings › Safety).
 
 ### M6 Parity and hardening
 
