@@ -148,7 +148,8 @@ export const tokens = {
   "tile": 16,
   "modal": 26,
   "sheet": 30,
-  "pill": 999
+  "pill": 999,
+  "tail": 6
  },
  "space": {
   "s1": 4,
@@ -200,7 +201,10 @@ export const tokens = {
   "facePinDock": 44,
   "faceRow": 32,
   "faceSub": 20,
-  "threadRow": 88
+  "threadRow": 88,
+  "diffMax": 360,
+  "imageMax": 280,
+  "caret": 2
  },
  "opacity": {
   "disabled": 0.5,
@@ -383,7 +387,8 @@ export const tokens = {
   "approveSquish": 0.96,
   "hoverLift": 1,
   "nudge": 2,
-  "growFrom": 0.6
+  "growFrom": 0.6,
+  "caret": 800
  },
  "durations": [
   "tap",
@@ -410,7 +415,8 @@ export const tokens = {
   "doneHold",
   "undoHold",
   "copied",
-  "shimmer"
+  "shimmer",
+  "caret"
  ],
  "springs": {
   "card": {

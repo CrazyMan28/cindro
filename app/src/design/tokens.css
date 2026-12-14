@@ -82,6 +82,7 @@
   --radius-modal: 26px;
   --radius-sheet: 30px;
   --radius-pill: 999px;
+  --radius-tail: 6px;
   --space-s1: 4px;
   --space-s2: 6px;
   --space-s3: 8px;
@@ -130,6 +131,9 @@
   --size-face-row: 32px;
   --size-face-sub: 20px;
   --size-thread-row: 88px;
+  --size-diff-max: 360px;
+  --size-image-max: 280px;
+  --size-caret: 2px;
   --opacity-disabled: 0.5;
   --opacity-track: 0.22;
   --weight-regular: 400;
@@ -282,6 +286,7 @@
   --dur-undo-hold: 6000ms;
   --dur-copied: 1500ms;
   --dur-shimmer: 1600ms;
+  --dur-caret: 800ms;
   --press-scale: 0.97;
   --tint-scrim: 0.55;
   --tint-blur: 14px;
