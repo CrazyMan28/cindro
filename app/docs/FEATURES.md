@@ -364,6 +364,15 @@ Totals: A 31 · C 35 · N 51 · P 48 · M 13 = **178 items**.
 | `skills.archive`, `skills.edit`, skill history/rollback, per-bot skills, skill events; `skills.create` overwrites | A.skills-commands-review, P.skill-studio | Saves send the current group, description and tags; a taken name is refused in the app; Undo saves the previous body back; every change reads again (P08) |
 | `command.get` / edit; `ui.manifest.changed` reaches only Core's computer | A.skills-commands-review | Remove and add again; the app refetches commands itself (P08) |
 | A `skills.edit` review proposal fails to apply (`apply_failed`) | A.skills-commands-review | Only Not now is offered for it (P08) |
+| Core emits no `agent_pointer` and no `mirror.state` | N.agent-pointer-stream, N.coworker-session | No agent cursor in the Stage; the phone's mirror restarts after 6 s of silence (L01) |
+| No pause for a bot's computer | A.agent-desktops-takeover | Taking the controls is the pause (L01) |
+| `desktop.takeover.status.location` is hard-coded | A.agent-desktops-takeover | Where it runs comes from `agent_desktop.info` (L01) |
+| `desktop.input` has no touch kind | C.live-mirror-remote-drive | Tap → click, hold → right click, move → drag, pinch zooms locally (L01) |
+| Engine input errors all come back as `desktop_unavailable` | A.agent-desktops-takeover | "The computer didn't answer." (L01) |
+| `desktop.apps` sends `exec`, `path`, `argv`, `unit` and window titles | A.agent-desktops-takeover | The schema keeps id, name and comment only (L01) |
+| No budget event; budget enforced only on a Linux server | A.agent-desktops-takeover | Limits read again after a change; elsewhere they say why and are disabled (L01) |
+| `session.create` answers an `agent_desktop` block with host internals | N.coworker-session | Never kept or shown (L01) |
+| Phones get no `desktop.changed` | C.live-mirror-remote-drive | The phone reads who holds the controls every 5 s (L01) |
 | `phone.http` forwards any path with the phone server's admin token, and turns audio into text | C.phone-calls, M.call-voice-profiles | The app allows only four paths; no voice samples (P09) |
 | No `phone.policy.changed`, setup or config events | C.phone-calls, P.phone-calls | Read again after each change, on `onboarding.changed`, and every 5 s while setting up (P09) |
 | Quiet hours and call limits are constants (`PhoneCallGate.h`) | A.phone-calls | Shown as read-only words (P09) |

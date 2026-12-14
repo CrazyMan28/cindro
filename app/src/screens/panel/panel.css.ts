@@ -133,27 +133,6 @@ export const iconOnly = style({
   selectors: { "&:hover": { background: vars.color.s4 }, "&:focus-visible": focusRing },
 });
 
-export const computer = style({
-  margin: 0,
-  width: "100%",
-  maxWidth: vars.size.computerThumb,
-  aspectRatio: "16 / 10",
-  display: "flex",
-  flexDirection: "column",
-  justifyContent: "flex-end",
-  gap: vars.space.s1,
-  padding: vars.space.s5,
-  borderRadius: vars.radius.card,
-  border: `${vars.size.hairline} solid ${vars.color.line}`,
-  background: vars.color.s2,
-  color: vars.color.mut,
-  fontSize: vars.type.small.size,
-  selectors: {
-    '&[data-state="awake"]': { borderColor: vars.color.line2, background: vars.color.s1 },
-    '&[data-state="working"]': { borderColor: vars.color.blueDim, background: vars.color.s1 },
-  },
-});
-export const computerState = style({ margin: 0, color: vars.color.fg, fontWeight: vars.weight.semibold });
 
 export const quiet = style({ margin: 0, color: vars.color.mut, fontSize: vars.type.small.size, lineHeight: vars.type.small.line });
 

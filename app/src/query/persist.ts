@@ -39,6 +39,7 @@ const DECIDED: Record<Root, boolean> = {
   phone: true,
   // P09: caller ids are personal and addresses may hold credentials.
   phoneSet: false,
+  stage: false,
   manifest: true,
   tui: true,
   // The / menu's lists (S05): fine to show from the last visit while Core answers.

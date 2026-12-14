@@ -335,7 +335,7 @@ describe("limits under More", () => {
     const cpu = within(limits).getByRole("radiogroup", { name: "Processor" });
     expect(within(cpu).getByRole("radio", { name: "100%" })).toBeChecked();
     fireEvent.click(within(cpu).getByRole("radio", { name: "50%" }));
-    await waitFor(() => { expect(c.seen("desktop.budget.set")).toEqual([{ cpu_percent: 50, memory_mib: 2048, active_cap: 2 }]); });
+    await waitFor(() => { expect(c.seen("desktop.budget.set")).toEqual([{ cpu_percent: 50, memory_mib: 2048, active_cap: 2, request_id: expect.any(String) as unknown }]); });
     await waitFor(() => { expect(c.seen("desktop.budget.get").length).toBeGreaterThan(1); });
   });
 

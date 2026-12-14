@@ -454,7 +454,12 @@ export const tokens = {
   "agentsPoll": 5000,
   "setupPoll": 5000,
   "setupWatch": 60000,
-  "canvasFree": 5000
+  "canvasFree": 5000,
+  "leaseRenew": 15000,
+  "takeoverPoll": 5000,
+  "inputFlush": 50,
+  "longPress": 500,
+  "wakeRetry": 2000
  },
  "tint": {
   "scrim": 0.55,

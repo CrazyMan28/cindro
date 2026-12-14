@@ -31,7 +31,7 @@ export const INVALIDATION: Readonly<Record<string, readonly QueryKeyName[]>> = {
   "workspace.folders.changed": ["workspace"],
   "workspace.conflict.detected": ["workspace"],
   "coding.changed": ["coding"],
-  "desktop.changed": ["desktop"],
+  "desktop.changed": ["desktop", "stage"],
   "onboarding.changed": ["onboarding", "phoneSetup"],
   "security.configuration_applied": ["coreSettings", "connected", "policy", "safety", "vault", "models", "hooks"],
   "auth.health": ["auth"],

@@ -4,11 +4,12 @@
  * not connected, it says cindro-core isn't reachable with the one fix; connecting, it waits;
  * only once the stores are seeded do its sections speak. Every empty state has one next step.
  */
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useParams } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { errors, pages, shell } from "../copy/strings";
 import { useReadiness, useRetry } from "../services/services";
 import * as s from "../shell/shell.css";
+import { Stage } from "../screens/stage/Stage";
 import { ErrorState } from "../ui/ErrorState";
 import { Skeleton } from "../ui/Skeleton";
 
@@ -47,6 +48,8 @@ export function Ready({ children }: { children: ReactNode }) {
 }
 
 export function TaskPage() {
+  const { botId, kind } = useParams({ strict: false });
+  if (kind === "computer" && botId) return <Stage botId={botId} />;
   return <Page title={pages.task.title} lede={pages.task.lede} />;
 }
 

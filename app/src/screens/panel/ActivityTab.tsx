@@ -1,11 +1,12 @@
 /**
- * The panel's Activity tab (S08): what the bot suggests, its computer, what it runs on now, and
+ * The panel's Activity tab (S08): what the bot suggests, its computer (L01's peek), what it runs on now, and
  * what it did (the action history, each state in plain words, Cancel where Core allows).
  */
 import { panel as t } from "../../copy/strings";
 import { useChatSession, useSendText, useSession } from "../../services/chat";
 import { useActions, useCancelAction, useChatJobs, useHideSuggestion, usePanel } from "../../services/panel";
 import { useUrlLayer } from "../../shell/urlLayer";
+import { ComputerPeek } from "../stage/ComputerPeek";
 import * as s from "./panel.css";
 
 type Tone = "live" | "needs" | "good" | "bad" | undefined;
@@ -59,12 +60,7 @@ function Computer({ botId, name, sid }: { botId: string; name: string; sid: stri
   const computer = usePanel(botId).data?.computer;
   const watched = useSession(computer?.session_id ?? sid);
   const state = !computer || computer.state === "none" ? "asleep" : watched?.working === true ? "working" : "awake";
-  return (
-    <figure className={s.computer} aria-label={t.activity.computer(name)} data-state={state}>
-      <p className={s.computerState}>{t.activity.computerState[state]}</p>
-      <figcaption>{t.activity.computerHint[state]}</figcaption>
-    </figure>
-  );
+  return <ComputerPeek botId={botId} name={name} state={state} />;
 }
 
 function RunsOn({ botId, sid }: { botId: string; sid: string | undefined }) {

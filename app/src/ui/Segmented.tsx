@@ -16,6 +16,8 @@ export interface SegmentedProps<T extends string> {
   /** Undefined while Core hasn't said: nothing is chosen. */
   value: T | undefined;
   onChange: (id: T) => void;
+  /** Shown but not changeable (L01: limits Core doesn't enforce here). */
+  disabled?: boolean;
 }
 
 export function Segmented<T extends string>({
@@ -23,6 +25,7 @@ export function Segmented<T extends string>({
   options,
   value,
   onChange,
+  disabled = false,
 }: SegmentedProps<T>) {
   const current = Math.max(
     0,
@@ -53,6 +56,7 @@ export function Segmented<T extends string>({
           role="radio"
           aria-checked={o.id === value}
           tabIndex={i === current ? 0 : -1}
+          disabled={disabled}
           className={s.seg}
           onClick={() => {
             if (o.id !== value) onChange(o.id);

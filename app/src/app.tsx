@@ -19,6 +19,7 @@ import { SharingProvider } from "./services/devices";
 import { LayerProvider } from "./shell/layers";
 import { MotionRoot } from "./shell/MotionRoot";
 import { PrefsSync } from "./shell/PrefsSync";
+import { CanvasPortalProvider } from "./ui/CanvasPortal";
 import { WakeGate } from "./shell/WakeGate";
 
 export interface AppProps {
@@ -45,9 +46,11 @@ export function App({ link, history, wake = false, connectNative, sharingNative 
         <LayerProvider>
           <PrefsSync />
           <MotionRoot>
-            <WakeGate enabled={wake}>
-              <RouterProvider router={router} />
-            </WakeGate>
+            <CanvasPortalProvider>
+              <WakeGate enabled={wake}>
+                <RouterProvider router={router} />
+              </WakeGate>
+            </CanvasPortalProvider>
           </MotionRoot>
         </LayerProvider>
         </SharingProvider>

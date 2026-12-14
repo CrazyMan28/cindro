@@ -160,7 +160,7 @@ export function mirrorFrame(c: FakeCore, sessionId = "s_forge_desk") {
 export function fakePixels() {
   vi.stubGlobal("createImageBitmap", () => Promise.resolve({ width: 1600, height: 900, close: vi.fn() }));
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage: vi.fn() } as unknown as CanvasRenderingContext2D);
-  vi.spyOn(HTMLCanvasElement.prototype, "getBoundingClientRect").mockReturnValue({ x: 0, y: 0, left: 0, top: 0, width: 800, height: 600, right: 800, bottom: 600, toJSON: () => ({}) } as DOMRect);
+  vi.spyOn(HTMLCanvasElement.prototype, "getBoundingClientRect").mockReturnValue({ x: 0, y: 0, left: 0, top: 0, width: 800, height: 600, right: 800, bottom: 600, toJSON: () => ({}) });
 }
 
 /** A paired device of the given role, with the given tiers and a fingerprint prompt to watch. */

@@ -127,6 +127,12 @@ export const qk = {
   jobSteps: (id: string, count: number) => ["job", id, "steps", count] as const,
   coding: () => ["coding"] as const,
   desktop: () => ["desktop"] as const,
+  /** The Stage (L01): where a computer runs, who holds its controls, its apps and limits. Never saved; desktop.changed reads it again. */
+  stage: () => ["stage"] as const,
+  stageInfo: (botId: string) => ["stage", "info", botId] as const,
+  takeover: (botId: string) => ["stage", "takeover", botId] as const,
+  desktopApps: (botId: string) => ["stage", "apps", botId] as const,
+  desktopBudget: () => ["stage", "budget"] as const,
   onboarding: () => ["onboarding"] as const,
   /** Core's settings (`settings.get`, S12); a security change applied reads them again. */
   coreSettings: () => ["settings"] as const,

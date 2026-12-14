@@ -2138,3 +2138,65 @@ export const phoneWords = {
     done: "Done",
   },
 };
+
+/** The Stage and the Computer view (L01). */
+export const stageWords = {
+  title: (bot: string) => `${bot}'s computer`,
+  screen: (bot: string) => `${bot}'s screen`,
+  driving: (bot: string) => `${bot}'s screen, you have the controls`,
+  close: "Close",
+  more: "More",
+  open: (bot: string) => `Open ${bot}'s computer`,
+  /** What the phone's fingerprint prompt says before the live view. */
+  watchReason: (bot: string) => `Watch ${bot}'s computer`,
+  where: {
+    server: (bot: string) => `${bot}'s server desktop`,
+    laptop: "Isolated desktop on your laptop",
+    here: "Desktop on this computer",
+  },
+  picture: {
+    waking: (bot: string) => `Waking ${bot}'s computer…`,
+    reconnecting: "Reconnecting video",
+    none: (bot: string) => `${bot} has no computer yet`,
+    busy: "Too many views are open",
+    forbidden: "This device can't watch it",
+    failed: "The picture didn't come",
+  },
+  controls: {
+    take: "Take the controls",
+    handBack: "Hand back",
+    yours: (bot: string) => `${bot} waits while you drive`,
+    other: "Someone else has the controls",
+    waking: "Waking the computer…",
+    taking: "Taking the controls…",
+    giving: "Handing back…",
+  },
+  refused: {
+    emergency_stop: "Everything is stopped right now.",
+    user_control: "Someone else has the controls",
+    user_control_required: "Take the controls first.",
+    desktop_unavailable: "The computer didn't answer.",
+    desktop_starting: "The computer is still waking up. Try again in a moment.",
+    in_progress: "The computer is busy. Try again in a moment.",
+    no_agent_desktop: "This bot has no computer yet.",
+    offline: "Not connected.",
+    other: "That didn't work. Try again.",
+  } as Record<string, string>,
+  apps: {
+    button: "Apps",
+    title: "Apps",
+    empty: "No apps found on this computer.",
+    loading: "Finding apps…",
+    opening: (app: string) => `Opening ${app}…`,
+  },
+  limits: {
+    title: "Computer limits",
+    lede: "How much of Cindro Core's computer each bot desktop may use.",
+    cpu: "Processor",
+    memory: "Memory",
+    awake: "Awake at once",
+    notEnforced: "Limits work when Cindro Core runs as a server.",
+    loading: "Reading the limits…",
+    gb: (mib: number) => `${String(mib / 1024)} GB`,
+  },
+} as const;
