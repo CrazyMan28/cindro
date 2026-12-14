@@ -559,12 +559,13 @@ describe("Chat thread (S04)", () => {
   });
 
   it("says 'A side chat with this bot.' only on a side chat, not on the bot's one chat", async () => {
-    open("/team/forge");
-    await thread("Forge");
+    // Cindro is quiet here (Forge has an approval waiting, which its live line shows).
+    open("/team/exec");
+    await thread("Cindro");
     expect(screen.queryByText("A side chat with this bot.")).not.toBeInTheDocument();
     cleanup();
-    open("/team/forge/s/s_other");
-    await thread("Forge");
+    open("/team/exec/s/s_side");
+    await thread("Cindro");
     expect(await screen.findByText("A side chat with this bot.")).toBeInTheDocument();
   });
 

@@ -208,7 +208,8 @@ export const tokens = {
  },
  "opacity": {
   "disabled": 0.5,
-  "track": 0.22
+  "track": 0.22,
+  "waiting": 0.72
  },
  "weight": {
   "regular": 400,
@@ -265,6 +266,13 @@ export const tokens = {
    "weight": 400,
    "tracking": 0,
    "line": 1.5
+  },
+  "said": {
+   "family": "sans",
+   "size": 16.5,
+   "weight": 400,
+   "tracking": 0,
+   "line": 1.6
   },
   "small": {
    "family": "sans",
@@ -441,7 +449,8 @@ export const tokens = {
   "clockHidden": 1000,
   "stillWorking": 30000,
   "prefetchHover": 120,
-  "agentsPoll": 5000
+  "agentsPoll": 5000,
+  "downloadRevoke": 60000
  },
  "tint": {
   "scrim": 0.55,

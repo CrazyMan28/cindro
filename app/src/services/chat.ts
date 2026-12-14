@@ -8,8 +8,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { pages } from "../copy/strings";
 import { qk } from "../query/keys";
-import { historyParams } from "../screens/chat/thread";
+import { allItems, historyParams, visible } from "../screens/chat/thread";
 import { happeningItems } from "../screens/home/model";
+import { wait } from "../design/motion";
 import { sharedClock } from "../store/clock";
 import type { AppStore, Row, SessionView } from "../store/ingest";
 import type { CoreLink } from "../protocol/link/CoreLink";
@@ -22,10 +23,16 @@ type Prefs = Record<string, unknown> & { detail?: unknown; screens?: unknown };
 
 const NO_ROWS: Row[] = [];
 
-/** The session a chat page shows: the one in the URL, else the bot's one chat. */
-export function useChatSession(botId: string, sessionId: string | undefined): string | undefined {
-  const standing = useCoreQuery(qk.standing(botId), (link) => link.call("bots.standing", { id: botId }));
-  return sessionId ?? standing.data?.session_id;
+/**
+ * The session a chat page shows: the one in the URL, else the bot's one chat. `bots.standing`
+ * is asked only when the URL names none (Core creates the standing chat when it is missing).
+ * `failed` says Core refused it (an unknown bot), with `retry`.
+ */
+export function useChatSession(botId: string, sessionId: string | undefined): { sid: string | undefined; failed: boolean; retry: () => void } {
+  const standing = useCoreQuery(qk.standing(botId), (link) => link.call("bots.standing", { id: botId }), { when: sessionId === undefined });
+  const { refetch } = standing;
+  const retry = useCallback(() => { void refetch(); }, [refetch]);
+  return { sid: sessionId ?? standing.data?.session_id, failed: sessionId === undefined && standing.isError, retry };
 }
 
 /** The session's slice of the store (rows, turn state, model, offers). */
@@ -63,7 +70,7 @@ function pageLastSeq(page: unknown): number {
  * Loads the latest page into the store and watches the session, so Core pushes its events and
  * a reconnect resumes it from the last seq seen.
  */
-export function useThreadFeed(sid: string | undefined): { loaded: boolean; loadOlder: () => void; loadingOlder: boolean } {
+export function useThreadFeed(sid: string | undefined): { loaded: boolean; reload: () => void; loadOlder: () => void; loadingOlder: boolean } {
   const { link, app } = useServices();
   const page = useCoreQuery(sid ? qk.history(sid) : ["history", ""], (l) => fetchHistoryPage(l, app, sid ?? ""), { when: !!sid });
   // A page from cache (another mount) still reaches the store; ingest drops what it already has.
@@ -94,34 +101,56 @@ export function useThreadFeed(sid: string | undefined): { loaded: boolean; loadO
   const loadOlder = useCallback(() => {
     if (oldest !== undefined && !older.isPending) older.mutate(oldest);
   }, [oldest, older]);
-  return { loaded, loadOlder, loadingOlder: older.isPending };
+  const { refetch } = page;
+  const reload = useCallback(() => { void refetch(); }, [refetch]);
+  return { loaded, reload, loadOlder, loadingOlder: older.isPending };
 }
 
-/** Stops the session's turn (Core answers with final{cancelled:true}). */
+/**
+ * Stops the session's turn. Once Core takes it the turn reads "Stopping…" until Core's
+ * final{cancelled:true} lands as "Stopped". A refusal says so, with Try again.
+ */
 export function useStopTurn(sid: string | undefined): () => void {
-  const { link } = useServices();
+  const { link, app } = useServices();
   const { show } = useToasts();
   return useCallback(() => {
     if (!link || !sid) return;
-    link.call("session.cancel", { session_id: sid }).catch(() => { show(pages.chat.stopFailed); });
-  }, [link, sid, show]);
+    const params = { session_id: sid };
+    const attempt = () => {
+      link.call("session.cancel", params).then(
+        (r) => { app.getState().applyResult("session.cancel", params, r); },
+        () => { show(pages.chat.stopFailed, { label: pages.chat.tryAgain, run: attempt }); },
+      );
+    };
+    attempt();
+  }, [link, app, sid, show]);
 }
 
-/** Sends text through F06's outbox (queued while offline). */
-export function useSendText(sid: string | undefined): (text: string) => void {
+/**
+ * Sends text through F06's outbox (queued while offline). `onRefused` runs when Core refuses it
+ * for good; the toast's Try again sends the waiting item again.
+ */
+export function useSendText(sid: string | undefined, onRefused?: () => void): (text: string) => void {
   const { link } = useServices();
   const { show } = useToasts();
   return useCallback((text: string) => {
     if (!link || !sid) return;
-    link.send({ session_id: sid, text }).catch(() => { show(pages.chat.sendFailed); });
-  }, [link, sid, show]);
+    link.send({ session_id: sid, text }).catch(() => {
+      onRefused?.();
+      const waiting = link.outbox().find((i) => i.failed && i.session_id === sid && i.text === text);
+      show(pages.chat.sendFailed, waiting ? { label: pages.chat.tryAgain, run: () => { void link.retrySend(waiting.request_id); } } : undefined);
+    });
+  }, [link, sid, show, onRefused]);
 }
 
 const LEVELS: ReadonlySet<string> = new Set(["simple", "detailed"]);
 const level = (v: unknown): DetailLevel | undefined => (typeof v === "string" && LEVELS.has(v) ? (v as DetailLevel) : undefined);
 
-/** This screen's detail level: its own override (`screens.chat`), else the global `detail`. */
-export function useDetail(screen: string): [DetailLevel, (next: DetailLevel) => void] {
+/**
+ * This screen's detail level: its own override (`screens.chat`), else the global `detail`.
+ * `ready` is false until Core's prefs are in: saving before then would send a partial prefs.
+ */
+export function useDetail(screen: string): [DetailLevel, (next: DetailLevel) => void, boolean] {
   const { link } = useServices();
   const client = useQueryClient();
   const q = useCoreQuery(qk.prefs(), (l) => l.call("ui.prefs.get", {}));
@@ -142,11 +171,15 @@ export function useDetail(screen: string): [DetailLevel, (next: DetailLevel) => 
       });
       return { before };
     },
-    onError: (_e, _next, ctx) => { client.setQueryData(qk.prefs(), ctx?.before); },
+    onError: (_e, _next, ctx) => {
+      // Back to what Core had; with nothing cached before, drop the guess and ask Core again.
+      if (ctx?.before === undefined) void client.invalidateQueries({ queryKey: qk.prefs() });
+      else client.setQueryData(qk.prefs(), ctx.before);
+    },
     onSuccess: (r) => { client.setQueryData(qk.prefs(), r); },
   });
   const { mutate } = set;
-  return [current, useCallback((next: DetailLevel) => { mutate(next); }, [mutate])];
+  return [current, useCallback((next: DetailLevel) => { if (prefs !== undefined) mutate(next); }, [mutate, prefs]), prefs !== undefined];
 }
 
 /**
@@ -154,7 +187,7 @@ export function useDetail(screen: string): [DetailLevel, (next: DetailLevel) => 
  * new events it replayed (`session.replayed{count}`, resume.ts ReplayCounter); those are the
  * newest `count` rows, and the messages among them are the news.
  */
-export function useCaughtUp(sid: string | undefined): { count: number; firstSeq: number | undefined; dismiss: () => void } {
+export function useCaughtUp(sid: string | undefined, detail: DetailLevel = "simple"): { count: number; firstSeq: number | undefined; dismiss: () => void } {
   const { link, app } = useServices();
   const [news, setNews] = useState<{ count: number; firstSeq: number | undefined }>({ count: 0, firstSeq: undefined });
   useEffect(() => {
@@ -165,10 +198,11 @@ export function useCaughtUp(sid: string | undefined): { count: number; firstSeq:
       const n = typeof d?.count === "number" ? d.count : 0;
       if (d?.session_id !== sid || n <= 0) return;
       const rows = app.getState().data.sessions[sid]?.rows ?? [];
-      const fresh = rows.slice(-n).filter((r) => r.ev.kind === "message");
+      // Only what this level shows is news (an aside is Detailed only).
+      const fresh = allItems(rows.slice(-n)).filter((i) => i.type === "message" && visible(i, detail));
       if (fresh.length > 0) setNews({ count: fresh.length, firstSeq: fresh[0]?.seq });
     });
-  }, [link, app, sid]);
+  }, [link, app, sid, detail]);
   const dismiss = useCallback(() => { setNews({ count: 0, firstSeq: undefined }); }, []);
   return { ...news, dismiss };
 }
@@ -205,17 +239,23 @@ export function useSaveFile(sid: string | undefined): (fileId: string, name: str
   return useCallback((fileId: string, name: string) => {
     if (!link) return;
     const params = sid ? { file_id: fileId, session_id: sid } : { file_id: fileId };
-    link.call("file.get", params).then(
+    const attempt = () => link.call("file.get", params).then(
       (r) => {
         const url = URL.createObjectURL(new Blob([b64Bytes(r.b64)], { type: r.mime ?? "application/octet-stream" }));
         const a = document.createElement("a");
         a.href = url;
         a.download = r.name ?? name;
+        // In the document while clicked, and the URL kept a while: some engines start the
+        // download only after the click returns, and drop it when the URL is already gone.
+        a.hidden = true;
+        document.body.append(a);
         a.click();
-        URL.revokeObjectURL(url);
+        a.remove();
+        setTimeout(() => { URL.revokeObjectURL(url); }, wait("downloadRevoke"));
       },
-      () => { show(pages.chat.saveFailed); },
+      () => { show(pages.chat.saveFailed, { label: pages.chat.tryAgain, run: () => { void attempt(); } }); },
     );
+    void attempt();
   }, [link, sid, show]);
 }
 

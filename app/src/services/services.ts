@@ -30,14 +30,21 @@ export const SEED_CALLS = [
   ["phone.calls.list", {}],
 ] as const;
 
+/** A toast's one action (a failure's Try again). */
+export interface ToastAction {
+  label: string;
+  run: () => void;
+}
+
 export interface Toast {
   id: number;
   text: string;
+  action?: ToastAction;
 }
 
 interface ToastStore {
   toasts: Toast[];
-  show(text: string): void;
+  show(text: string, action?: ToastAction): void;
   dismiss(id: number): void;
 }
 
@@ -67,9 +74,9 @@ function createToasts(): StoreApi<ToastStore> {
   let next = 1;
   const store = createStore<ToastStore>()((set, get) => ({
     toasts: [],
-    show(text) {
+    show(text, action) {
       const id = next++;
-      set({ toasts: [...get().toasts, { id, text }] });
+      set({ toasts: [...get().toasts, action ? { id, text, action } : { id, text }] });
       setTimeout(() => { get().dismiss(id); }, TOAST_MS);
     },
     dismiss(id) {
@@ -215,7 +222,7 @@ export function useStopEverything(): () => Promise<void> {
   };
 }
 
-export function useToasts(): { toasts: Toast[]; show: (text: string) => void; dismiss: (id: number) => void } {
+export function useToasts(): { toasts: Toast[]; show: (text: string, action?: ToastAction) => void; dismiss: (id: number) => void } {
   const { toasts } = useServices();
   return useStore(toasts);
 }

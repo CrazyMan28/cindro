@@ -10,9 +10,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const reduced = vi.hoisted(() => ({ on: false }));
 
 vi.mock("motion/react", () => {
+  const motionOnly = new Set(["initial", "animate", "exit", "transition", "layout"]);
   const tag = (name: string) =>
-    forwardRef<HTMLElement, Record<string, unknown> & { children?: ReactNode }>(function MotionTag({ layoutId, initial, animate, exit, transition, layout, ...rest }, ref) {
-      void initial; void animate; void exit; void transition; void layout;
+    forwardRef<HTMLElement, Record<string, unknown> & { children?: ReactNode }>(function MotionTag({ layoutId, ...props }, ref) {
+      const rest = Object.fromEntries(Object.entries(props).filter(([k]) => !motionOnly.has(k)));
       return createElement(name, { ...rest, ref, "data-layout-id": layoutId });
     });
   return {

@@ -136,6 +136,7 @@
   --size-caret: 2px;
   --opacity-disabled: 0.5;
   --opacity-track: 0.22;
+  --opacity-waiting: 0.72;
   --weight-regular: 400;
   --weight-medium: 500;
   --weight-semibold: 600;
@@ -188,6 +189,13 @@
   --type-body-line: 1.5;
   --type-body-transform: none;
   --type-body-numeric: normal;
+  --type-said-family: var(--font-sans);
+  --type-said-size: 16.5px;
+  --type-said-weight: 400;
+  --type-said-tracking: 0px;
+  --type-said-line: 1.6;
+  --type-said-transform: none;
+  --type-said-numeric: normal;
   --type-small-family: var(--font-sans);
   --type-small-size: 13px;
   --type-small-weight: 400;
