@@ -47,3 +47,64 @@ describe("seed (every connect, F08 Outcome)", () => {
     link.close();
   });
 });
+
+describe("toasts (BRIEF §4: a 6-second Undo)", () => {
+  it("an Undo pressed after the toast went is never run, and expiry runs onExpire once", () => {
+    vi.useFakeTimers();
+    try {
+      const s = createServices(null);
+      const t = s.toasts.getState();
+      const undo = vi.fn();
+      const expire = vi.fn();
+      t.show("Removed", { label: "Undo", run: undo }, { onExpire: expire });
+      const id = s.toasts.getState().toasts[0]?.id ?? 0;
+      vi.advanceTimersByTime(6_100);
+      expect(s.toasts.getState().toasts).toEqual([]);
+      expect(expire).toHaveBeenCalledOnce();
+      t.act(id);
+      expect(undo).not.toHaveBeenCalled();
+      s.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("acting runs the action, dismisses the toast and never runs onExpire", () => {
+    vi.useFakeTimers();
+    try {
+      const s = createServices(null);
+      const undo = vi.fn();
+      const expire = vi.fn();
+      s.toasts.getState().show("Removed", { label: "Undo", run: undo }, { onExpire: expire });
+      s.toasts.getState().act(s.toasts.getState().toasts[0]?.id ?? 0);
+      expect(undo).toHaveBeenCalledOnce();
+      vi.advanceTimersByTime(10_000);
+      expect(expire).not.toHaveBeenCalled();
+      expect(s.toasts.getState().toasts).toEqual([]);
+      s.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a held toast (pointer or focus on it) keeps its time; release runs out what was left", () => {
+    vi.useFakeTimers();
+    try {
+      const s = createServices(null);
+      s.toasts.getState().show("Saved");
+      const id = s.toasts.getState().toasts[0]?.id ?? 0;
+      vi.advanceTimersByTime(4_000);
+      s.toasts.getState().hold(id);
+      vi.advanceTimersByTime(30_000);
+      expect(s.toasts.getState().toasts).toHaveLength(1);
+      s.toasts.getState().release(id);
+      vi.advanceTimersByTime(1_900);
+      expect(s.toasts.getState().toasts).toHaveLength(1);
+      vi.advanceTimersByTime(200);
+      expect(s.toasts.getState().toasts).toEqual([]);
+      s.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
