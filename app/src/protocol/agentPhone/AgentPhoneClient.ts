@@ -4,7 +4,7 @@
  * Android (NativePhoneBridge). Both feed the same PhoneStore through decodeIn and reducePhone.
  */
 import { emptyPhone, reducePhone, type PhoneLinkState, type PhoneState } from "./callState";
-import { decodeIn, PhoneFrameError, type InFrame, type PhoneMessage } from "./frames";
+import { asPhoneMessage, decodeIn, PhoneFrameError, type InFrame, type PhoneMessage } from "./frames";
 
 export interface PhoneCapabilities {
   /** `upload`: PCM16 from JS, sent for speech to text on release. `native`: the device's own mic. */
@@ -19,6 +19,14 @@ export interface ReplyInput {
   option?: string;
 }
 
+export type PhoneHttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+
+/**
+ * Actions (dial, accept, reject, end, say, screening) resolve once the frame is written: the hub
+ * answers with frames (dial_result, call_accept, call_end), and refuses with an uncorrelated
+ * `{type:"error"}` that lands in `state().lastError`. Every rejection is a PhoneError whose code
+ * is one of PHONE_ERROR_CODES or `http_<status>`.
+ */
 export interface AgentPhoneClient {
   readonly kind: "core" | "native";
   readonly capabilities: PhoneCapabilities;
@@ -43,6 +51,12 @@ export interface AgentPhoneClient {
   messages(): Promise<PhoneMessage[]>;
   reply(messageId: string, input: ReplyInput): Promise<void>;
   markRead(messageId: string): Promise<void>;
+  /**
+   * The phone server's REST for the screens F13 does not wrap (L06 call history, P09 phone
+   * settings, S09 threads). The token stays in Core or the plugin; Core allows only its route
+   * list (`forbidden` otherwise). Resolves with a 2xx reply's data, else an http_<status> error.
+   */
+  http(method: PhoneHttpMethod, path: string, body?: Record<string, unknown>): Promise<unknown>;
 }
 
 /**
@@ -134,10 +148,17 @@ export function replyBody(input: ReplyInput): Record<string, string> {
   return body;
 }
 
+/** The rows a REST reply (`{original, reply}`) or read (the message) returns, to keep the store current. */
+export function messagesFrom(data: unknown): PhoneMessage[] {
+  if (typeof data !== "object" || data === null) return [];
+  const rows = "original" in data ? [data.original, "reply" in data ? data.reply : undefined] : [data];
+  return rows.map(asPhoneMessage).filter((m): m is PhoneMessage => m !== undefined);
+}
+
 /** The message list from GET /api/messages (an array, or `{messages}`). */
 export function messageList(data: unknown): PhoneMessage[] {
   const list: unknown = Array.isArray(data) ? data : typeof data === "object" && data !== null && "messages" in data ? data.messages : [];
-  return Array.isArray(list) ? list.filter((m): m is PhoneMessage => typeof m === "object" && m !== null && typeof (m as { id?: unknown }).id === "string") : [];
+  return Array.isArray(list) ? list.map(asPhoneMessage).filter((m): m is PhoneMessage => m !== undefined) : [];
 }
 
 /** State + listeners shared by both bridges. A listener that throws never breaks the others. */

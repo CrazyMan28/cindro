@@ -15,6 +15,7 @@ import {
   type AgentPhoneClient,
   type HttpReply,
   type PhoneCapabilities,
+  type PhoneHttpMethod,
   type ReplyInput,
 } from "./AgentPhoneClient";
 import type { PhoneLinkState, PhoneState } from "./callState";
@@ -99,7 +100,7 @@ export class NativePhoneBridge implements AgentPhoneClient {
     }
   }
 
-  private async http(method: string, path: string, body?: Record<string, unknown>): Promise<unknown> {
+  async http(method: PhoneHttpMethod, path: string, body?: Record<string, unknown>): Promise<unknown> {
     let r: HttpReply;
     try {
       r = await this.plugin.http(body === undefined ? { method, path } : { method, path, body });

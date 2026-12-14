@@ -147,6 +147,18 @@ const messageRecord = z.looseObject({
 });
 export type PhoneMessage = z.infer<typeof messageRecord>;
 
+/** A call row from the REST API (GET /api/calls/:id adds fields; they are kept), or undefined. */
+export function asCallRecord(data: unknown): CallRecord | undefined {
+  const got = callRecord.safeParse(data);
+  return got.success ? got.data : undefined;
+}
+
+/** A message row from the REST API, or undefined. */
+export function asPhoneMessage(data: unknown): PhoneMessage | undefined {
+  const got = messageRecord.safeParse(data);
+  return got.success ? got.data : undefined;
+}
+
 /** A message's answer buttons (its `response_options` JSON text); [] when none or unreadable. */
 export function responseOptions(m: PhoneMessage): string[] {
   if (typeof m.response_options !== "string") return [];

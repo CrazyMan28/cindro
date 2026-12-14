@@ -1,16 +1,17 @@
 /**
- * The desktop phone client (ARCHITECTURE 4.6). Core holds the agent-phone token and socket: this
- * bridge hears calls through `phone.event` and acts through `phone.http` (REST) and `phone.mcp`
- * (the server's tools, for text into a call and screening). The server has no REST audio stream,
- * so push to talk records PCM16 here and sends it for speech to text on release.
+ * The desktop phone client (ARCHITECTURE 4.6). Core holds the agent-phone token and the
+ * extension-100 socket: this bridge hears calls through `phone.event` and acts by writing
+ * encodeOut frames on that socket with `phone.ws.send`, as the native path does (the REST call
+ * verbs only write the database and never reach the other party). The server has no REST audio
+ * stream, so push to talk records PCM16 here and sends it for speech to text on release.
  */
 import "../contractA/methods/phone";
 import type { CoreLink } from "../link/CoreLink";
 import {
-  callPath,
   httpData,
   messageList,
   messagePath,
+  messagesFrom,
   messagesPath,
   PhoneError,
   PhoneStore,
@@ -20,21 +21,33 @@ import {
   type AgentPhoneClient,
   type HttpReply,
   type PhoneCapabilities,
+  type PhoneHttpMethod,
   type ReplyInput,
 } from "./AgentPhoneClient";
-import type { PhoneState } from "./callState";
-import type { InFrame, PhoneMessage } from "./frames";
+import { addMyLine, liveCallIds, putMessages, syncCall, type PhoneState } from "./callState";
+import { asCallRecord, encodeOut, type CallRecord, type InFrame, type OutFrame, type PhoneMessage } from "./frames";
 
 export type PhoneLink = Pick<CoreLink, "state" | "call" | "onEvent" | "onState">;
 
 export interface CorePhoneOpts {
-  /** This user's extension on the phone server (Core's socket is authed as 100). */
+  /** This user's extension on the phone server (Core's socket is authed as 100, and Core only writes frames for 100). */
   extension?: string;
   /** The rate of the PCM16 given to pttChunk. */
   sampleRate?: number;
 }
 
-type HttpMethod = "GET" | "POST" | "PUT" | "DELETE" | "PATCH";
+/**
+ * The most PCM16 one push to talk may send. The phone server keeps Fastify's 1 MiB body limit
+ * on /api/audio/stt and base64 grows the audio by a third: 760 KiB leaves room for the JSON
+ * around it (about 24 s at 16 kHz mono).
+ */
+export const MAX_PTT_BYTES = 760 * 1024;
+
+/** Core's own phone.event (not a hub frame): its socket to the phone server went up or down. */
+function bridgeState(data: unknown): boolean | undefined {
+  if (typeof data !== "object" || data === null || !("type" in data) || data.type !== "bridge_state") return undefined;
+  return "connected" in data && data.connected === true;
+}
 
 export class CorePhoneBridge implements AgentPhoneClient {
   readonly kind = "core" as const;
@@ -42,7 +55,7 @@ export class CorePhoneBridge implements AgentPhoneClient {
   private readonly me: string;
   private readonly sampleRate: number;
   private readonly store: PhoneStore;
-  private readonly recording = new Map<string, Uint8Array[]>();
+  private readonly recording = new Map<string, { chunks: Uint8Array[]; bytes: number }>();
   private offs: (() => void)[] = [];
 
   constructor(
@@ -70,7 +83,7 @@ export class CorePhoneBridge implements AgentPhoneClient {
     if (this.offs.length > 0) return;
     this.offs = [
       this.link.onEvent((e) => {
-        if (e.event === "phone.event") this.store.ingestRaw(e.data);
+        if (e.event === "phone.event") this.onPhoneEvent(e.data);
       }),
       // Core's subscriptions belong to the socket: subscribe again after every reconnect.
       this.link.onState((s) => {
@@ -86,20 +99,53 @@ export class CorePhoneBridge implements AgentPhoneClient {
     for (const off of this.offs) off();
     this.offs = [];
     this.recording.clear();
+    this.store.setConnection("idle");
     if (this.link.state === "connected") this.link.call("phone.event.subscribe", { on: false }).catch(() => undefined);
+  }
+
+  private onPhoneEvent(data: unknown): void {
+    const up = bridgeState(data);
+    if (up !== undefined) {
+      this.setOnline(up);
+      return;
+    }
+    // A frame from the phone server proves Core's socket is up, whatever was said before.
+    if (typeof data === "object" && data !== null) this.setOnline(true);
+    this.store.ingestRaw(data);
+  }
+
+  private setOnline(up: boolean): void {
+    const was = this.store.state.connection;
+    this.store.setConnection(up ? "online" : "offline");
+    if (up && was !== "online") void this.resync();
   }
 
   private async subscribeCore(): Promise<void> {
     this.store.setConnection("connecting");
     try {
       const r = await this.link.call("phone.event.subscribe", { on: true });
-      this.store.setConnection(r.bridge_connected ? "online" : "offline");
+      this.setOnline(r.bridge_ready ?? r.bridge_connected);
     } catch {
       this.store.setConnection("offline");
     }
   }
 
-  private async http(method: HttpMethod, path: string, body?: Record<string, unknown>): Promise<unknown> {
+  /** Frames missed while Core or its socket was down: check each live call with the server. */
+  private async resync(): Promise<void> {
+    for (const id of liveCallIds(this.store.state)) {
+      let record: CallRecord | undefined;
+      try {
+        record = asCallRecord(await this.http("GET", `/api/calls/${encodeURIComponent(id)}`));
+        if (!record) continue;
+      } catch (e) {
+        // Gone at the server: the call is over. Anything else: try again on the next reconnect.
+        if (!(e instanceof PhoneError && e.code === "http_404")) continue;
+      }
+      this.store.update((s) => syncCall(s, id, record, this.me));
+    }
+  }
+
+  async http(method: PhoneHttpMethod, path: string, body?: Record<string, unknown>): Promise<unknown> {
     let r: HttpReply;
     try {
       r = await this.link.call("phone.http", body === undefined ? { method, path } : { method, path, body });
@@ -109,57 +155,70 @@ export class CorePhoneBridge implements AgentPhoneClient {
     return httpData(r);
   }
 
-  private async tool(name: string, args: Record<string, unknown>): Promise<unknown> {
+  /** Validates the frame here, then has Core write it on its socket (Core checks it again). */
+  private async send(frame: OutFrame): Promise<void> {
+    let json: string;
     try {
-      return await this.link.call("phone.mcp", { name, arguments: args });
+      json = encodeOut(frame);
+    } catch (e) {
+      throw toPhoneError(e);
+    }
+    try {
+      await this.link.call("phone.ws.send", { frame: JSON.parse(json) as Record<string, unknown> });
     } catch (e) {
       throw toPhoneError(e);
     }
   }
 
-  async dial(toExtension: string, reason?: string): Promise<void> {
-    const body: Record<string, unknown> = { fromExtension: this.me, toExtension };
-    if (reason !== undefined) body.reason = reason;
-    const call = await this.http("POST", "/api/dial", body);
-    this.store.ingestRaw({ type: "dial_result", call });
+  dial(toExtension: string, reason?: string): Promise<void> {
+    return this.send(reason === undefined ? { type: "dial", fromExtension: this.me, toExtension } : { type: "dial", fromExtension: this.me, toExtension, reason });
   }
 
-  async accept(callId: string): Promise<void> {
-    await this.http("POST", callPath(callId, "accept"), { extension: this.me });
+  accept(callId: string): Promise<void> {
+    return this.send({ type: "call_accept", callId, extension: this.me });
   }
 
-  async reject(callId: string, reason?: string): Promise<void> {
-    await this.http("POST", callPath(callId, "reject"), reason === undefined ? { extension: this.me } : { extension: this.me, reason });
+  reject(callId: string, reason?: string): Promise<void> {
+    return this.send(reason === undefined ? { type: "call_reject", callId, extension: this.me } : { type: "call_reject", callId, extension: this.me, reason });
   }
 
-  async end(callId: string): Promise<void> {
-    await this.http("POST", callPath(callId, "end"), { extension: this.me });
+  end(callId: string): Promise<void> {
+    return this.send({ type: "call_end", callId, extension: this.me });
   }
 
+  /** Text into a call. The hub sends it only to the other side, so my line is added here. */
   async say(callId: string, text: string): Promise<void> {
-    if (text.trim() === "") throw new PhoneError("bad_frame", "nothing to say");
-    await this.tool("send_call_message", { call_id: callId, message: text, from_extension: this.me });
+    const words = text.trim();
+    if (words === "") throw new PhoneError("bad_frame", "nothing to say");
+    await this.send({ type: "call_message", callId, fromExtension: this.me, content: words });
+    this.store.update((s) => addMyLine(s, callId, this.me, words));
   }
 
   pttStart(callId: string): Promise<void> {
-    this.recording.set(callId, []);
+    this.recording.set(callId, { chunks: [], bytes: 0 });
     return Promise.resolve();
   }
 
+  /** Over MAX_PTT_BYTES the chunk is refused (ptt_too_long) and what was recorded is kept. */
   pttChunk(callId: string, pcm16: Uint8Array): Promise<void> {
-    const chunks = this.recording.get(callId);
-    if (!chunks) return Promise.reject(new PhoneError("bad_state", "push to talk has not started"));
-    chunks.push(pcm16.slice());
+    const rec = this.recording.get(callId);
+    if (!rec) return Promise.reject(new PhoneError("bad_state", "push to talk has not started"));
+    if (rec.bytes + pcm16.length > MAX_PTT_BYTES) {
+      return Promise.reject(new PhoneError("ptt_too_long", `push to talk is limited to ${String(MAX_PTT_BYTES)} bytes of audio; release to send what was recorded`));
+    }
+    rec.chunks.push(pcm16.slice());
+    rec.bytes += pcm16.length;
     return Promise.resolve();
   }
 
+  /** Sends the recording for speech to text and says the words. If saying them fails, the error carries them as `heard`. */
   async pttEnd(callId: string): Promise<string> {
-    const chunks = this.recording.get(callId);
-    if (!chunks) throw new PhoneError("bad_state", "push to talk has not started");
+    const rec = this.recording.get(callId);
+    if (!rec) throw new PhoneError("bad_state", "push to talk has not started");
     this.recording.delete(callId);
-    const bytes = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
+    const bytes = new Uint8Array(rec.bytes);
     let at = 0;
-    for (const c of chunks) {
+    for (const c of rec.chunks) {
       bytes.set(c, at);
       at += c.length;
     }
@@ -172,30 +231,44 @@ export class CorePhoneBridge implements AgentPhoneClient {
       channels: 1,
     });
     const text = heard(data);
-    if (text) await this.say(callId, text);
+    if (!text) return text;
+    try {
+      await this.say(callId, text);
+    } catch (e) {
+      const err = toPhoneError(e);
+      err.heard = text;
+      throw err;
+    }
     return text;
   }
 
-  async screeningTakeOver(callId: string): Promise<void> {
-    await this.tool("twilio_screening_take_over", { call_id: callId });
+  screeningTakeOver(callId: string): Promise<void> {
+    return this.send({ type: "screening_take_over", callId, extension: this.me });
   }
 
-  async screeningEnd(callId: string): Promise<void> {
-    await this.tool("twilio_screening_end", { call_id: callId });
+  screeningEnd(callId: string): Promise<void> {
+    return this.send({ type: "screening_end", callId, extension: this.me });
   }
 
+  /** Lists my messages into the store (a local change: no events). */
   async messages(): Promise<PhoneMessage[]> {
     const list = messageList(await this.http("GET", messagesPath(this.me)));
-    for (const message of list) this.store.ingestRaw({ type: "message_updated", message });
+    this.store.update((s) => putMessages(s, list));
     return list;
   }
 
+  /**
+   * REST, not a frame: the REST reply wakes an offline agent. Core does not forward message_*
+   * frames, so the answer is applied here.
+   */
   async reply(messageId: string, input: ReplyInput): Promise<void> {
-    await this.http("POST", messagePath(messageId, "reply"), replyBody(input));
+    const rows = messagesFrom(await this.http("POST", messagePath(messageId, "reply"), replyBody(input)));
+    this.store.update((s) => putMessages(s, rows));
   }
 
   async markRead(messageId: string): Promise<void> {
-    await this.http("POST", messagePath(messageId, "read"), {});
+    const rows = messagesFrom(await this.http("POST", messagePath(messageId, "read"), {}));
+    this.store.update((s) => putMessages(s, rows));
   }
 }
 
