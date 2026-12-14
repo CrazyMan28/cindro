@@ -7,10 +7,10 @@ import * as s from "./shell.css";
 export function Toaster() {
   const { toasts, dismiss } = useToasts();
   return (
-    <div className={s.toaster} role="log" aria-live="polite">
+    <div className={s.toaster}>
       <AnimatePresence>
         {toasts.map((t) => (
-          <m.div key={t.id} className={s.toast} initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 8 }} transition={motion.land}>
+          <m.div key={t.id} role="status" aria-label={t.text} className={s.toast} initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 8 }} transition={motion.land}>
             <span>{t.text}</span>
             {t.action && (
               <button

@@ -32,6 +32,10 @@ export const qk = {
   notes: () => ["notes"] as const,
   prefs: () => ["prefs"] as const,
   profile: () => ["profile"] as const,
+  /** Every Brain, the services and their efforts (`profile.list`, P02); under `profile`, so `profile.changed` refreshes it. */
+  profileList: () => ["profile", "list"] as const,
+  /** How a bot answers (`bots.architecture.get`, P02); under `bots`. */
+  architecture: (id: string) => ["bots", id, "architecture"] as const,
   mode: () => ["mode"] as const,
   /** Your modes and their times (`mode.list`, P01); under `mode`, so `mode.changed` refreshes it. */
   modeList: () => ["mode", "list"] as const,
@@ -41,6 +45,11 @@ export const qk = {
   /** Under `proactive`, so `proactive.changed` refetches them (S02). */
   schedules: () => ["proactive", "schedules"] as const,
   checkins: () => ["proactive", "checkins"] as const,
+  /** Chief of staff (P02): its settings, open loops, sorting rules and standing orders; under `proactive`. */
+  chief: () => ["proactive", "settings"] as const,
+  loops: () => ["proactive", "loops"] as const,
+  rules: () => ["proactive", "rules"] as const,
+  orders: () => ["proactive", "orders"] as const,
   briefings: () => ["proactive", "briefings"] as const,
   workspace: () => ["workspace"] as const,
   /** A bot's folders and their files on the desktop (S08); under `workspace`, so `workspace.changed` reads them again. */

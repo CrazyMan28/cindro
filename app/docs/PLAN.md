@@ -893,6 +893,14 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
     - More: architecture; archive with Undo.
     - Phone: a biometric call asks for the fingerprint; refusing sends nothing.
     - Live: `profile.set` for the Work role → `profile.changed`; create a routine → Home's Coming up shows it.
+- Outcome (2026-12-14). Red `2c421302`: 39 of 39 flow tests failed (no How it works tab). Green: 39 of 39.
+  - **Built.** `screens/panel/howitworks/`: `HowItWorksTab` (the fourth tab on the bot panel), `LookPart`, `BrainPart`, `StagePart`, `RoutinesPart`, `ChiefPart` (Cindro's page only), `MorePart`, plus the shared `Part` and `Choices`. Methods and the `profile.test.result` event are in `protocol/contractA/methods/howitworks.ts`. Hooks are in `services/howitworks.ts`; every network call stays there (`useCaller`, `useUndoToast` taking a method and params, `useCopySecret`, `useBotVoice`). Copy is `howItWorks` in `copy/strings.ts`.
+  - **Toaster.** Each toast is now `role="status"`, named by its text, so a toast and its Undo can be found together. The outer `role="log"` is gone, so two live regions no longer announce twice.
+  - **Test edits after red (recorded, none weakened).**
+    - `sent()` strips the `request_id` that mutating calls add. One assertion now checks that `schedule.create` carries a string `request_id`, because Core de-duplicates a retried add by it.
+    - The Brain tests wait (`findByRole`) for the editor's first field: `profile.list` loads when the editor opens, while the line comes from the bot panel's cached `voice_brain`.
+  - **Core gaps (owners).** `schedule.create` can't set `bot_id`, so Add is on Cindro's page only and a specialist's page says to ask in chat (owner: Core follow-up). Per-bot Work and Phone Brains are owned by E1. Core sends no `schedule.*` event, so the app refetches after its own calls.
+  - **Suites.** See the green commit message for the counts.
 
 **P03 Settings › Connections: Accounts and Tool connections**
 - Features: A.connectors, A.mcp-plugins, P.connector-cards (settings), N.github-app-connect, C.team-proactive-modes-connectors (connectors).

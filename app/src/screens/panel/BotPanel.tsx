@@ -1,6 +1,6 @@
 /**
- * A bot's panel (S08, DESIGN §6.6): its head (face, name, role, line, Pin) over three tabs,
- * Activity, Tasks and Library. On a bot's page it is the side slot; on medium and compact the
+ * A bot's panel (S08, DESIGN §6.6): its head (face, name, role, line, Pin) over four tabs,
+ * Activity, Tasks, Library and How it works (P02). On a bot's page it is the side slot; on medium and compact the
  * header face opens it as a sheet (`?panel=`), half height first on compact, then 92%.
  */
 import { useParams } from "@tanstack/react-router";
@@ -20,11 +20,12 @@ import { LayerPortal } from "../../shell/LayerPortal";
 import * as sh from "../../shell/shell.css";
 import { useUrlLayer } from "../../shell/urlLayer";
 import { ActivityTab } from "./ActivityTab";
+import { HowItWorksTab } from "./howitworks/HowItWorksTab";
 import { LibraryTab } from "./LibraryTab";
 import * as s from "./panel.css";
 import { TasksTab } from "./TasksTab";
 
-const TABS = ["activity", "tasks", "library"] as const;
+const TABS = ["activity", "tasks", "library", "setup"] as const;
 type Tab = (typeof TABS)[number];
 
 function Head({ botId, name }: { botId: string; name: string }) {
@@ -65,7 +66,7 @@ function Head({ botId, name }: { botId: string; name: string }) {
   );
 }
 
-/** The three tabs and what the chosen one shows. */
+/** The four tabs and what the chosen one shows. */
 export function PanelTabs({ botId, name, kept }: { botId: string; name: string; kept?: Map<string, Tab> }) {
   const [tab, choose] = useState<Tab>(() => kept?.get(botId) ?? "activity");
   const setTab = (k: Tab) => {
@@ -111,6 +112,7 @@ export function PanelTabs({ botId, name, kept }: { botId: string; name: string; 
         {tab === "activity" && <ActivityTab botId={botId} name={name} onGiveTask={goTasks} />}
         {tab === "tasks" && <TasksTab botId={botId} name={name} focus={focusTask} />}
         {tab === "library" && <LibraryTab botId={botId} name={name} />}
+        {tab === "setup" && <HowItWorksTab botId={botId} name={name} />}
       </div>
     </>
   );

@@ -178,7 +178,13 @@ async function how(bot = "Forge") {
   return within(p).getByRole("tabpanel");
 }
 const part = (tp: HTMLElement, name: string) => within(tp).getByRole("region", { name });
-const sent = (c: FakeCore, method: string) => c.seen(method);
+/** What the app sent, without the `request_id` a mutating call carries (checked once below). */
+const sent = (c: FakeCore, method: string) =>
+  c.seen(method).map((p) => {
+    const rest: Record<string, unknown> = { ...p };
+    delete rest.request_id;
+    return rest;
+  });
 
 describe("the How it works tab (P02)", () => {
   it("is the panel's fourth tab, and End reaches it", async () => {
@@ -261,7 +267,7 @@ describe("Brain (Chat · Work · Phone)", () => {
     const tabs = within(brain).getByRole("tablist", { name: "Forge's brain" });
     expect(within(tabs).getAllByRole("tab").map((t) => t.textContent)).toEqual(["Chat", "Work", "Phone"]);
     const tp = within(brain).getByRole("tabpanel");
-    fireEvent.change(within(tp).getByRole("combobox", { name: "Service" }), { target: { value: "claude" } });
+    fireEvent.change(await within(tp).findByRole("combobox", { name: "Service" }), { target: { value: "claude" } });
     fireEvent.change(within(tp).getByRole("textbox", { name: "Model" }), { target: { value: "sonnet-4" } });
     fireEvent.change(within(tp).getByRole("combobox", { name: "Effort" }), { target: { value: "high" } });
     fireEvent.click(within(tp).getByRole("button", { name: "Save brain" }));
@@ -275,7 +281,7 @@ describe("Brain (Chat · Work · Phone)", () => {
     const brain = part(await how(), "Brain");
     fireEvent.click(within(brain).getByRole("button", { name: "Change brain" }));
     const tp = within(brain).getByRole("tabpanel");
-    fireEvent.change(within(tp).getByRole("combobox", { name: "Service" }), { target: { value: "api:openai" } });
+    fireEvent.change(await within(tp).findByRole("combobox", { name: "Service" }), { target: { value: "api:openai" } });
     const effort = within(tp).getByRole("combobox", { name: "Effort" });
     expect(within(effort).getAllByRole("option").map((o) => (o as HTMLOptionElement).value).filter(Boolean)).toEqual(["minimal", "low", "medium", "high"]);
     fireEvent.change(within(tp).getByRole("combobox", { name: "Service" }), { target: { value: "api:gemini" } });
@@ -289,7 +295,7 @@ describe("Brain (Chat · Work · Phone)", () => {
     fireEvent.click(within(brain).getByRole("tab", { name: "Work" }));
     const tp = within(brain).getByRole("tabpanel");
     expect(within(tp).getByText("Shared by every bot")).toBeInTheDocument();
-    const model = within(tp).getByRole("textbox", { name: "Model" });
+    const model = await within(tp).findByRole("textbox", { name: "Model" });
     expect(model).toHaveValue("sonnet");
     fireEvent.change(model, { target: { value: "opus" } });
     fireEvent.click(within(tp).getByRole("button", { name: "Save brain" }));
@@ -312,7 +318,7 @@ describe("Brain (Chat · Work · Phone)", () => {
     const brain = part(await how(), "Brain");
     fireEvent.click(within(brain).getByRole("button", { name: "Change brain" }));
     const tp = within(brain).getByRole("tabpanel");
-    fireEvent.change(within(tp).getByRole("combobox", { name: "Service" }), { target: { value: "chatgpt" } });
+    fireEvent.change(await within(tp).findByRole("combobox", { name: "Service" }), { target: { value: "chatgpt" } });
     fireEvent.change(within(tp).getByRole("textbox", { name: "Model" }), { target: { value: "gpt-5.5" } });
     fireEvent.click(within(tp).getByRole("button", { name: "Test" }));
     await waitFor(() => { expect(sent(c, "profile.test")).toEqual([{ provider: "chatgpt", model: "gpt-5.5" }]); });
@@ -335,7 +341,7 @@ describe("Brain (Chat · Work · Phone)", () => {
     const brain = part(await how(), "Brain");
     fireEvent.click(within(brain).getByRole("button", { name: "Change brain" }));
     const tp = within(brain).getByRole("tabpanel");
-    fireEvent.change(within(tp).getByRole("combobox", { name: "Service" }), { target: { value: "claude" } });
+    fireEvent.change(await within(tp).findByRole("combobox", { name: "Service" }), { target: { value: "claude" } });
     fireEvent.change(within(tp).getByRole("textbox", { name: "Model" }), { target: { value: "sonnet-9" } });
     fireEvent.click(within(tp).getByRole("button", { name: "Save brain" }));
     expect(await within(tp).findByText("sonnet-9 isn't in the claude catalog")).toBeInTheDocument();
@@ -352,7 +358,7 @@ describe("Brain (Chat · Work · Phone)", () => {
     const brain = part(await how(), "Brain");
     fireEvent.click(within(brain).getByRole("button", { name: "Change brain" }));
     const tp = within(brain).getByRole("tabpanel");
-    fireEvent.change(within(tp).getByRole("textbox", { name: "Model" }), { target: { value: "gpt-6" } });
+    fireEvent.change(await within(tp).findByRole("textbox", { name: "Model" }), { target: { value: "gpt-6" } });
     fireEvent.click(within(tp).getByRole("button", { name: "Save brain" }));
     expect(await within(tp).findByText("Waiting for your OK")).toBeInTheDocument();
     expect(within(brain).queryByText(/gpt-6/, { selector: "p" })).toBeNull();
@@ -480,6 +486,8 @@ describe("Routines", () => {
     await waitFor(() => {
       expect(sent(c, "schedule.create")).toEqual([{ name: "Water plants", cron: "0 9 * * *", tz: "Europe/Paris", prompt: "Remind me to water", enabled: true }]);
     });
+    // A retried add is one routine: Core de-duplicates by the request id.
+    expect(typeof c.seen("schedule.create")[0]?.request_id).toBe("string");
   });
 
   it("weekdays, every N minutes and the exact words become what Core reads", async () => {

@@ -12,3 +12,4 @@ import "./inbox";
 import "./search";
 import "./onboarding";
 import "./you";
+import "./howitworks";

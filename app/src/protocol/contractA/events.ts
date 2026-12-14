@@ -34,6 +34,8 @@ const EVENTS = {
   "device.state": z.looseObject({}),
   "judge.verdict": z.looseObject({}),
   "policy.decision": z.looseObject({}),
+  /** A Brain test's answer (P02): `profile.test` returns `testing`, then this. */
+  "profile.test.result": z.looseObject({ provider: z.string(), model: z.string().optional(), ok: z.boolean(), detail: z.string().optional() }),
 } as const;
 
 type Events = typeof EVENTS;
