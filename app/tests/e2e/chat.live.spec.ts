@@ -111,3 +111,67 @@ test("@live Stop ends a running turn and the thread says Stopped", async ({ page
   await expect(log(page)).toContainText("Stopped", { timeout: 20_000 });
   await expect(stop).toHaveCount(0);
 });
+
+const composerField = (page: Page) => page.getByRole("combobox", { name: "Message Cindro" });
+
+test("@live a message sent while a turn runs is queued, then delivered after it", async ({ page }) => {
+  test.setTimeout(120_000);
+  brain = await startMockBrain([
+    { when: (r) => r.lastUserText().includes("FIRST_TURN"), say: "one two three four five six", delayMs: 500, call: [{ name: "send_message", args: { text: "First done." } }] },
+    { when: (r) => r.lastUserText().includes("SECOND_MSG"), call: [{ name: "send_message", args: { text: "Second answered." } }] },
+  ]);
+  d = await startJarvisd({ mockBrain: brain });
+  admin = await RawCore.open(d.url, d.adminToken);
+  const sid = await execChat(admin);
+  await page.goto(`/team/exec#${frag(d)}`);
+  const field = composerField(page);
+  await field.fill("FIRST_TURN go");
+  await field.press("Enter");
+  await expect(page.getByRole("button", { name: "Queue" })).toBeVisible({ timeout: 20_000 });
+  await field.fill("SECOND_MSG and this");
+  await field.press("Enter");
+  await expect(log(page)).toContainText("Will send after this step", { timeout: 5_000 });
+  await expect(log(page)).toContainText("First done.", { timeout: 30_000 });
+  await expect(log(page)).toContainText("Second answered.", { timeout: 30_000 });
+  await expect(log(page)).not.toContainText("Will send after this step");
+  await finals(admin, sid, 2);
+  await expect(page.getByRole("button", { name: "Send" })).toBeVisible();
+});
+
+test("@live Plan puts the chat in plan mode on Core", async ({ page }) => {
+  test.setTimeout(60_000);
+  brain = await startMockBrain([]);
+  d = await startJarvisd({ mockBrain: brain });
+  admin = await RawCore.open(d.url, d.adminToken);
+  const sid = await execChat(admin);
+  await page.goto(`/team/exec#${frag(d)}`);
+  const pill = page.getByRole("group", { name: "Chat mode" });
+  await pill.getByRole("button", { name: "Plan" }).click();
+  await expect(pill.getByRole("button", { name: "Plan" })).toHaveAttribute("aria-pressed", "true", { timeout: 10_000 });
+  expect(await admin.callRaw("plan.status", { session_id: sid })).toMatchObject({ restricted: true, source: "self" });
+  await pill.getByRole("button", { name: "Chat" }).click();
+  await expect(pill.getByRole("button", { name: "Chat" })).toHaveAttribute("aria-pressed", "true", { timeout: 10_000 });
+  expect(await admin.callRaw("plan.status", { session_id: sid })).toMatchObject({ restricted: false });
+});
+
+/** A 2×2 PNG, so the browser decodes and re-encodes a real image. */
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==", "base64");
+
+test("@live an image goes to the brain with the message", async ({ page }) => {
+  test.setTimeout(60_000);
+  brain = await startMockBrain([{ when: (r) => r.lastUserText().includes("IMG_CHECK"), call: [{ name: "send_message", args: { text: "I see it." } }] }]);
+  d = await startJarvisd({ mockBrain: brain });
+  admin = await RawCore.open(d.url, d.adminToken);
+  await execChat(admin);
+  await page.goto(`/team/exec#${frag(d)}`);
+  await page.getByLabel("Attach images").setInputFiles({ name: "dot.png", mimeType: "image/png", buffer: PNG });
+  await expect(page.getByText("dot.png")).toBeVisible({ timeout: 10_000 });
+  const field = composerField(page);
+  await field.fill("IMG_CHECK what is this");
+  await field.press("Enter");
+  await expect(log(page)).toContainText("I see it.", { timeout: 30_000 });
+  const asked = brain.requests.find((r) => r.lastUserText().includes("IMG_CHECK"));
+  const parts = JSON.stringify(asked?.body.messages ?? []);
+  expect(parts).toMatch(/image/);
+  expect(parts).toMatch(/base64/);
+});
