@@ -129,7 +129,7 @@ export const scroller = style({
 
 export const rows = style({ position: "relative", width: "100%" });
 
-export const slot = style({ position: "absolute", top: 0, left: 0, width: "100%", paddingBottom: vars.space.s4 });
+export const slot = style({ position: "absolute", top: 0, left: 0, width: "100%", paddingBottom: vars.space.s4, paddingInline: vars.space.s4 });
 
 /** Load earlier: pinned to the top of the thread without taking a row (height 0, sticky). */
 export const more = style({ position: "sticky", top: 0, zIndex: 1, height: 0, display: "flex", justifyContent: "center", overflow: "visible" });
@@ -176,7 +176,21 @@ export const bubble = style({
   },
 });
 
-export const msgFoot = style({ display: "flex", alignItems: "center", gap: vars.space.s3, color: vars.color.faint, fontSize: vars.type.tiny.size });
+/** Copy and friends: quiet until you point at or focus the message (hover devices); always there on touch. */
+export const msgFoot = style({
+  display: "flex",
+  alignItems: "center",
+  gap: vars.space.s3,
+  color: vars.color.faint,
+  fontSize: vars.type.tiny.size,
+  transition: `opacity ${vars.duration.tap} ${vars.curve.out}`,
+  "@media": {
+    "(hover: hover)": {
+      opacity: 0,
+      selectors: { [`${msg}:hover &, ${msg}:focus-within &`]: { opacity: 1 } },
+    },
+  },
+});
 
 export const cut = style({ margin: 0, color: vars.color.mut, fontSize: vars.type.tiny.size });
 
@@ -305,6 +319,20 @@ export const caught = style([
   },
 ]);
 
+/** "Needs your OK ↓" (S06): a new card arrived below where you are reading. */
+export const newCard = style([
+  caught,
+  {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: vars.space.s2,
+    "::before": { content: '""', width: vars.size.dot, height: vars.size.dot, borderRadius: vars.radius.pill, background: vars.color.needsYouOnInk },
+  },
+]);
+
+/** A transcript card whose ask is over: one quiet line in its place. */
+export const askedLine = style({ margin: 0, color: vars.color.mut, fontSize: vars.type.small.size });
+
 export const threadWrap = style({ position: "relative", flex: 1, minHeight: 0, display: "flex", flexDirection: "column" });
 
 /* ── S05: the pending-send note on a bubble ─────────────────────────── */
@@ -365,6 +393,8 @@ export const field = style({
   overflowY: "auto",
   fieldSizing: "content",
   selectors: {
+    // One focus ring: the well's. The field's own (the global :focus-visible) would sit inside it.
+    "&:focus-visible": { outline: "none" },
     "&::placeholder": { fontFamily: vars.type.ask.family, fontStyle: "italic", fontSize: vars.type.ask.size, color: vars.color.mut },
   },
 });

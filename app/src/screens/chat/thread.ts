@@ -138,6 +138,8 @@ export function allItems(rows: readonly Row[]): Item[] {
         const role = str(ev.role) ?? "";
         if (role !== "user" && role !== "assistant") break;
         const full = str(ev.text) ?? "";
+        // A turn with no words (only tools) draws no bubble: an empty one would be a lone Copy.
+        if (!full.trim()) break;
         items.push({
           type: "message", key, seq: r.seq, role, full, ts: r.ts,
           text: full.length > MAX_SHOWN ? full.slice(0, MAX_SHOWN) : full,

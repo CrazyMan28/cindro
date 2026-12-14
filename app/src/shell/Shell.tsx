@@ -40,7 +40,8 @@ export function Shell() {
               </aside>
             ),
           )}
-          {compact && <AskBar floating />}
+          {/* In a chat the composer is the text box: a second one floating over it would stack. */}
+          {compact && screen !== "bot" && <AskBar floating />}
         </div>
         {compact && <BottomBar />}
         <Toaster />

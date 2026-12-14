@@ -16,6 +16,12 @@ describe("threadItems", () => {
     expect(items.map((i) => (i.type === "message" ? `${i.role}:${i.text}` : i.type))).toEqual(["user:hi", "assistant:hello"]);
   });
 
+  it("a message with no visible text (a tool-only turn) makes no bubble, so no lone Copy", () => {
+    reset();
+    const rows = [row({ kind: "message", role: "assistant", text: "" }), row({ kind: "message", role: "assistant", text: "  \n " }), row({ kind: "message", role: "assistant", text: "Done." })];
+    expect(threadItems(rows, { detail: "detailed" }).map((i) => (i.type === "message" ? i.text : i.type))).toEqual(["Done."]);
+  });
+
   it("hides aside text in Simple and shows it in Detailed", () => {
     reset();
     const rows = [row({ kind: "message", role: "assistant", text: "note to self", aside: true }), row({ kind: "message", role: "assistant", text: "Done." })];
