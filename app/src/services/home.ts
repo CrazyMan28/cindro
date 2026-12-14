@@ -9,8 +9,8 @@
  * chief-of-staff items) and `onboarding.changed` refetch them too, and they are saved for offline.
  */
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useReducer, useSyncExternalStore } from "react";
-import { wait } from "../design/motion";
+import { useEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
+import { ms, wait } from "../design/motion";
 import type { HomeSummary, OnboardingState } from "../protocol/contractA/methods/home";
 import { qk } from "../query/keys";
 import {
@@ -22,7 +22,9 @@ import {
   reviewItems,
   setupLeft,
   setupProgress,
+  type Shown,
   type Upcoming,
+  withHandled,
 } from "../screens/home/model";
 import { EXEC_BOT, selectActivity } from "../store/selectors/activity";
 import { MINUTE_MS, sharedMinuteClock } from "../store/clock";
@@ -167,4 +169,33 @@ export function useNeedsYouItems(): NeedsItem[] {
  */
 export function useActivityText(botId: string, now: number): string {
   return useAppData((d) => selectActivity(d, botId, now).text);
+}
+
+const itemKey = (it: NeedsItem) => `${it.kind}:${it.id}`;
+
+/**
+ * Needs you's rows with the handled ones settling out (MOTION §3.8): an ask resolved anywhere
+ * stays a moment as "Handled" (the handledHold token), then leaves.
+ */
+export function useWithHandled(items: NeedsItem[]): Shown[] {
+  const key = items.map(itemKey).join("\n");
+  const [state, setState] = useState<{ key: string; shown: Shown[] }>(() => ({ key, shown: items.map((item) => ({ item })) }));
+  // A change in what waits settles on the clock of when it was heard, after the render.
+  const latest = useRef(items);
+  useEffect(() => { latest.current = items; });
+  useEffect(() => {
+    setState((st) => (st.key === key ? st : { key, shown: withHandled(st.shown, latest.current, Date.now(), ms("handledHold")) }));
+  }, [key]);
+  const shown = state.shown;
+  const until = shown.reduce((m, x) => (x.handledUntil !== undefined ? Math.min(m, x.handledUntil) : m), Number.POSITIVE_INFINITY);
+  useEffect(() => {
+    if (!Number.isFinite(until)) return;
+    const t = setTimeout(() => {
+      setState((st) => ({ key: st.key, shown: st.shown.filter((x) => x.handledUntil === undefined || x.handledUntil > Date.now()) }));
+    }, Math.max(0, until - Date.now()));
+    return () => { clearTimeout(t); };
+  }, [until]);
+  // Live rows show Core's latest words; handled rows keep their last.
+  const byKey = new Map(items.map((it) => [itemKey(it), it]));
+  return shown.map((x) => (x.handledUntil === undefined ? { item: byKey.get(itemKey(x.item)) ?? x.item } : x));
 }

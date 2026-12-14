@@ -38,10 +38,27 @@ const wide = `${at("expanded")}, ${at("large")}`;
 
 export const column = styleVariants({
   chatList: { flex: "none", borderRight: `${vars.size.hairline} solid ${vars.color.line}`, overflow: "auto" },
-  center: { flex: "none", minWidth: 0, overflow: "auto", display: "flex", justifyContent: "center" },
+  // flex-start: the page grows with its content, so its bottom padding adds scroll room (S02 UI 5).
+  center: {
+    flex: "none",
+    minWidth: 0,
+    overflow: "auto",
+    display: "flex",
+    justifyContent: "center",
+    alignItems: "flex-start",
+    selectors: {
+      // Scrolled content slides under the top bar through a short fade (S02 UI 22).
+      "&[data-scrolled='true']": {
+        maskImage: `linear-gradient(to bottom, transparent, black ${vars.space.s5})`,
+        WebkitMaskImage: `linear-gradient(to bottom, transparent, black ${vars.space.s5})`,
+      },
+    },
+  },
   side: {
     flex: "none",
     overflow: "auto",
+    // A hairline edge, so the rail reads as its own column (S02 UI 20).
+    borderInlineStart: `${vars.size.hairline} solid ${vars.color.line}`,
     transition: `width ${vars.duration.card} ${vars.curve.soft}`,
   },
 });
@@ -54,10 +71,12 @@ export const page = style({
   flexDirection: "column",
   gap: vars.space.s3,
   selectors: {
-    // Room under the last section for the floating ask bar (compact).
+    // Room under the last section for both floating layers, the Now pill and the ask bar (compact).
     [at("compact")]: {
-      padding: `${vars.space.s5} ${vars.space.s6} calc(${vars.size.control} + ${vars.space.s5} * 3)`,
+      padding: `${vars.space.s5} ${vars.space.s6} calc(${vars.size.control} + ${vars.size.chip} + ${vars.space.s3} + ${vars.space.s7} + ${vars.space.s5} * 2 + env(safe-area-inset-bottom))`,
     },
+    // Large windows: a wider page, so the gap to the rail matches the outer margins (S02 UI 20).
+    [at("large")]: { maxWidth: vars.size.pageWide },
   },
 });
 
@@ -538,6 +557,10 @@ export const section = style({
   borderRadius: vars.radius.card,
   background: vars.color.s1,
   boxShadow: vars.elevation.e1.shadow,
+  selectors: {
+    // The phone keeps the text wide (S02 UI 6).
+    [at("compact")]: { padding: vars.space.s5 },
+  },
 });
 
 export const sectionTitle = style({

@@ -169,6 +169,8 @@ export const pages = {
       title: "Needs you",
       empty: "Nothing needs you right now.",
       handled: "See what was handled",
+      /** A resolved ask, a moment before it goes (MOTION §3.8). */
+      handledNow: "Handled",
       /** Offline: what was waiting when Core went away (UI 14). */
       wereWaiting: (n: number) =>
         n === 1 ? "1 thing was waiting when cindro-core went away" : `${String(n)} things were waiting when cindro-core went away`,

@@ -7,8 +7,8 @@
  * with what was waiting and the last known times, labelled with their age.
  */
 import { useNavigate } from "@tanstack/react-router";
-import { motion as m } from "motion/react";
-import type { ReactNode } from "react";
+import { AnimatePresence, motion as m } from "motion/react";
+import { type ReactNode, useState } from "react";
 import { pages, ui } from "../../copy/strings";
 import { motion, reduced } from "../../design/motion";
 import { tokens } from "../../design/tokens";
@@ -26,6 +26,7 @@ import {
   useMinuteNow,
   useNeedsYouItems,
   useSetupLeft,
+  useWithHandled,
 } from "../../services/home";
 import { useAppData, useReadiness } from "../../services/services";
 import { useActiveMode } from "../../services/status";
@@ -39,6 +40,7 @@ import { EXEC_BOT } from "../../store/selectors/activity";
 import { Button } from "../../ui/Button";
 import { EmptyState } from "../../ui/EmptyState";
 import { ErrorState } from "../../ui/ErrorState";
+import { ReceiptPill } from "../../ui/ReceiptPill";
 import { moveInList } from "../../ui/roving";
 import { Skeleton } from "../../ui/Skeleton";
 import * as s from "./home.css";
@@ -53,6 +55,7 @@ import {
   kindLabel,
   type NeedsItem,
   ranFor,
+  rowDelay,
   sectionDelay,
   summaryLine,
   type Upcoming,
@@ -85,9 +88,9 @@ export function Home() {
               title={name === "needs-you" && needs.length > 0 ? copy.waiting(needs.length) : TITLES[name]}
               action={name === "needs-you" && needs.length > 0 ? <OpenInbox /> : undefined}
             >
-              {name === "needs-you" && <NeedsYou items={needs} now={now} />}
-              {name === "happening" && <Happening now={now} />}
-              {name === "coming-up" && <ComingUpBody coming={coming} now={now} />}
+              {name === "needs-you" && <NeedsYou items={needs} now={now} step={i + 1} />}
+              {name === "happening" && <Happening now={now} step={i + 1} />}
+              {name === "coming-up" && <ComingUpBody coming={coming} now={now} step={i + 1} />}
             </Part>
           ))}
           <BriefingCard now={now} delayStep={HOME_PARTS + 1} />
@@ -196,7 +199,7 @@ function Offline({ needs, coming, now }: { needs: NeedsItem[]; coming: ComingUp;
       )}
       {coming.updatedAt !== undefined && coming.items.length > 0 && (
         <Part name="coming-up" order={0} delayStep={0} title={TITLES["coming-up"]} action={<span className={s.fresh}>{fromAgo(coming.updatedAt, now)}</span>}>
-          <ComingUpList items={coming.items} now={now} />
+          <ComingUpList items={coming.items} now={now} step={0} />
         </Part>
       )}
     </>
@@ -233,6 +236,31 @@ function SetupTray() {
   );
 }
 
+/** The ids a list held when it first appeared: those rows stagger in, later ones just arrive. */
+function useFirstIds(ids: string[]): ReadonlySet<string> {
+  const [first] = useState(() => new Set(ids));
+  return first;
+}
+
+/**
+ * One list row that moves in place (MOTION §1, UI 1): it rises in (staggered after its card on
+ * first appearance), slides when rows above it come and go, and fades out when it leaves.
+ */
+function Row({ index, step, first, children }: { index: number; step: number; first: boolean; children: ReactNode }) {
+  const reducedMotion = useReducedMotion();
+  return (
+    <m.li
+      layout={reducedMotion ? false : "position"}
+      initial={enterFrom(reducedMotion)}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0 }}
+      transition={{ ...reduced(motion.card, reducedMotion), delay: first && !reducedMotion ? rowDelay(step, index) : 0 }}
+    >
+      {children}
+    </m.li>
+  );
+}
+
 function BotFace({ look, botId, state }: { look: BotLook | undefined; botId: string | undefined; state: StateName }) {
   if (!look) return <span className={s.faceSlot} aria-hidden="true" />;
   return (
@@ -256,11 +284,13 @@ const KIND_WORD: Record<NeedsItem["kind"], string> = {
   review: copy.reviewKind,
 };
 
-function NeedsYou({ items, now }: { items: NeedsItem[]; now: number }) {
+function NeedsYou({ items, now, step }: { items: NeedsItem[]; now: number; step: number }) {
   const navigate = useNavigate();
   const looks = useBotLooks();
+  const shown = useWithHandled(items);
+  const first = useFirstIds(shown.map((x) => `${x.item.kind}:${x.item.id}`));
   const toInbox = (segment: "needs-you" | "updates") => { void navigate({ to: "/inbox/$segment", params: { segment } }); };
-  if (items.length === 0) {
+  if (shown.length === 0) {
     return (
       <EmptyState
         inline
@@ -285,16 +315,34 @@ function NeedsYou({ items, now }: { items: NeedsItem[]; now: number }) {
   };
   return (
     <ul className={s.list} onKeyDown={moveInList}>
-        {items.map((it) => {
+      <AnimatePresence initial={false}>
+        {shown.map(({ item: it, handledUntil }, i) => {
           const look = it.botId ? looks[it.botId] : undefined;
+          const key = `${it.kind}:${it.id}`;
           const sub = [
             look?.name,
             it.detail,
             it.at > 0 && it.kind !== "problem" ? ago(it.at, now) : undefined,
             it.expiresAt !== undefined ? copy.expiresIn(countdown(it.expiresAt, now, WHEN)) : undefined,
           ].filter((x): x is string => typeof x === "string" && x !== "");
+          // Handled elsewhere (even on the phone): the row settles as a "Handled" pill, then goes.
+          if (handledUntil !== undefined) {
+            return (
+              <Row key={key} index={i} step={step} first={first.has(key)}>
+                <div className={s.row} data-handled="true">
+                  <BotFace look={look} botId={it.botId} state="idle" />
+                  <span className={s.words}>
+                    <span className={s.title}>{it.text}</span>
+                  </span>
+                  <span className={s.end}>
+                    <ReceiptPill tone="done" parts={[copy.needsYou.handledNow]} />
+                  </span>
+                </div>
+              </Row>
+            );
+          }
           return (
-            <li key={`${it.kind}:${it.id}`}>
+            <Row key={key} index={i} step={step} first={first.has(key)}>
               <button type="button" data-row className={s.action} onClick={() => { open(it); }}>
                 <BotFace look={look} botId={it.botId} state="approval" />
                 <span className={s.words}>
@@ -306,9 +354,10 @@ function NeedsYou({ items, now }: { items: NeedsItem[]; now: number }) {
                   <span className={s.go}>{it.kind === "problem" ? copy.fix : it.kind === "review" ? copy.review : copy.open}</span>
                 </span>
               </button>
-            </li>
+            </Row>
           );
         })}
+      </AnimatePresence>
     </ul>
   );
 }
@@ -323,13 +372,14 @@ function OpenInbox() {
   );
 }
 
-function Happening({ now }: { now: number }) {
+function Happening({ now, step }: { now: number; step: number }) {
   const jobs = useAppData((d) => d.jobs);
   const sessionBots = useAppData((d) => d.sessionBots);
   const looks = useBotLooks();
   const navigate = useNavigate();
   const ask = useUrlLayer("ask");
   const items = happeningItems(jobs);
+  const first = useFirstIds(items.map((w) => w.id));
   if (items.length === 0) {
     return <EmptyState inline title={copy.happening.empty} action={{ label: pages.actions.giveTask, onClick: () => { ask.open(ask.value ?? ""); } }} />;
   }
@@ -340,11 +390,12 @@ function Happening({ now }: { now: number }) {
   };
   return (
     <ul className={s.list} onKeyDown={moveInList}>
-      {items.map((w) => {
+      <AnimatePresence initial={false}>
+      {items.map((w, i) => {
         const bot = sessionBots[w.sessionId];
         const waiting = w.state === "needs_input";
         return (
-          <li key={w.id}>
+          <Row key={w.id} index={i} step={step} first={first.has(w.id)}>
             <button type="button" data-row className={s.action} onClick={() => { open(w); }}>
               <BotFace look={bot ? looks[bot] : undefined} botId={bot} state={waiting ? "approval" : "working"} />
               <span className={s.words}>
@@ -364,15 +415,16 @@ function Happening({ now }: { now: number }) {
               </span>
               <span className={s.when}>{ranFor(w.startedAt, now)}</span>
             </button>
-          </li>
+          </Row>
         );
       })}
+      </AnimatePresence>
     </ul>
   );
 }
 
 /** Coming up says nothing before Core has answered, and says so plainly when it couldn't (X9). */
-function ComingUpBody({ coming, now }: { coming: ComingUp; now: number }) {
+function ComingUpBody({ coming, now, step }: { coming: ComingUp; now: number; step: number }) {
   const ask = useUrlLayer("ask");
   if (coming.status === "pending") {
     return (
@@ -387,19 +439,21 @@ function ComingUpBody({ coming, now }: { coming: ComingUp; now: number }) {
   if (coming.items.length === 0) {
     return <EmptyState inline title={copy.comingUp.empty} action={{ label: copy.comingUp.setUp, onClick: () => { ask.open(copy.comingUp.setUpDraft); } }} />;
   }
-  return <ComingUpList items={coming.items} now={now} />;
+  return <ComingUpList items={coming.items} now={now} step={step} />;
 }
 
-function ComingUpList({ items, now }: { items: Upcoming[]; now: number }) {
+function ComingUpList({ items, now, step }: { items: Upcoming[]; now: number; step: number }) {
   const looks = useBotLooks();
   const navigate = useNavigate();
+  const first = useFirstIds(items.map((u) => u.id));
   return (
     <ul className={s.list} onKeyDown={moveInList}>
-      {items.map((u) => {
+      <AnimatePresence initial={false}>
+      {items.map((u, i) => {
         const bot = u.botId || EXEC_BOT;
         const look = looks[bot];
         return (
-          <li key={u.id}>
+          <Row key={u.id} index={i} step={step} first={first.has(u.id)}>
             <button type="button" data-row className={s.action} onClick={() => { void navigate({ to: "/team/$botId", params: { botId: bot } }); }}>
               <BotFace look={look} botId={bot} state="idle" />
               <span className={s.words}>
@@ -410,9 +464,10 @@ function ComingUpList({ items, now }: { items: Upcoming[]; now: number }) {
                 {countdown(u.at, now, WHEN)}
               </time>
             </button>
-          </li>
+          </Row>
         );
       })}
+      </AnimatePresence>
     </ul>
   );
 }

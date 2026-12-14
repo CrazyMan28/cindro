@@ -16,6 +16,9 @@ export type HomeSection = (typeof HOME_SECTIONS)[number];
 /** Each part enters one stagger step after the one above (MOTION §3). */
 export const sectionDelay = (i: number): number => stagger(i);
 
+/** On first appearance a row follows its card by one stagger step per row, at most eight (MOTION §2). */
+export const rowDelay = (step: number, i: number): number => sectionDelay(step) + stagger(i);
+
 /**
  * The parts in the order they show: Needs you leads while something waits; when nothing does it
  * shrinks to one calm line below Happening now (UI review 8).
@@ -244,4 +247,32 @@ export function setupLeft(o: Pick<OnboardingState, "done" | "objectives"> | unde
   if (!o || o.done === true) return null;
   const open = Object.values(o.objectives ?? {}).filter((v) => v === "open").length;
   return open > 0 ? open : null;
+}
+
+/** A Needs you row as shown: live, or handled (elsewhere, even on the phone) and settling out. */
+export interface Shown {
+  item: NeedsItem;
+  /** Set while a resolved ask shows "Handled" (this app's clock); it leaves at this time. */
+  handledUntil?: number;
+}
+
+const HELD: ReadonlySet<NeedsItem["kind"]> = new Set(["approval", "question"]);
+const shownKey = (it: NeedsItem) => `${it.kind}:${it.id}`;
+
+/**
+ * The rows to show after `next` arrives (MOTION §3.8): a resolved approval or question keeps its
+ * place as handled for `hold`, then goes. One that ran out, a fixed problem or a reviewed
+ * suggestion simply goes; an ask that comes back is live again.
+ */
+export function withHandled(prev: readonly Shown[], next: readonly NeedsItem[], now: number, hold: number): Shown[] {
+  const live = new Set(next.map(shownKey));
+  const out: Shown[] = next.map((item) => ({ item }));
+  prev.forEach((s, i) => {
+    if (live.has(shownKey(s.item))) return;
+    const ranOut = s.item.expiresAt !== undefined && s.item.expiresAt <= now;
+    const until = s.handledUntil ?? (HELD.has(s.item.kind) && !ranOut ? now + hold : undefined);
+    if (until === undefined || until <= now) return;
+    out.splice(Math.min(i, out.length), 0, { item: s.item, handledUntil: until });
+  });
+  return out;
 }

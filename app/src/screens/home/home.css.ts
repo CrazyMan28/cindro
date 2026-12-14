@@ -1,9 +1,10 @@
 /** Home (S02): the header, the rows inside Needs you, Happening now and Coming up, the briefing and the setup tray. */
 import { style } from "@vanilla-extract/css";
 import { vars } from "../../design/theme.css";
-import { sectionTitle } from "../../shell/shell.css";
+import { app, sectionTitle } from "../../shell/shell.css";
 
 const focus = { outline: `${vars.size.focus} solid ${vars.color.focus}`, outlineOffset: vars.size.focusGap };
+const compact = `${app}[data-size='compact'] &`;
 
 // ── the header ───────────────────────────────────────────────────────────────
 
@@ -47,31 +48,48 @@ export const headAction = style({ minHeight: vars.size.pillAction, marginBlock: 
 
 export const list = style({ display: "flex", flexDirection: "column", gap: vars.space.s1, margin: 0, padding: 0, listStyle: "none" });
 
-/** One row: the face, what it is (and its second line), then when or what to do. */
+/**
+ * One row: the face, what it is (and its second line), then when or what to do. Its text sits on
+ * the kicker's edge (UI 7). On the phone what to do drops under the words, so titles keep wide (UI 6).
+ */
 export const row = style({
   display: "grid",
   gridTemplateColumns: "auto minmax(0, 1fr) auto",
   alignItems: "center",
   columnGap: vars.space.s4,
+  rowGap: vars.space.s1,
   width: "100%",
-  padding: `${vars.space.s3} ${vars.space.s4}`,
+  padding: `${vars.space.s3} 0`,
   borderRadius: vars.radius.r2,
   border: "none",
   background: "transparent",
   color: vars.color.fg,
   font: "inherit",
   textAlign: "start",
+  selectors: { [compact]: { gridTemplateColumns: "auto minmax(0, 1fr)", columnGap: vars.space.s3 } },
 });
 
+/**
+ * A row you can open. The hover fill bleeds past the text (UI 7), shows on the card in both
+ * themes (UI 11), and a press barely shrinks a row this wide (UI 12).
+ */
 export const action = style([
   row,
   {
+    width: `calc(100% + ${vars.space.s4} * 2)`,
+    marginInline: `calc(-1 * ${vars.space.s4})`,
+    paddingInline: vars.space.s4,
     cursor: "pointer",
     transition: `background-color ${vars.duration.tap} ${vars.curve.out}, transform ${vars.duration.tap} ${vars.curve.out}`,
     selectors: {
-      "&:hover": { background: vars.color.s2 },
-      "&:active": { transform: `scale(${vars.pressScale})` },
+      "&:hover": { background: vars.color.s4 },
+      "&:active": { transform: `scale(${vars.pressScaleWide})` },
       "&:focus-visible": focus,
+      [compact]: {
+        width: `calc(100% + ${vars.space.s3} * 2)`,
+        marginInline: `calc(-1 * ${vars.space.s3})`,
+        paddingInline: vars.space.s3,
+      },
     },
   },
 ]);
@@ -80,7 +98,7 @@ export const faceSlot = style({ display: "inline-flex", width: vars.size.faceRow
 
 export const words = style({ display: "flex", flexDirection: "column", gap: vars.space.s1, minWidth: 0 });
 
-export const title = style({ fontSize: vars.type.body.size, lineHeight: vars.type.body.line, color: vars.color.fg });
+export const title = style({ fontSize: vars.type.body.size, lineHeight: vars.type.body.line, color: vars.color.fg, textWrap: "pretty" });
 
 export const meta = style({ fontSize: vars.type.small.size, lineHeight: vars.type.small.line, color: vars.color.mut, whiteSpace: "nowrap" });
 
@@ -101,7 +119,13 @@ export const waiting = style([sub, { color: vars.color.terraText }]);
 export const live = style({ flex: "none", width: vars.size.dot, height: vars.size.dot, borderRadius: vars.radius.pill, background: vars.semantic.live });
 
 /** A Needs you row's end: what kind of ask, and what the row does. */
-export const end = style({ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: vars.space.s1 });
+export const end = style({
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "flex-end",
+  gap: vars.space.s1,
+  selectors: { [compact]: { gridColumn: "2", flexDirection: "row", alignItems: "center", gap: vars.space.s3 } },
+});
 
 /** Needs you's kind tag: a small terracotta pill, the colour of waiting on you. */
 export const kind = style({
@@ -117,7 +141,10 @@ export const kind = style({
 /** What the row does ("Open", "Fix", "Review"). */
 export const go = style({ fontSize: vars.type.small.size, color: vars.color.mut, whiteSpace: "nowrap" });
 
-export const when = style([meta, { fontVariantNumeric: vars.type.timer.numeric }]);
+export const when = style([
+  meta,
+  { fontVariantNumeric: vars.type.timer.numeric, selectors: { [compact]: { gridColumn: "2", justifySelf: "start" } } },
+]);
 
 /** "Nothing needs you": a small green check before the words. */
 export const calm = style({
@@ -147,7 +174,10 @@ export const offlineNote = style({
 
 export const trayWrap = style({ alignSelf: "flex-start" });
 
-/** The quiet "Finish setting up · N left" tray (BRIEF §3 Setup chat). */
+/**
+ * The quiet "Finish setting up · N left" tray (BRIEF §3 Setup chat): a neutral pill, not the
+ * colour of waiting on you (UI 9).
+ */
 export const tray = style({
   display: "inline-flex",
   alignItems: "center",
@@ -156,13 +186,17 @@ export const tray = style({
   padding: `0 ${vars.space.s4}`,
   borderRadius: vars.radius.pill,
   border: "none",
-  background: vars.color.terraDim,
-  color: vars.color.terraText,
+  background: vars.color.s4,
+  color: vars.color.fg,
   font: "inherit",
   fontSize: vars.type.small.size,
   cursor: "pointer",
-  transition: `transform ${vars.duration.tap} ${vars.curve.out}`,
-  selectors: { "&:active": { transform: `scale(${vars.pressScale})` }, "&:focus-visible": focus },
+  transition: `background-color ${vars.duration.tap} ${vars.curve.out}, transform ${vars.duration.tap} ${vars.curve.out}`,
+  selectors: {
+    "&:hover": { background: vars.color.s4Hover },
+    "&:active": { transform: `scale(${vars.pressScale})` },
+    "&:focus-visible": focus,
+  },
 });
 
 export const trayRing = style({ width: vars.size.setupRing, height: vars.size.setupRing, transform: "rotate(-90deg)" });
@@ -192,7 +226,17 @@ export const dot = style({
   selectors: { '&[data-online="true"]': { background: vars.semantic.verified } },
 });
 
-export const device = style({ display: "flex", alignItems: "center", gap: vars.space.s3, fontSize: vars.type.small.size, color: vars.color.fg });
+/** A device row, in the same rhythm as the rail's other rows (UI 7). */
+export const device = style({
+  display: "flex",
+  alignItems: "center",
+  gap: vars.space.s3,
+  padding: `${vars.space.s2} 0`,
+  minHeight: vars.size.faceRail,
+  boxSizing: "content-box",
+  fontSize: vars.type.small.size,
+  color: vars.color.fg,
+});
 
 /** One part of the activity rail: its label, then its rows. */
 export const railPart = style({ display: "flex", flexDirection: "column", gap: vars.space.s2 });
