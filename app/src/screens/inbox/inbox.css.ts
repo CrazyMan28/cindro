@@ -190,6 +190,16 @@ export const body = style({ margin: 0, color: vars.color.text, fontSize: vars.ty
 export const meta = style({ display: "flex", alignItems: "center", gap: vars.space.s2, color: vars.color.mut, fontSize: vars.type.chip.size, fontVariantNumeric: vars.type.timer.numeric, whiteSpace: "nowrap" });
 export const dot = style({ width: vars.size.dot, height: vars.size.dot, borderRadius: vars.radius.pill, background: vars.color.amber, flex: "none" });
 export const actions = style({ gridColumn: "2 / -1", position: "relative", zIndex: 1, display: "flex", flexWrap: "wrap", gap: vars.space.s3 });
+/**
+ * An item's chips show on hover or focus where there is a mouse (S09 M5), so a list of items isn't
+ * a wall of buttons; on touch they stay, and the card also swipes.
+ */
+globalStyle(`${actions}[data-reveal="hover"]`, {
+  "@media": { "(hover: hover) and (pointer: fine)": { opacity: 0, transition: `opacity ${vars.duration.tap} ${vars.curve.out}` } },
+});
+globalStyle(`${row}:hover ${actions}[data-reveal="hover"], ${row}:focus-within ${actions}[data-reveal="hover"]`, {
+  "@media": { "(hover: hover) and (pointer: fine)": { opacity: 1 } },
+});
 /** A real chip (DESIGN §4.3): quiet and small, with a full 44 px target from its ::before. */
 export const chip = style({
   position: "relative",

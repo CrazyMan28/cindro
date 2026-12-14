@@ -85,8 +85,9 @@ function ItemRow({ item, now, act, rollback, index }: { item: ProactiveItem; now
       source={[nameOf(EXEC_BOT), ...words].join(" · ")}
       time={agoWords(item.told_at || item.created, now)}
       rollback={rollback}
+      swipe={{ right: () => { act(item, "done"); }, left: () => { act(item, "later"); } }}
       after={
-        <div className={s.actions}>
+        <div className={s.actions} data-reveal="hover">
           {MAIN_CHIPS.map(chip)}
           {more && MORE_CHIPS.filter((a) => item.sender || (a !== "mute_sender" && a !== "important_sender")).map(chip)}
           {!more && (

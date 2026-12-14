@@ -12,7 +12,7 @@ import { motion, reduced, stagger } from "../../design/motion";
 import { tokens } from "../../design/tokens";
 import { Face } from "../../face/Face";
 import { clientFaceState } from "../../face/faceState";
-import { useRowPulse } from "../../services/inbox";
+import { swipeAct, useCoarsePointer, useRowPulse } from "../../services/inbox";
 import { useListKeys } from "../../services/listKeys";
 import { useConnection } from "../../services/services";
 import { useReducedMotion } from "../../shell/useReducedMotion";
@@ -42,17 +42,32 @@ export interface RowProps {
   glow?: "still" | "breathe";
   /** It just came back after Core refused: it nudges once (DESIGN §7.3). */
   rollback?: boolean;
+  /** On touch, a swipe right is OK and left is Not now (BRIEF §4). */
+  swipe?: { right: () => void; left: () => void };
   children: ReactNode;
   after?: ReactNode;
 }
 
-export function Row({ rowKey, index = 0, bot, fallbackName, icon, source, time, dot, isNew, tone, glow, rollback = false, children, after }: RowProps) {
+export function Row({ rowKey, index = 0, bot, fallbackName, icon, source, time, dot, isNew, tone, glow, rollback = false, swipe, children, after }: RowProps) {
   const { pulse, ref } = useRowPulse(rowKey);
   const { state } = useConnection();
   const name = bot?.name ?? fallbackName ?? "";
   const still = useReducedMotion();
+  const coarse = useCoarsePointer();
+  const swipes = swipe !== undefined && coarse;
   return (
     <m.li
+      {...(swipes
+        ? {
+            drag: "x" as const,
+            dragSnapToOrigin: true,
+            "data-swipe": "x",
+            onDragEnd: (_: unknown, info: { offset: { x: number }; velocity: { x: number } }) => {
+              const way = swipeAct(info.offset.x, info.velocity.x);
+              if (way) swipe[way]();
+            },
+          }
+        : {})}
       layout="position"
       initial={{ opacity: 0, y: still ? 0 : tokens.space.s3 }}
       animate={rollback && !still ? { opacity: 1, y: 0, x: [0, NUDGE, -NUDGE, NUDGE, 0] } : { opacity: 1, y: 0, x: 0 }}

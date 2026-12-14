@@ -12,6 +12,7 @@ import { inbox as t } from "../copy/strings";
 import type { InboxMessage, ItemAction, Notification, ProactiveItem, Proposal, RecentCall } from "../protocol/contractA/methods/inbox";
 import { CoreError } from "../protocol/contractA/errors";
 import { ms } from "../design/motion";
+import { tokens } from "../design/tokens";
 import { prefersReducedMotion } from "../design/reducedMotion";
 import { qk } from "../query/keys";
 import type { AppSearch } from "../routes/search";
@@ -701,6 +702,18 @@ const outboxWords = (items: readonly { request_id: string; failed?: { message: s
 const COARSE = "(pointer: coarse)";
 
 /** A touch screen: no hover, nothing to drop files with. */
+/**
+ * A swipe on a card (BRIEF §4, touch only): right is OK, left is Not now. It acts once the card
+ * went far enough, or on a quick flick the same way; anything less springs back.
+ */
+export function swipeAct(offset: number, velocity: number): "right" | "left" | undefined {
+  const far = tokens.size.swipe;
+  const fast = tokens.motion.flick;
+  if (offset >= far || (offset > 0 && velocity >= fast)) return "right";
+  if (offset <= -far || (offset < 0 && velocity <= -fast)) return "left";
+  return undefined;
+}
+
 export function useCoarsePointer(): boolean {
   const sub = useCallback((fn: () => void) => {
     const mq = typeof globalThis.matchMedia === "function" ? globalThis.matchMedia(COARSE) : undefined;
