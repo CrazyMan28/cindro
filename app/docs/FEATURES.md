@@ -162,7 +162,7 @@ Totals: A 31 · C 35 · N 51 · P 48 · M 13 = **178 items**.
   - The card shows title, why, what, target, detail, destinations, risk, safer options and choices. Approve sends a proof: a signature over `"cindro-approval-v1\n"+JCS(approval_id,nonce,action_hash,policy_rev,expires_at,scope,method,device_id,daemon_fp)` with an EC P-256 key (`bio`, falling back to `cred`), SHA256withECDSA, DER. Deny needs no fingerprint.
   - RPC: `approval.pending` → `{approvals[{...,challenge}]}`, `approval.respond{...,proof{key,scope,sig}}` · Events: `approval.requested`, `approval.pending`, `approval.resolved{approval_id,decision,apply_error?,by_device}`, `approval.withdrawn`.
   - Native: Keystore keys `bio` (BIOMETRIC_STRONG, timeout 0, invalidated by a new enrollment, StrongBox where available) and `cred` (DEVICE_CREDENTIAL); BiometricPrompt with a CryptoObject; handling KeyPermanentlyInvalidatedException.
-- [ ] **C.approval-key-enrolment: set up fingerprint approvals, rotation, recovery PIN** · A · Units A02 A08 · Surface `<PhoneSetup>` step 3, SET › Vault › Recovery PIN
+- [ ] **C.approval-key-enrolment: set up fingerprint approvals, rotation, recovery PIN** · A · Units A02 A08 P07 · Surface `<PhoneSetup>` step 3, SET › Vault › Recovery PIN
   - RPC: `device.approval_key.challenge` → `{nonce,daemon_fp}`, `device.approval_key.register{bio{spki,sig},cred{spki,sig},attestation,prev_sig?,recovery_pin?}`, `recovery_pin.status`, `recovery_pin.set`. Each slot signs `"cindro-approval-key-v1\n"+nonce+"\n"+device_id+"\n"+slot`. Enrolment is allowed within 15 minutes of pairing, on rotation, for the first phone, or with the recovery PIN.
   - Native: key attestation (`setAttestationChallenge`, chain export); StrongBox detection.
 - [ ] **C.lockscreen-approval: approve or deny from the lock screen and shade** · A · Units A02 A03 · Surface AN `ApprovalActivity`
@@ -339,7 +339,14 @@ Totals: A 31 · C 35 · N 51 · P 48 · M 13 = **178 items**.
 | Vault and browser profiles on the phone | A.vault-browser-profiles | Not shown on the phone (`unknown_method`) (P07) |
 | `capacity.reservations.set` held like `capacity.set` | A.models-signin | The app uses only `capacity.set` (P07) |
 | `update.available` / progress events; non-blocking check and apply | A.updates, N.auto-update | Check now waits up to 45 s; a dropped link while applying reads as "Restarting…" (P07) |
-| `auth.claude.logout`, Claude limits; in-app Claude sign-in off a Core server | A.models-signin | Claude shows signed in or not from `auth.health` and Core's words for signing in (P07) |
+| `auth.claude.logout`, Claude limits; in-app Claude sign-in off a Core server | A.models-signin | Claude shows signed in, broken or "Can't tell from here" from `auth.health`; off a Core server the app says where Claude signs in (Claude Code on Core's own computer) with Ask Cindro to help (P07) |
+| `auth.chatgpt.status`/`limits` work only with Codex on Core (they go through `codex app-server`) | A.models-signin | The Vault and Sign-ins lines come from `auth.health`; a ChatGPT account Core can't read says "Can't tell from here" (P07) |
+| `auth.health`'s `detail` is terminal text ("run codex login"), and unhealthy services that aren't a problem are dropped | A.models-signin | The app says "{name} needs signing in again." with Sign in again and never shows the detail (P07) |
+| `vault.recovery.restore` (replaces the vault key) is neither held nor audited | A.vault-browser-profiles, C.security-policy | Restore asks "This will: …" first (P07) |
+| `vault.vaultwarden.sync` runs `bw` synchronously on the daemon thread (Core stalls for its length) | A.vault-browser-profiles | "Syncing…" with a 10-minute timeout (P07) |
+| `hooks.changed` and `recovery_pin.changed` events | A.settings-prefs, C.approval-key-enrolment | Read again after the app's own calls (P07) |
+| The first recovery PIN on an exposed computer with no phone can only come from the phone (`independent_authorization_required`) | C.approval-key-enrolment | "Set it from your phone first." with Ask Cindro to help (P07) |
+| Release notes and a release channel in `update.check` | P.usage-backups, A.updates | "Version {v} is ready." from the release tag; no notes (P07) |
 | Reported vs estimated tokens (only turns are split) | P.usage-backups | "{r} measured · {e} estimated" counts turns (P07) |
 | `recovery_pin.set` answers `locked_out` for a wrong current PIN | C.approval-key-enrolment | The app reads status again to show the lock (P07) |
 | `bot.activity` event | P.activity-status-line | Derive from `job.changed`, `session.event`, `question.asked`/`resolved`, `approval.requested`/`resolved`, `phone.call.changed`, re-seeded by `approval.pending`, `question.list`, `jobs.list`, `phone.calls.list` |
