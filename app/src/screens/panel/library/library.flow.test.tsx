@@ -414,11 +414,13 @@ describe("the chat's Memory chip (Detailed)", () => {
     c.handle("memory.usage", () => ({
       session_id: "s_forge",
       usage: [
-        { turn: 3, epoch: 2, id: "m1", layer: "semantic", reason: "match", tokens: 10, ts: 3, text: "Likes oat milk" },
-        { turn: 3, epoch: 2, id: "goal", layer: "working", reason: "goal", tokens: 4, ts: 3, text: "the session goal" },
-        { turn: 3, epoch: 2, id: "skill:planning", layer: "procedural", reason: "skill", tokens: 9, ts: 3 },
-        { turn: 2, epoch: 2, id: "m2", layer: "semantic", reason: "recent", tokens: 10, ts: 2, text: "Works at night" },
-        { turn: 7, epoch: 1, id: "m3", layer: "semantic", reason: "recent", tokens: 10, ts: 1, text: "Old epoch" },
+        // Core's shape: a string epoch, newest row first (ORDER BY id DESC). The older epoch sorts
+        // after the newer one as text, and its turn is higher: neither may decide what's newest.
+        { turn: 3, epoch: "api:2:9f3c", id: "m1", layer: "semantic", reason: "match", tokens: 10, ts: 3, text: "Likes oat milk" },
+        { turn: 3, epoch: "api:2:9f3c", id: "goal", layer: "working", reason: "goal", tokens: 4, ts: 3, text: "the session goal" },
+        { turn: 3, epoch: "api:2:9f3c", id: "skill:planning", layer: "procedural", reason: "skill", tokens: 9, ts: 3 },
+        { turn: 2, epoch: "api:2:9f3c", id: "m2", layer: "semantic", reason: "recent", tokens: 10, ts: 2, text: "Works at night" },
+        { turn: 7, epoch: "claude:0", id: "m3", layer: "semantic", reason: "recent", tokens: 10, ts: 1, text: "Old epoch" },
       ],
     }));
     c.handle("context.budget", () => ({ session_id: "s_forge", window: 200_000, percent: 42, used_tokens: 84_000, memory_tokens: 2_000, compactions: 1 }));

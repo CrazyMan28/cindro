@@ -31,6 +31,8 @@ export const memorySupersede = defineMethod(
   { mutating: true },
 );
 export const revision = z.object({
+  /** Which row of the supersede chain this wording belongs to. */
+  memory_id: z.string().default(""),
   text: z.string().default(""),
   at: z.number().default(0),
   /** user, model, import or a bot's id; absent for a replaced version. */
@@ -79,9 +81,14 @@ export const memoryExport = defineMethod(
 
 // ------------------------------------------------------------------ a chat's memory
 
+/**
+ * One thing a turn used. `epoch` is Core's opaque `<brain>:<generation>` (plus a boot nonce for
+ * the api brain): never ordered. `turn` restarts at 1 when Core restarts. Core lists the newest
+ * row first, so only that order says which turn is newest.
+ */
 export const usageRow = z.object({
   turn: z.number().default(0),
-  epoch: z.number().default(0),
+  epoch: z.union([z.string(), z.number()]).default("").transform(String),
   id: z.string().default(""),
   reason: z.string().default(""),
   text: z.string().optional(),

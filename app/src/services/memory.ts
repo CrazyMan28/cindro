@@ -16,7 +16,7 @@ import { saveText } from "./vault";
 
 export interface UsageRow {
   turn: number;
-  epoch: number;
+  epoch: string;
   id: string;
   reason: string;
   text?: string | undefined;
@@ -26,11 +26,12 @@ export interface UsageRow {
 const NOT_MEMORY = /^(goal|mode)$|^(skill|ep|work):/;
 
 /**
- * The memories the newest (epoch, turn) of a chat used. Core counts turns from its own start and
- * starts a new epoch on a brain switch or a squeeze, so the turn alone never says which is newest.
+ * The memories the newest turn of a chat used. Core lists usage newest first (by row id). Its
+ * epoch is an opaque string (a brain switch or a squeeze makes a new one) and its turn count
+ * restarts with Core, so neither is ever compared: the first row's (epoch, turn) is the newest.
  */
 export function usedThisTurn(rows: readonly UsageRow[]): UsageRow[] {
-  const top = rows.reduce<UsageRow | undefined>((a, r) => (!a || r.epoch > a.epoch || (r.epoch === a.epoch && r.turn > a.turn) ? r : a), undefined);
+  const top = rows[0];
   if (!top) return [];
   return rows.filter((r) => r.epoch === top.epoch && r.turn === top.turn && !!r.text && !NOT_MEMORY.test(r.id));
 }
@@ -158,9 +159,42 @@ export function useMemoryFlags(botId: string) {
   return set;
 }
 
+interface VersionLike {
+  memory_id: string;
+  text: string;
+  at: number;
+  by?: string | undefined;
+  kind: string;
+}
+
+/**
+ * Earlier versions as the person sees them, newest first. After "It's changed" Core lists the old
+ * wording twice: as the replaced row and as a revision row with the same text (a Core gap). It is
+ * shown once, as replaced, with who replaced it.
+ */
+export function earlierVersions<T extends VersionLike>(rows: readonly T[]): T[] {
+  const out: T[] = [];
+  const at = new Map<string, number>();
+  for (const r of rows) {
+    const key = `${r.memory_id}\n${r.text}`;
+    const i = at.get(key);
+    const had = i === undefined ? undefined : out[i];
+    if (i === undefined || !had) {
+      at.set(key, out.length);
+      out.push(r);
+      continue;
+    }
+    const keep = had.kind === "superseded" ? had : r;
+    const other = keep === had ? r : had;
+    out[i] = { ...keep, by: keep.by ?? other.by };
+  }
+  return out.sort((a, b) => b.at - a.at);
+}
+
 export function useRevisions(id: string, open: boolean) {
   const q = useCoreQuery(qk.memoryVersions(id), (link) => link.call("memory.revisions", { id }), { when: open });
-  return { rows: q.data?.revisions ?? [], loaded: q.data !== undefined };
+  const rows = useMemo(() => earlierVersions(q.data?.revisions ?? []), [q.data]);
+  return { rows, loaded: q.data !== undefined };
 }
 
 /** One memory as Core has it now (a review's "was"); undefined until read, or when it is gone. */

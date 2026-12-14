@@ -6,15 +6,20 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import "../../src/protocol/contractA/methods";
 import { WsLink } from "../../src/protocol/link/WsLink";
+import { earlierVersions, usedThisTurn } from "../../src/services/memory";
 import { trackFailures } from "./harness/failures";
 import { startJarvisd, type Jarvisd } from "./harness/jarvisd";
+import { startMockBrain, type MockBrain } from "./harness/mockBrain";
+import { apiChat, untilCalled } from "./harness/session";
 
 const failed = trackFailures();
 let d: Jarvisd | undefined;
+let brain: MockBrain | undefined;
 let admin: WsLink | undefined;
 
 beforeAll(async () => {
-  d = await startJarvisd({});
+  brain = await startMockBrain([{ when: (r) => r.lastUserText().includes("P08_USAGE"), say: "Noted." }]);
+  d = await startJarvisd({ mockBrain: brain });
   admin = new WsLink({ url: d.url, token: d.adminToken });
   await admin.connect();
 }, 90_000);
@@ -22,6 +27,7 @@ beforeAll(async () => {
 afterAll(async () => {
   admin?.close();
   await d?.stop({ failed: failed() });
+  await brain?.close();
 });
 
 const link = () => {
@@ -44,8 +50,14 @@ describe("P08 methods against a live jarvisd", () => {
     await link().call("memory.share", { id, shared: false });
     const after = await link().call("memory.list", { owner: "exec", limit: 200 });
     expect(after.memories.find((m) => m.id === id)).toMatchObject({ pinned: true, shared: false });
+    const one = await link().call("memory.get", { id });
+    expect(one).toMatchObject({ id, text: "Ships builds on Thursdays" });
     const sup = await link().call("memory.supersede", { id, text: "Ships builds on Mondays" });
     expect(sup.superseded).toBe(id);
+    // Core lists the replaced wording twice (its row and a revision row): the app shows it once.
+    const afterSup = await link().call("memory.revisions", { id: sup.id });
+    expect(afterSup.revisions.filter((r) => r.text === "Ships builds on Thursdays").length).toBeGreaterThanOrEqual(1);
+    expect(earlierVersions(afterSup.revisions).map((r) => r.text)).toEqual(["Ships builds on Thursdays", "Ships builds on Fridays"]);
     await link().call("memory.remove", { id: sup.id });
     const gone = await link().call("memory.list", { owner: "exec", limit: 200 });
     expect(gone.memories.some((m) => m.id === sup.id)).toBe(false);
@@ -63,6 +75,15 @@ describe("P08 methods against a live jarvisd", () => {
     const s = await link().call("memory.settings.get", {});
     expect(typeof s.retention_days).toBe("number");
     expect(Array.isArray(s.never_store)).toBe(true);
+    const first = life.life.preference?.find((m) => m.text === "Likes oat milk");
+    const changed = await link().call("memory.life.set", { text: "Likes soy milk", kind: "preference", replaces: first?.id ?? "" });
+    expect(changed.id).toBeTruthy();
+    const life2 = await link().call("memory.life", {});
+    expect(life2.life.preference?.map((m) => m.text)).toContain("Likes soy milk");
+    expect(life2.life.preference?.map((m) => m.text)).not.toContain("Likes oat milk");
+    await link().call("memory.settings.set", { retention_days: 90, never_store: ["passport"] });
+    expect(await link().call("memory.settings.get", {})).toEqual({ retention_days: 90, never_store: ["passport"] });
+    await link().call("memory.settings.set", { retention_days: 0, never_store: [] });
     const ex = await link().call("memory.export", {});
     expect(ex.version).toBe(2);
     expect(ex.memories.length).toBeGreaterThan(0);
@@ -92,6 +113,7 @@ describe("P08 methods against a live jarvisd", () => {
     expect(Array.isArray((await link().call("skills.list_archived", {})).skills)).toBe(true);
     await link().call("skills.remove", { name: "p08-check" });
     await expect(link().call("skills.get", { name: "p08-check" })).rejects.toMatchObject({ code: "no_skill" });
+    await expect(link().call("skills.unarchive", { name: "p08-nothing-tidied" })).rejects.toMatchObject({ code: "no_skill" });
   });
 
   it("/ commands: create, list (no body), refuse a taken name, remove; reviews list", async () => {
@@ -102,4 +124,15 @@ describe("P08 methods against a live jarvisd", () => {
     await link().call("command.remove", { name: "p08-check" });
     await expect(link().call("review.list", {})).resolves.toMatchObject({ proposals: [] });
   });
+
+  it("a real turn's memory.usage: string epochs, newest row first", async () => {
+    const sid = await apiChat(link());
+    await link().callRaw("memory.add", { text: "P08_USAGE likes oat milk in coffee", owner: "exec", pinned: true });
+    await link().callRaw("session.send", { session_id: sid, text: "P08_USAGE what milk do I like?" });
+    const u = await untilCalled(() => link().call("memory.usage", { session: sid }), (r) => r.usage.length > 0, 30_000);
+    expect(typeof u.usage[0]?.epoch).toBe("string");
+    expect(u.usage[0]?.epoch).toMatch(/^api:/);
+    expect(usedThisTurn(u.usage).some((r) => r.text?.includes("P08_USAGE"))).toBe(true);
+    await brain?.drained(15_000);
+  }, 60_000);
 });
