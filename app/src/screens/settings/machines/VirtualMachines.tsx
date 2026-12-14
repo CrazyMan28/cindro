@@ -1,45 +1,62 @@
 /**
- * A remote machine's Virtual machines (P05, proxmox.*): asked only when you press Check (each
- * call runs on the machine and can take a minute). Each VM can be restarted (after saying what
- * that does) or left alone; below are the agent's questions, Look over every VM, Pinged rules and
- * a line to tell the agent something.
+ * A Linux machine's Virtual machines (P05, proxmox.*): asked only when you press Check (each call
+ * runs on the machine and can take a minute, with the seconds shown). A machine with no VMs is not
+ * Proxmox and gets nothing more. Otherwise, in order of need: the helper's questions, then one line
+ * per VM (its state, its use, Left alone) with Restart and Leave alone behind its own More, then one
+ * More for the rest: Look over every virtual machine, Alerts and Tell the helper.
  */
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { connected as common, machines } from "../../../copy/strings";
 import type { PingedRule, Vm, VmQuestion } from "../../../protocol/contractA/methods/machines";
-import { usePinged, useScout, useVmChange, useVmQuestions, useVms } from "../../../services/machines";
+import { useLeaveAlone, usePinged, useScout, useVmChange, useVmQuestions, useVms } from "../../../services/machines";
 import { Segmented } from "../../../ui/Segmented";
+import { srOnly } from "../../../ui/ui.css";
 import * as c from "../connected/connected.css";
+import { Press, Slow } from "../connected/Pending";
 import * as s from "./machines.css";
 
 const copy = machines.vms;
 
 export function VirtualMachines({ machine, name }: { machine: string; name: string }) {
   const [on, setOn] = useState(false);
-  const { vms, asking, error } = useVms(machine, on);
+  const { vms, asking, error, retry } = useVms(machine, name, on);
+  const head = useRef<HTMLHeadingElement>(null);
+  const loaded = vms !== undefined;
+  useEffect(() => {
+    if (loaded) head.current?.focus();
+  }, [loaded]);
   return (
-    <div className={c.fold}>
+    <div className={c.foldSoft}>
       {!on && (
         <div className={c.buttons}>
-          <button type="button" className={c.small} onClick={() => { setOn(true); }}>
-            {copy.check(name)}
+          <button type="button" className={c.small} aria-label={copy.checkOn(name)} onClick={() => { setOn(true); }}>
+            {copy.check}
           </button>
         </div>
       )}
-      {asking && <p className={c.waiting} role="status" aria-busy="true">{copy.asking(name)}</p>}
-      {error && <p className={c.error} role="alert">{error}</p>}
+      {asking && <Slow text={copy.asking(name)} />}
+      {error && (
+        <>
+          <p className={c.error} role="alert">{error}</p>
+          <div className={c.buttons}>
+            <button type="button" className={c.small} onClick={retry}>
+              {copy.checkAgain}
+            </button>
+          </div>
+        </>
+      )}
       {vms && (
         <>
-          <span className={c.subhead}>{copy.on(name)}</span>
+          <h6 ref={head} tabIndex={-1} className={c.subhead}>{copy.on(name)}</h6>
           {vms.length === 0 ? (
             <p className={c.hint}>{copy.none}</p>
           ) : (
-            <VmList machine={machine} name={name} vms={vms} />
+            <>
+              <Questions machine={machine} name={name} />
+              <VmList machine={machine} name={name} vms={vms} />
+              <MoreVms machine={machine} name={name} />
+            </>
           )}
-          <Questions machine={machine} />
-          <Scout machine={machine} />
-          <Pinged machine={machine} />
-          <Tell machine={machine} name={name} />
         </>
       )}
     </div>
@@ -47,166 +64,260 @@ export function VirtualMachines({ machine, name }: { machine: string; name: stri
 }
 
 function VmList({ machine, name, vms }: { machine: string; name: string; vms: Vm[] }) {
-  const alone = useVmChange(machine);
-  const leave = (vm: Vm, yes: boolean) => {
-    const now = vms.filter((v) => v.blocklisted).map((v) => v.vmid);
-    const vmids = yes ? [...now.filter((id) => id !== vm.vmid), vm.vmid] : now.filter((id) => id !== vm.vmid);
-    void alone.change("proxmox.set_blocklist", { machine, vmids }, "vms");
-  };
+  const alone = useLeaveAlone(machine, name);
   return (
     <>
       <ul className={c.list} aria-label={copy.on(name)}>
         {vms.map((vm) => (
-          <VmItem key={vm.vmid} machine={machine} machineName={name} vm={vm} onLeave={(yes) => { leave(vm, yes); }} busy={alone.busy} />
+          <VmItem key={vm.vmid} machine={machine} machineName={name} vm={vm} alone={alone} />
         ))}
       </ul>
-      <p className={c.hint}>{copy.leaveHint}</p>
       {alone.error && <p className={c.error} role="alert">{alone.error}</p>}
     </>
   );
 }
 
-function VmItem({ machine, machineName, vm, onLeave, busy }: { machine: string; machineName: string; vm: Vm; onLeave: (yes: boolean) => void; busy: boolean }) {
-  const restart = useVmChange(machine);
+function VmItem({ machine, machineName, vm, alone }: { machine: string; machineName: string; vm: Vm; alone: ReturnType<typeof useLeaveAlone> }) {
+  const restart = useVmChange(machine, machineName);
+  const [more, setMore] = useState(false);
   const [asking, setAsking] = useState(false);
-  const [done, setDone] = useState(false);
+  const [sent, setSent] = useState(false);
   const label = vm.name || String(vm.vmid);
-  const state = copy.state[vm.status] ?? vm.status;
+  const use = copy.use(vm.cpu_pct, vm.mem_pct);
+  const leftAlone = alone.isLeftAlone(vm);
   return (
     <li className={c.item}>
       <div className={c.itemHead}>
         <div className={c.itemText}>
           <h6 className={c.itemName}>{label}</h6>
-          <span className={c.itemSub}>{copy.sub(state, vm.cpu_pct, vm.mem_pct)}</span>
-          {vm.pending_restart && <span className={c.itemSub}>{copy.restartPending}</span>}
+          <span className={s.vmMeta}>
+            <span className={s.vmState} data-state={vm.status}>{copy.state[vm.status] ?? vm.status}</span>
+            {use && <span className={s.vmUse}>{use}</span>}
+            {leftAlone && <span className={c.badge}>{copy.leftAlone}</span>}
+            {vm.pending_restart && <span className={c.badgeWarn}>{copy.restartPending}</span>}
+          </span>
         </div>
         <div className={c.buttons}>
-          <button type="button" className={c.quiet} aria-expanded={asking} onClick={() => { setAsking((a) => !a); setDone(false); }}>
-            {copy.restartThing(label)}
+          <button type="button" className={c.quiet} aria-expanded={more} aria-label={common.moreFor(label)} onClick={() => { setMore((m) => !m); setAsking(false); }}>
+            {common.more}
           </button>
         </div>
       </div>
-      <label className={c.tick}>
-        <input type="checkbox" className={c.tickBox} checked={vm.blocklisted} disabled={busy} onChange={(e) => { onLeave(e.target.checked); }} />
-        {copy.leaveAlone(label)}
-      </label>
-      {asking && (
-        <div className={c.fold}>
-          <p className={c.line}>{copy.restartWill(label, machineName)}</p>
-          <div className={c.buttons}>
+      {more && (
+        <div className={c.foldSoft}>
+          <div className={s.switchRow}>
             <button
               type="button"
-              className={c.danger}
-              disabled={restart.busy}
+              role="switch"
+              aria-checked={leftAlone}
+              aria-label={copy.leaveAlone(label)}
+              aria-disabled={alone.busy || undefined}
+              className={c.switchTrack}
               onClick={() => {
-                void restart.change("proxmox.restart_vm", { machine, vmid: vm.vmid }, "vms").then((ok) => {
-                  if (!ok) return;
-                  setAsking(false);
-                  setDone(true);
-                });
+                if (!alone.busy) alone.leave(vm.vmid, !leftAlone);
               }}
             >
-              {copy.restart}
+              <span className={c.switchKnob} />
             </button>
-            <button type="button" className={c.quiet} onClick={() => { setAsking(false); }}>
-              {common.cancel}
-            </button>
+            <span className={c.line} aria-hidden="true">{copy.leaveAlone(label)}</span>
           </div>
+          {alone.pending === vm.vmid ? <Slow text={copy.saving} /> : leftAlone && <p className={c.hint}>{copy.leftAloneHint(label)}</p>}
+          {asking ? (
+            <>
+              <p className={c.line}>{copy.restartWill(label, machineName)}</p>
+              <div className={c.buttons}>
+                <Press
+                  className={c.danger}
+                  busy={restart.busy}
+                  busyLabel={copy.restarting}
+                  onPress={() => {
+                    void restart.change("proxmox.restart_vm", { machine, vmid: vm.vmid }, "vms").then((ok) => {
+                      if (!ok) return;
+                      setAsking(false);
+                      setSent(true);
+                    });
+                  }}
+                >
+                  {copy.restart}
+                </Press>
+                <button type="button" className={c.quiet} onClick={() => { setAsking(false); }}>
+                  {common.cancel}
+                </button>
+              </div>
+              {restart.busy && <Slow text={copy.restartingThing(label, machineName)} />}
+            </>
+          ) : (
+            <div className={c.buttons}>
+              <button type="button" className={c.small} aria-label={copy.restartThing(label)} onClick={() => { setAsking(true); setSent(false); }}>
+                {copy.restart}
+              </button>
+            </div>
+          )}
         </div>
       )}
-      {done && <p className={c.good} role="status">{copy.restarted(label)}</p>}
+      {sent && <p className={c.progress} role="status">{copy.restartSent(label)}</p>}
       {restart.error && <p className={c.error} role="alert">{restart.error}</p>}
     </li>
   );
 }
 
-function Questions({ machine }: { machine: string }) {
+function Questions({ machine, name }: { machine: string; name: string }) {
   const questions = useVmQuestions(machine, true);
-  if (questions.length === 0) return null;
+  const [answered, setAnswered] = useState<ReadonlySet<string>>(new Set());
+  const [sent, setSent] = useState(false);
+  const open = questions.filter((q) => !answered.has(q.qid));
+  if (open.length === 0) return sent ? <p className={c.progress} role="status">{copy.sent}</p> : null;
   return (
-    <div className={c.fold}>
-      <span className={c.subhead}>{copy.questions}</span>
-      {questions.map((q) => (
-        <Question key={q.qid} machine={machine} q={q} />
+    <div className={c.foldSoft}>
+      <span className={c.subhead}>{copy.questions(name)}</span>
+      {open.map((q) => (
+        <Question
+          key={q.qid}
+          machine={machine}
+          name={name}
+          q={q}
+          onSent={() => {
+            setAnswered((a) => new Set([...a, q.qid]));
+            setSent(true);
+          }}
+        />
       ))}
+      {sent && <p className={c.progress} role="status">{copy.sent}</p>}
     </div>
   );
 }
 
-function Question({ machine, q }: { machine: string; q: VmQuestion }) {
-  const answer = useVmChange(machine);
+function Question({ machine, name, q, onSent }: { machine: string; name: string; q: VmQuestion; onSent: () => void }) {
+  const answer = useVmChange(machine, name);
   const [words, setWords] = useState("");
+  const [said, setSaid] = useState<string | undefined>(undefined);
   const send = (text: string) => {
-    void answer.change("proxmox.answer", { machine, qid: q.qid, answer: text }, "questions");
+    setSaid(text);
+    void answer.change("proxmox.answer", { machine, qid: q.qid, answer: text }, "questions").then((ok) => {
+      if (ok) onSent();
+      else setSaid(undefined);
+    });
   };
   return (
-    <fieldset className={c.form}>
-      <legend className={c.legend}>{q.question}</legend>
-      {q.options.length > 0 && (
-        <div className={c.buttons}>
-          {q.options.map((o) => (
-            <button key={o} type="button" className={c.small} disabled={answer.busy} onClick={() => { send(o); }}>
-              {o}
+    <fieldset className={s.ask}>
+      <legend className={s.askText}>{q.question}</legend>
+      {said !== undefined && answer.busy ? (
+        <Slow text={copy.youSaid(said)} />
+      ) : (
+        <>
+          {q.options.length > 0 && (
+            <div className={c.buttons}>
+              {q.options.map((o, i) => (
+                <button key={o} type="button" className={i === 0 ? c.primary : c.small} onClick={() => { send(o); }}>
+                  {o}
+                </button>
+              ))}
+            </div>
+          )}
+          <div className={s.answerRow}>
+            <label className={c.label}>
+              {copy.yourAnswer}
+              <input className={c.input} value={words} onChange={(e) => { setWords(e.target.value); }} />
+            </label>
+            <button type="button" className={c.quiet} disabled={!words.trim()} onClick={() => { send(words.trim()); }}>
+              {copy.answer}
             </button>
-          ))}
-        </div>
+          </div>
+        </>
       )}
-      <div className={s.answerRow}>
-        <input className={c.input} aria-label={copy.yourAnswer} value={words} onChange={(e) => { setWords(e.target.value); }} />
-        <button type="button" className={c.quiet} disabled={answer.busy || !words.trim()} onClick={() => { send(words.trim()); }}>
-          {copy.answer}
-        </button>
-      </div>
       {answer.error && <p className={c.error} role="alert">{answer.error}</p>}
     </fieldset>
   );
 }
 
-function Scout({ machine }: { machine: string }) {
-  const scout = useScout(machine);
-  const st = scout.state;
-  const running = st?.state === "running";
+/** The rarer things, behind one More: look over every VM, alerts, a word to the helper. */
+function MoreVms({ machine, name }: { machine: string; name: string }) {
+  const [open, setOpen] = useState(false);
   return (
-    <div className={c.fold}>
+    <div className={c.foldSoft}>
       <div className={c.buttons}>
-        <button type="button" className={c.small} disabled={scout.busy || running} onClick={scout.start}>
-          {copy.lookOver}
+        <button type="button" className={c.quiet} aria-expanded={open} aria-label={copy.more(name)} onClick={() => { setOpen((o) => !o); }}>
+          {common.more}
         </button>
       </div>
-      {running && (
-        <p className={c.waiting} role="status">
-          {copy.lookedAt(st.done ?? 0, st.total ?? 0, st.current_name ?? "")}
-        </p>
+      {open && (
+        <div className={c.foldSoft}>
+          <Scout machine={machine} name={name} />
+          <Alerts machine={machine} name={name} />
+          <Tell machine={machine} name={name} />
+        </div>
       )}
-      {st?.state === "done" && <p className={c.good} role="status">{copy.lookedAll}</p>}
-      {scout.error && <p className={c.error} role="alert">{scout.error}</p>}
     </div>
   );
 }
 
-function Pinged({ machine }: { machine: string }) {
-  const rules = usePinged(machine, true);
-  const remove = useVmChange(machine);
+function Scout({ machine, name }: { machine: string; name: string }) {
+  const scout = useScout(machine, name);
+  const v = scout.view;
+  return (
+    <div className={c.foldSoft}>
+      <div className={c.buttons}>
+        <Press className={c.small} busy={scout.busy} busyLabel={copy.lookingOver} onPress={scout.start}>
+          {copy.lookOver}
+        </Press>
+      </div>
+      {v.phase === "starting" && <Slow text={copy.starting} />}
+      {v.phase === "running" && (
+        <p className={c.progress} role="status">
+          {copy.lookedAt(v.state.done ?? 0, v.state.total ?? 0, v.state.current_name ?? "")}
+        </p>
+      )}
+      {v.phase === "done" && (
+        <>
+          <p className={c.good} role="status">{copy.lookedAll(v.total)}</p>
+          {v.results.length > 0 && (
+            <ul className={c.list} aria-label={copy.found}>
+              {v.results.map((r, i) => (
+                <li key={`${String(r.vmid ?? i)}:${r.name}`} className={c.item}>
+                  <span className={c.itemName}>{r.name}</span>
+                  {r.ok || !r.error ? <span className={c.itemSub}>{r.summary}</span> : <span className={c.error}>{r.error}</span>}
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+      {v.phase === "ended" && <p className={c.error} role="alert">{v.text}</p>}
+    </div>
+  );
+}
+
+function Alerts({ machine, name }: { machine: string; name: string }) {
+  const { rules, error, retry } = usePinged(machine, name, true);
   const [adding, setAdding] = useState(false);
   return (
-    <div className={c.fold}>
-      <span className={c.subhead}>{copy.pinged}</span>
-      <p className={c.hint}>{copy.pingedHint}</p>
-      {rules && rules.length === 0 && <p className={c.hint}>{copy.noRules}</p>}
+    <div className={c.foldSoft}>
+      <span className={c.subhead}>{copy.alerts}</span>
+      <p className={c.hint}>{copy.alertsHint(name)}</p>
+      {error && (
+        <>
+          <p className={c.error} role="alert">{error}</p>
+          <div className={c.buttons}>
+            <button type="button" className={c.small} onClick={retry}>
+              {machines.tryAgain}
+            </button>
+          </div>
+        </>
+      )}
+      {rules && rules.length === 0 && <p className={c.hint}>{copy.noAlerts}</p>}
       {rules && rules.length > 0 && (
-        <ul className={c.list} aria-label={copy.pinged}>
+        <ul className={c.list} aria-label={copy.alerts}>
           {rules.map((r) => (
-            <RuleItem key={r.id} rule={r} busy={remove.busy} onRemove={() => { void remove.change("proxmox.pinged_remove", { machine, rule_id: r.id }, "pinged"); }} />
+            <RuleItem key={r.id} machine={machine} name={name} rule={r} />
           ))}
         </ul>
       )}
-      {remove.error && <p className={c.error} role="alert">{remove.error}</p>}
       <div className={c.buttons}>
         <button type="button" className={c.small} aria-expanded={adding} onClick={() => { setAdding((a) => !a); }}>
-          {copy.addRule}
+          {copy.addAlert}
         </button>
       </div>
-      {adding && <AddRule machine={machine} onDone={() => { setAdding(false); }} />}
+      {adding && <AddAlert machine={machine} name={name} onDone={() => { setAdding(false); }} />}
     </div>
   );
 }
@@ -216,42 +327,50 @@ const ruleWhen = (r: PingedRule): string => {
   return typeof t.time === "string" ? t.time : typeof t.condition === "string" ? t.condition : "";
 };
 
-function RuleItem({ rule, busy, onRemove }: { rule: PingedRule; busy: boolean; onRemove: () => void }) {
-  const when = ruleWhen(rule);
+function RuleItem({ machine, name, rule }: { machine: string; name: string; rule: PingedRule }) {
+  const remove = useVmChange(machine, name);
+  const line = copy.ruleLine([rule.enabled ? "" : copy.off, copy.ruleThen(ruleWhen(rule), rule.action)]);
   return (
     <li className={c.item}>
       <div className={c.itemHead}>
         <div className={c.itemText}>
           <span className={c.itemName}>{rule.name}</span>
-          <span className={c.itemSub}>{[when, rule.action].filter(Boolean).join(" → ")}</span>
+          <span className={c.itemSub}>{line}</span>
         </div>
         <div className={c.buttons}>
-          <button type="button" className={c.quiet} disabled={busy} aria-label={copy.removeThing(rule.name)} onClick={onRemove}>
-            {copy.removeThing(rule.name)}
-          </button>
+          <Press
+            className={c.quiet}
+            busy={remove.busy}
+            busyLabel={copy.removing}
+            label={copy.removeThing(rule.name)}
+            onPress={() => { void remove.change("proxmox.pinged_remove", { machine, rule_id: rule.id }, "pinged"); }}
+          >
+            {copy.remove}
+          </Press>
         </div>
       </div>
+      {remove.error && <p className={c.error} role="alert">{remove.error}</p>}
     </li>
   );
 }
 
 type When = "condition" | "schedule";
 
-function AddRule({ machine, onDone }: { machine: string; onDone: () => void }) {
-  const add = useVmChange(machine);
-  const [name, setName] = useState("");
+function AddAlert({ machine, name, onDone }: { machine: string; name: string; onDone: () => void }) {
+  const add = useVmChange(machine, name);
+  const [title, setTitle] = useState("");
   const [when, setWhen] = useState<When>("condition");
   const [condition, setCondition] = useState("");
   const [time, setTime] = useState("");
   const [action, setAction] = useState("");
   const trigger = when === "schedule" ? time : condition.trim();
-  const ready = !!name.trim() && !!action.trim() && !!trigger;
+  const ready = !!title.trim() && !!action.trim() && !!trigger;
   return (
     <fieldset className={c.form}>
-      <legend className={c.legend}>{copy.addRule}</legend>
+      <legend className={srOnly}>{copy.addAlert}</legend>
       <label className={c.label}>
         {copy.ruleName}
-        <input className={c.input} value={name} onChange={(e) => { setName(e.target.value); }} />
+        <input className={c.input} value={title} onChange={(e) => { setTitle(e.target.value); }} />
       </label>
       <span className={c.subhead} aria-hidden="true">{copy.when}</span>
       <Segmented
@@ -279,38 +398,44 @@ function AddRule({ machine, onDone }: { machine: string; onDone: () => void }) {
         <input className={c.input} value={action} onChange={(e) => { setAction(e.target.value); }} />
       </label>
       <div className={c.buttons}>
-        <button
-          type="button"
+        <Press
           className={c.primary}
-          disabled={add.busy || !ready}
-          onClick={() => {
-            const params = when === "schedule" ? { machine, name: name.trim(), action: action.trim(), time } : { machine, name: name.trim(), action: action.trim(), condition: trigger };
+          busy={add.busy}
+          busyLabel={copy.adding}
+          disabled={!ready}
+          onPress={() => {
+            const params = when === "schedule" ? { machine, name: title.trim(), action: action.trim(), time } : { machine, name: title.trim(), action: action.trim(), condition: trigger };
             void add.change("proxmox.pinged_add", params, "pinged").then((ok) => {
               if (ok) onDone();
             });
           }}
         >
           {copy.addIt}
-        </button>
+        </Press>
       </div>
+      {add.busy && <Slow text={copy.adding} />}
       {add.error && <p className={c.error} role="alert">{add.error}</p>}
     </fieldset>
   );
 }
 
 function Tell({ machine, name }: { machine: string; name: string }) {
-  const tell = useVmChange(machine);
+  const tell = useVmChange(machine, name);
   const [text, setText] = useState("");
   const [sent, setSent] = useState(false);
   return (
-    <div className={c.fold}>
+    <div className={c.foldSoft}>
       <div className={s.answerRow}>
-        <input className={c.input} aria-label={copy.tell(name)} placeholder={copy.tell(name)} value={text} onChange={(e) => { setText(e.target.value); setSent(false); }} />
-        <button
-          type="button"
+        <label className={c.label}>
+          {copy.tell(name)}
+          <input className={c.input} value={text} onChange={(e) => { setText(e.target.value); setSent(false); }} />
+        </label>
+        <Press
           className={c.small}
-          disabled={tell.busy || !text.trim()}
-          onClick={() => {
+          busy={tell.busy}
+          busyLabel={copy.sending}
+          disabled={!text.trim()}
+          onPress={() => {
             void tell.change("proxmox.send_directive", { machine, text: text.trim() }, "questions").then((ok) => {
               if (!ok) return;
               setText("");
@@ -319,9 +444,10 @@ function Tell({ machine, name }: { machine: string; name: string }) {
           }}
         >
           {copy.send}
-        </button>
+        </Press>
       </div>
-      {sent && <p className={c.good} role="status">{copy.sent}</p>}
+      {tell.busy && <Slow text={copy.sending} />}
+      {sent && <p className={c.progress} role="status">{copy.sent}</p>}
       {tell.error && <p className={c.error} role="alert">{tell.error}</p>}
     </div>
   );

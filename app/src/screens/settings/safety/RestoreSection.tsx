@@ -3,7 +3,7 @@
  * will do first (what's there now is replaced: Core shows no preview), then `snapshot.restore`.
  */
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { connected as common, safety as copy } from "../../../copy/strings";
 import type { RestorePoint } from "../../../protocol/contractA/methods/safety";
 import { qk } from "../../../query/keys";
@@ -12,7 +12,10 @@ import * as c from "../connected/connected.css";
 import { Fold, Said } from "./parts";
 import * as s from "./safety.css";
 
-const fileName = (path: string): string => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+const parts = (path: string): string[] => path.split(/[\\/]/).filter(Boolean);
+const fileName = (path: string): string => parts(path).pop() ?? path;
+/** The file and its folder ("notes/plan.md"): the full path is in its title. */
+const shortPath = (path: string): string => parts(path).slice(-2).join("/") || path;
 
 export function RestoreSection({ open, onToggle }: { open: boolean; onToggle: () => void }) {
   const data = useRestorePoints();
@@ -43,16 +46,19 @@ export function RestoreSection({ open, onToggle }: { open: boolean; onToggle: ()
 
 function Point({ point, restore }: { point: RestorePoint; restore: Change<"snapshot.restore"> }) {
   const [sure, setSure] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
   const name = fileName(point.path);
   return (
     <li className={c.item}>
       <div className={c.itemHead}>
         <div className={c.itemText}>
           <h5 className={c.itemName}>{name}</h5>
-          <span className={`${c.itemSub} ${s.mono}`}>{point.path}</span>
+          <span className={`${c.itemSub} ${s.mono}`} title={point.path}>
+            {shortPath(point.path)}
+          </span>
           <span className={c.itemSub}>{[size(point.size), when(point.at)].filter(Boolean).join(" · ")}</span>
         </div>
-        <button type="button" className={c.small} aria-expanded={sure} onClick={() => { setSure((x) => !x); }}>
+        <button ref={trigger} type="button" className={c.small} aria-expanded={sure} aria-label={copy.restore.putBackThing(name)} onClick={() => { setSure((x) => !x); }}>
           {copy.restore.putBack}
         </button>
       </div>
@@ -67,12 +73,20 @@ function Point({ point, restore }: { point: RestorePoint; restore: Change<"snaps
               onClick={() => {
                 if (restore.busy) return;
                 setSure(false);
+                trigger.current?.focus();
                 void restore.run({ id: point.id });
               }}
             >
-              {copy.restore.putBackThing(name)}
+              {copy.restore.putItBack}
             </button>
-            <button type="button" className={c.quiet} onClick={() => { setSure(false); }}>
+            <button
+              type="button"
+              className={c.quiet}
+              onClick={() => {
+                setSure(false);
+                trigger.current?.focus();
+              }}
+            >
               {common.cancel}
             </button>
           </div>

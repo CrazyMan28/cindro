@@ -123,6 +123,12 @@ export const scheduleRunNow = defineMethod(
   z.object({ ok: z.boolean().default(false), session_id: z.string().optional() }).loose(),
   { mutating: true },
 );
+/** Whether STOP is on, and whether it paused routines (`emergency.status`, read tier). */
+export const emergencyStatus = defineMethod(
+  "emergency.status",
+  empty,
+  z.object({ engaged: z.boolean().optional(), schedules_paused: z.boolean().optional(), queue_paused: z.boolean().optional() }).loose(),
+);
 /** Host only: Core refuses a remote desktop client, and the phone channel never has it. */
 export const scheduleWebhookToken = defineMethod(
   "schedule.webhook_token",
@@ -138,6 +144,8 @@ export const proactiveSettings = z
     tz: z.string().optional(),
     briefing_time: z.string().optional(),
     briefing_days: z.string().optional(),
+    /** The briefing moves with the end of quiet hours (Core's default); setting a time turns it off. */
+    briefing_follow_quiet: z.boolean().optional(),
     quiet_start: z.string().optional(),
     quiet_end: z.string().optional(),
     vips: z.array(z.string()).optional(),
@@ -201,6 +209,13 @@ export const ordersResume = defineMethod("proactive.orders.resume", orderId, sta
 export const ordersRemove = defineMethod("proactive.orders.remove", orderId, okResult);
 export const ordersRunNow = defineMethod("proactive.orders.run_now", orderId, okResult, { mutating: true });
 
+// ------------------------------------------------------------------ Teammates (P06 review fixes)
+
+/** Which bots may hand work to which (`team.links.*`): a link works both ways. Cindro and a bot's parent or helpers always may. */
+export const teamLink = z.object({ a: z.string(), b: z.string(), created: z.number().optional() }).loose();
+export const teamLinksList = defineMethod("team.links.list", empty, z.object({ links: z.array(teamLink).default([]) }).loose());
+export const teamLinksSet = defineMethod("team.links.set", z.object({ a: z.string(), b: z.string(), linked: z.boolean() }), okResult, { mutating: true });
+
 declare module "../registry" {
   interface Methods {
     "profile.list": typeof profileList;
@@ -210,6 +225,8 @@ declare module "../registry" {
     "bots.identity.set": typeof botsIdentitySet;
     "bots.voice.set": typeof botsVoiceSet;
     "bots.stage.set": typeof botsStageSet;
+    "team.links.list": typeof teamLinksList;
+    "team.links.set": typeof teamLinksSet;
     "bots.architecture.get": typeof botsArchitectureGet;
     "bots.architecture.set": typeof botsArchitectureSet;
     "bots.archive": typeof botsArchive;
@@ -220,6 +237,7 @@ declare module "../registry" {
     "schedule.remove": typeof scheduleRemove;
     "schedule.run_now": typeof scheduleRunNow;
     "schedule.webhook_token": typeof scheduleWebhookToken;
+    "emergency.status": typeof emergencyStatus;
     "proactive.get": typeof proactiveGet;
     "proactive.set": typeof proactiveSet;
     "proactive.loops.list": typeof loopsList;

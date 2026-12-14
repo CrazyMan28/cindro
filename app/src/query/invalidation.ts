@@ -12,26 +12,39 @@ import type { QueryClient } from "@tanstack/react-query";
 import type { CoreEvent, LinkState } from "../protocol/link/CoreLink";
 import { qk, type QueryKeyName } from "./keys";
 
-export const INVALIDATION: Readonly<Record<string, readonly QueryKeyName[]>> = {
-  "bots.changed": ["bots"],
+/** The key names that take no argument: an event invalidates a whole root, never one id. */
+export type RootKeyName = { [K in QueryKeyName]: Parameters<(typeof qk)[K]>["length"] extends 0 ? K : never }[QueryKeyName];
+
+export const INVALIDATION: Readonly<Record<string, readonly RootKeyName[]>> = {
+  // S10: Core makes a bot's standing chat with it; Ask's chat list routes chats by it.
+  "bots.changed": ["bots", "panels", "sessions"],
+  // ControlServer::broadcastSessionOpened: a new chat is in Ask's chat list at once.
+  "session.opened": ["sessions"],
   "devices.changed": ["devices"],
   "policy.changed": ["policy", "safety"],
   "models.changed": ["models"],
-  "memory.changed": ["memory"],
+  "memory.changed": ["memory", "search"],
   "notes.changed": ["notes"],
   "ui.prefs.changed": ["prefs"],
-  "profile.changed": ["profile"],
+  // P02: a bot's Brain line is its panel's `voice_brain`, under its own `panels` root.
+  "profile.changed": ["profile", "bots", "panels"],
   "mode.changed": ["mode"],
-  "proactive.changed": ["proactive"],
-  "workspace.changed": ["workspace"],
+  "proactive.changed": ["proactive", "items", "reviews"],
+  // A file write reads Settings › Folders' list again (cheap), never every folder's conflicts; the
+  // bot panel's Files (S08) read under their own root, so a changed tree refetches them too.
+  "workspace.changed": ["workspace", "folders", "files"],
   "action.updated": ["actions"],
-  "workspace.roots.changed": ["workspace"],
-  "workspace.folders.changed": ["workspace"],
-  "workspace.conflict.detected": ["workspace"],
+  "workspace.roots.changed": ["workspace", "folders", "conflicts", "files"],
+  "workspace.folders.changed": ["workspace", "folders", "folderSyncAll", "files"],
+  "workspace.conflict.detected": ["conflicts"],
   "coding.changed": ["coding"],
   "desktop.changed": ["desktop"],
   "onboarding.changed": ["onboarding"],
   "security.configuration_applied": ["coreSettings", "connected", "policy", "safety", "vault", "models", "hooks"],
+  // A phone gets no security.configuration_applied (DeviceServer): an allow reads Core's settings
+  // again, and a held switch lands once Core reads the wanted value (S12 review B2); an allowed
+  // Connected change (P03) lands with it too.
+  "approval.resolved": ["coreSettings", "connected"],
   "auth.health": ["auth"],
   "auth.chatgpt.login": ["auth"],
   "auth.claude.login": ["auth"],
@@ -41,12 +54,15 @@ export const INVALIDATION: Readonly<Record<string, readonly QueryKeyName[]>> = {
   "notify.event": ["notify"],
   "inbox.message": ["inbox"],
   "inbox.delivered": ["inbox"],
-  "ui.manifest.changed": ["manifest"],
+  // Core gave up delivering a teammate message for now; it stays in that bot's inbox.
+  "inbox.delivery.held": ["inbox"],
+  // Custom commands are part of the manifest (ControlServer command.create/remove).
+  "ui.manifest.changed": ["manifest", "commands"],
   "tui.layout.changed": ["tuiLayout"],
 };
 
 export function invalidationFor(event: string): readonly (readonly string[])[] {
-  return (INVALIDATION[event] ?? []).map((name) => (qk[name] as () => readonly string[])());
+  return (INVALIDATION[event] ?? []).map((name) => qk[name]());
 }
 
 interface EventSource {
@@ -55,8 +71,16 @@ interface EventSource {
   onState(fn: (s: LinkState) => void): () => void;
 }
 
+export interface InvalidationOpts {
+  /**
+   * A query this says is final sits out the refetch-everything after a reconnect; its own event
+   * still refetches it (S11: a finished setup; S02: `onboarding.get` re-checks sign-ins each call).
+   */
+  settled?: (queryKey: readonly unknown[], data: unknown) => boolean;
+}
+
 /** Wire a link to a query client; returns the stop function. */
-export function attachInvalidation(link: EventSource, client: QueryClient): () => void {
+export function attachInvalidation(link: EventSource, client: QueryClient, { settled }: InvalidationOpts = {}): () => void {
   // onState does not replay the current state: a link already connected counts as the first connect.
   let everConnected = link.state === "connected";
   let dropped = false;
@@ -68,7 +92,7 @@ export function attachInvalidation(link: EventSource, client: QueryClient): () =
       if (everConnected) dropped = true;
       return;
     }
-    if (everConnected && dropped) void client.invalidateQueries();
+    if (everConnected && dropped) void client.invalidateQueries(settled ? { predicate: (q) => !settled(q.queryKey, q.state.data) } : undefined);
     everConnected = true;
     dropped = false;
   });

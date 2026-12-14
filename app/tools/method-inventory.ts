@@ -6,8 +6,13 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-/** `m == …` routes a name; so does `m != …` guarding the last branch of a family (the mail watch). */
-const DISPATCH = /\b(?:m|method|req\.method)\s*[=!]=\s*QStringLiteral\("([a-z0-9_.]+)"\)/g;
+/** `m == …` routes a name. `m != …` is a guard ("not handled here"), never a route. */
+const DISPATCH = /\b(?:m|method|req\.method)\s*==\s*QStringLiteral\("([a-z0-9_.]+)"\)/g;
+/**
+ * A family Core routes by a deep prefix (two segments or more, e.g. `connector.google.watch.`):
+ * every method name Core spells out under it is routed (the mail watch's `setup` is its last branch).
+ */
+const PREFIX = /\b(?:m|method|req\.method)\.startsWith\(QStringLiteral\("([a-z0-9_]+\.[a-z0-9_]+(?:\.[a-z0-9_]+)*\.)"\)/g;
 /** A `bool ControlServer::is…Method(…)` check: Core routes every name in its set (S11). */
 const ROUTE_SET = /\bbool\s+\w+::is\w+Method\s*\([^)]*\)\s*\{([\s\S]*?)\n\}/g;
 const NAME = /QStringLiteral\("([a-z0-9_]+\.[a-z0-9_.]+)"\)/g;
@@ -17,10 +22,18 @@ export function coreMethods(repo: string): Set<string> {
   const dir = join(repo, "daemon", "src");
   const files = readdirSync(dir).filter((f) => /^ControlServer.*\.cpp$/.test(f) || f === "DeviceServer.cpp");
   const out = new Set<string>();
-  for (const f of files) {
-    const text = readFileSync(join(dir, f), "utf8");
+  const prefixes = new Set<string>();
+  const texts = files.map((f) => readFileSync(join(dir, f), "utf8"));
+  for (const text of texts) {
     for (const m of text.matchAll(DISPATCH)) if (m[1]) out.add(m[1]);
     for (const body of text.matchAll(ROUTE_SET)) for (const m of (body[1] ?? "").matchAll(NAME)) if (m[1]) out.add(m[1]);
+    for (const m of text.matchAll(PREFIX)) if (m[1]) prefixes.add(m[1]);
+  }
+  for (const text of texts) {
+    for (const m of text.matchAll(NAME)) {
+      const name = m[1] ?? "";
+      if ([...prefixes].some((p) => name.startsWith(p) && name.length > p.length)) out.add(name);
+    }
   }
   return out;
 }

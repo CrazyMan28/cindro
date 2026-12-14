@@ -50,3 +50,14 @@ const reducedMotion: GlobalStyleRule = {
 };
 globalStyle(':root[data-motion="reduced"] *, :root[data-motion="reduced"] *::before, :root[data-motion="reduced"] *::after', reducedMotion);
 globalStyle("*, *::before, *::after", { "@media": { "(prefers-reduced-motion: reduce)": reducedMotion } });
+
+// The frame the theme changes in without view transitions (themeSwitch.ts): nothing animates its
+// colour, so no control is left in the old theme while the page is already in the new one.
+globalStyle(':root[data-theme-switching] *, :root[data-theme-switching] *::before, :root[data-theme-switching] *::after', {
+  transition: "none !important",
+});
+// The circle reveal draws the new theme over the old one itself: no default cross-fade under it.
+globalStyle(":root[data-theme-reveal]::view-transition-old(root), :root[data-theme-reveal]::view-transition-new(root)", {
+  animation: "none",
+  mixBlendMode: "normal",
+});

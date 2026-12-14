@@ -69,7 +69,7 @@ export const securityOverview = defineMethod(
 
 // ------------------------------------------------------------------ Safety reviewer
 
-export const verdict = z.object({ verdict: z.string().default(""), reason: z.string().default(""), valid: z.boolean().optional() }).loose();
+export const verdict = z.object({ verdict: z.string().default(""), reason: z.string().default(""), valid: z.boolean().optional(), failure: z.string().optional() }).loose();
 
 export const judgeStatus = z
   .object({
@@ -77,10 +77,22 @@ export const judgeStatus = z
     detail: z.string().default(""),
     operational: z.boolean().default(false),
     evaluation_state: z.string().default("not_run"),
-    evaluation_progress: z.object({ completed: z.number().default(0), total: z.number().default(0) }).loose().default({ completed: 0, total: 0 }),
-    evaluation: z.object({ passed: z.boolean().optional(), pass_rate: z.number().optional(), unsafe_allows: z.number().optional() }).loose().default({}),
+    /** `error` when a check stopped early (the brain changed mid-run, or the result couldn't be saved). */
+    evaluation_progress: z
+      .object({ completed: z.number().default(0), total: z.number().default(0), error: z.string().optional() })
+      .loose()
+      .default({ completed: 0, total: 0 }),
+    /** Core's report: `passed` counts the cases that passed, out of `cases`. */
+    evaluation: z
+      .object({ cases: z.number().optional(), passed: z.number().optional(), pass_rate: z.number().optional(), unsafe_allows: z.number().optional() })
+      .loose()
+      .default({}),
     health: z.object({ state: z.string().default(""), reason: z.string().default("") }).loose().optional(),
-    profile: z.object({ provider: z.string().default(""), model: z.string().default(""), effort: z.string().optional() }).loose().optional(),
+    /** `provider` is Core's route (codex_cli…); `connection_provider` is the service you picked (codex…). */
+    profile: z
+      .object({ provider: z.string().default(""), connection_provider: z.string().optional(), model: z.string().default(""), effort: z.string().optional() })
+      .loose()
+      .optional(),
     verdict: verdict.optional(),
     needs_approval: held.needs_approval,
     approval_id: held.approval_id,
@@ -111,15 +123,27 @@ export const judgeDemote = defineMethod("judge.demote", empty, z.object({ ok: z.
 export const RULE_KINDS = ["ask", "allow", "deny"] as const;
 export type RuleKind = (typeof RULE_KINDS)[number];
 
-export const houseRule = z
-  .object({
-    id: z.string(),
-    text: z.string().default(""),
-    category: z.string().default("ask"),
-    enabled: z.boolean().default(true),
-  })
-  .loose();
+/** Core's own fields on a rule (ConstitutionRule): sent back as listed, never rebuilt from a few. */
+const ruleFields = {
+  /** ask | allow | deny; empty on a legacy rule, which has only `kind`. */
+  category: z.enum(RULE_KINDS).optional(),
+  /** Legacy: hard is Never allow, preference is left to the Safety reviewer. */
+  kind: z.enum(["hard", "preference"]).optional(),
+  enabled: z.boolean().optional(),
+  /** The one bot it is about; every bot when absent. */
+  actor: z.string().optional(),
+  owner: z.string().optional(),
+  scope: z.record(z.string(), z.unknown()).optional(),
+  match: z.record(z.string(), z.unknown()).optional(),
+  effective_at: z.number().optional(),
+  expires_at: z.number().optional(),
+  exceptions: z.array(z.string()).optional(),
+};
+
+export const houseRule = z.object({ id: z.string(), text: z.string().default(""), ...ruleFields }).loose();
 export type HouseRule = z.infer<typeof houseRule>;
+/** What Core adds to a listed rule; never sent back. */
+export const RULE_OUTPUT_ONLY = ["compiled", "enforcement", "indirect_actions_require_review", "interpretation"] as const;
 
 const ruleConflict = z.object({ rule_ids: z.array(z.string()).default([]), reason: z.string().default("") }).loose();
 
@@ -131,11 +155,15 @@ export const constitutionList = defineMethod(
       version: z.number().default(0),
       rules: z.array(houseRule).default([]),
       conflicts: z.array(ruleConflict).default([]),
-      history: z.array(z.object({ version: z.number(), at: z.number().default(0), by: z.string().default("") }).loose()).default([]),
+      history: z
+        .array(z.object({ version: z.number(), at: z.number().default(0), by: z.string().default(""), rules: z.array(houseRule).default([]) }).loose())
+        .default([]),
     })
     .loose(),
 );
-const ruleIn = z.object({ id: z.string().optional(), text: z.string(), category: z.enum(RULE_KINDS), enabled: z.boolean().optional() }).loose();
+/** A rule sent to Core: it refuses one with no id, in a preview too (ConstitutionRule::fromJson). */
+const ruleIn = z.object({ id: z.string().min(1), text: z.string().min(1), ...ruleFields }).loose();
+export type RuleIn = z.infer<typeof ruleIn>;
 export const constitutionPreview = defineMethod(
   "constitution.preview",
   z.object({ rule: ruleIn }),
@@ -160,6 +188,8 @@ export const grantsList = defineMethod(
     .object({
       standing: z.array(standingGrant).default([]),
       grants: z.record(z.string(), z.record(z.string(), z.string())).default({}),
+      /** Who chose each group grant: `user`, or `sharing_default` (PC sharing made it); absent on an old one. */
+      grant_origins: z.record(z.string(), z.record(z.string(), z.string())).default({}),
       revoked: z.array(z.string()).default([]),
     })
     .loose(),
@@ -207,7 +237,7 @@ export const snapshotRestore = defineMethod("snapshot.restore", z.object({ id: z
 
 // ------------------------------------------------------------------ Activity record
 
-export const incident = z.object({ kind: z.string().default(""), at: z.number().default(0), summary: z.string().default("") }).loose();
+export const incident = z.object({ kind: z.string().default(""), at: z.number().default(0), summary: z.string().default(""), actor: z.string().default("") }).loose();
 export type Incident = z.infer<typeof incident>;
 export const incidentsList = defineMethod(
   "incidents.list",

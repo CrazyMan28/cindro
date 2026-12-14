@@ -59,6 +59,19 @@ describe("TierGate (ARCHITECTURE 4.3)", () => {
     expect(confirm).not.toHaveBeenCalled();
   });
 
+  // P06 review: Core's tierFor calls these biometric, but its capability map leaves them out, so
+  // a phone would Put back a file or turn a bot back on with no fingerprint. The app keeps a floor
+  // for them when the map is silent; what the map says still wins.
+  it("Put back, Turn back on and website rules still ask a phone when Core's map leaves them out", async () => {
+    const confirm = vi.fn(() => Promise.resolve(true));
+    const gate = new TierGate(caps, { role: "phone", confirm });
+    for (const m of ["snapshot.restore", "killswitch.clear", "domains.set", "domains.clear"]) await gate.check(m, m);
+    expect(confirm.mock.calls).toEqual([["snapshot.restore"], ["killswitch.clear"], ["domains.set"], ["domains.clear"]]);
+    await gate.check("killswitch.set", "x");
+    await new TierGate(caps, { role: "client" }).check("snapshot.restore", "x");
+    expect(confirm).toHaveBeenCalledTimes(4);
+  });
+
   it("a desktop client is never asked: Core does not ask clients for a fingerprint", async () => {
     await expect(new TierGate(caps, { role: "client" }).check("auth.approve", "x")).resolves.toBeUndefined();
   });

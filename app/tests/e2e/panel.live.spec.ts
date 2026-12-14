@@ -66,4 +66,7 @@ test("@live a file uploaded here lands in the bot's workspace; one Core holds do
   await files.getByRole("button", { name: "Download today.md" }).click();
   const got = await download;
   expect(got.suggestedFilename()).toBe("today.md");
+  // The saved bytes are the file's own, not a placeholder or an error page.
+  const { readFile } = await import("node:fs/promises");
+  expect(await readFile(await got.path(), "utf8")).toBe("# Today");
 });

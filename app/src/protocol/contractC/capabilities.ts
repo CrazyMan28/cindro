@@ -16,4 +16,13 @@ export function parseCapabilities(raw: unknown): Capabilities {
   return out;
 }
 
-export const tierOf = (caps: Capabilities, method: string): Tier | undefined => caps.get(method);
+/**
+ * Methods Core's own tierFor calls biometric but its capability map leaves out (P06 review:
+ * `DeviceServer::capabilityMap` has no `snapshot.restore`, `domains.set` or `domains.clear`). When
+ * the map is silent on one of these, the app still asks a phone for its fingerprint; when the map
+ * names it, the map wins.
+ */
+export const BIOMETRIC_FLOOR: readonly string[] = ["snapshot.restore", "killswitch.clear", "domains.set", "domains.clear"];
+const FLOOR: ReadonlySet<string> = new Set(BIOMETRIC_FLOOR);
+
+export const tierOf = (caps: Capabilities, method: string): Tier | undefined => caps.get(method) ?? (FLOOR.has(method) ? "biometric" : undefined);

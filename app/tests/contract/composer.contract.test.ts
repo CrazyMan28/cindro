@@ -76,4 +76,36 @@ describe("S05 methods against a live jarvisd", () => {
     const r = await link().callRaw("session.send", { session_id: sid, text: "look", images: [{ mime: "image/png", b64: png }], time_zone: "Europe/London" });
     expect(r).toMatchObject({ accepted: true });
   });
+  it("command.invoke answers the prompt of a custom command (made with command.create)", async () => {
+    await link().callRaw("command.create", { name: "contract-echo", description: "Echo for the contract test", action_kind: "prompt", body: "Say this back: {{ARGS}}" });
+    const listed = await link().call("command.list", {});
+    expect(listed.commands.some((c) => c.name === "contract-echo")).toBe(true);
+    const r = await link().call("command.invoke", { name: "contract-echo", args: "hello" });
+    expect(r.prompt).toContain("hello");
+    await link().callRaw("command.remove", { name: "contract-echo" }).catch(() => undefined);
+  });
+
+  it("session.set_goals takes a chat's goals", async () => {
+    const sid = await apiChat(link());
+    await expect(link().call("session.set_goals", { session_id: sid, goals: "ship the release" })).resolves.toBeDefined();
+  });
+
+  it("session.create with the co-worker profile answers a session, or says why it can't", async () => {
+    const r = await link().call("session.create", { profile: "coworker", target: "agent" }).then(
+      (v) => ({ ok: true as const, v }),
+      (e: unknown) => ({ ok: false as const, code: (e as { code?: string }).code ?? "" }),
+    );
+    if (r.ok) expect(r.v.session_id.length).toBeGreaterThan(0);
+    else expect(r.code).not.toBe("unknown_method");
+  });
+
+  it("agents.dispatch takes parent_session_id (a missing agent is refused by name, not by shape)", async () => {
+    const sid = await apiChat(link());
+    const r = await link().call("agents.dispatch", { agent: "no-such-agent", task: "find prices", parent_session_id: sid }).then(
+      () => "ok",
+      (e: unknown) => (e as { code?: string }).code ?? "",
+    );
+    expect(r).not.toBe("bad_request");
+    expect(r).not.toBe("unknown_method");
+  });
 });

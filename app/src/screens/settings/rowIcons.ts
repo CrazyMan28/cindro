@@ -1,0 +1,36 @@
+/** Each Settings row's glyph (BRIEF §5: a row shows what it is at a glance, not a bare word). */
+import { AudioLines, BadgeCheck, Bell, Brain, ClipboardList, Code, Eye, Folder, Globe, History, KeyRound, Laptop, Lock, type LucideIcon, Monitor, MoonStar, Palette, Phone, Plug, Power, Repeat, ScrollText, Server, ServerCog, ShieldCheck, Smartphone, Stethoscope, Sunrise, UserRound, UsersRound, Wrench } from "lucide-react";
+import type { RowId } from "./registry";
+
+export const ROW_ICONS: Readonly<Record<RowId, LucideIcon>> = {
+  names: UserRound,
+  look: Palette,
+  brain: Brain,
+  voice: AudioLines,
+  quiet: MoonStar,
+  notifications: Bell,
+  team: UsersRound,
+  briefing: Sunrise,
+  routines: Repeat,
+  accounts: Plug,
+  tools: Wrench,
+  pair: Smartphone,
+  devices: Laptop,
+  extension: Globe,
+  coding: Code,
+  calls: Phone,
+  folders: Folder,
+  machines: Server,
+  vms: ServerCog,
+  computer: Monitor,
+  lock: Lock,
+  safetyCheck: Stethoscope,
+  botPermissions: ShieldCheck,
+  reviewer: Eye,
+  houseRules: ScrollText,
+  standingOks: BadgeCheck,
+  offSwitches: Power,
+  restorePoints: History,
+  record: ClipboardList,
+  accountAccess: KeyRound,
+};

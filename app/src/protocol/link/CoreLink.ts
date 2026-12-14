@@ -63,6 +63,8 @@ export interface CoreLink {
   readonly nextRetryAt: number | undefined;
   /** Reconnects scheduled since the link was last connected (0 while connected or idle). */
   readonly attempt: number;
+  /** Why a device link is `blocked` (`fp_mismatch`, `revoked`, `not_paired`, …); undefined otherwise. */
+  readonly blockedReason: string | undefined;
   /** Resolves once connected; rejects with a CoreError (`offline`, `no_token`, `no_admin_key`…). */
   connect(): Promise<void>;
   /** The user pressed Retry: reconnect now and start the backoff over. */
@@ -78,7 +80,9 @@ export interface CoreLink {
   setRetryDelays(ms: readonly number[]): void;
   /**
    * F06 (ARCHITECTURE 4.4): one caller's share of the watched sessions. Core is subscribed to
-   * the union of every share; `seen` seeds the resume cursor from a loaded session.history.
+   * the union of every share. `seen` is what the caller already holds (a loaded session.history
+   * page, -1 for none): the cursor is set there and Core is asked again to replay after it, even
+   * when the union is unchanged, so nothing that landed before the watch is lost (S04).
    */
   watchSessions(ids: readonly string[], seen?: SeqMap): () => void;
   /**
@@ -173,6 +177,10 @@ export abstract class BaseLink implements CoreLink {
   }
   get capabilities(): Capabilities | null {
     return null;
+  }
+  /** Only a device link is blocked for a reason (S01: the pill opens Connect with it). */
+  get blockedReason(): string | undefined {
+    return undefined;
   }
   /** The TierGate a device link runs before every call; an admin link has none. */
   protected get gate(): TierGate | null {

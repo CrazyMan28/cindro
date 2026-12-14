@@ -35,7 +35,17 @@ export const memorySearch = defineMethod(
   z.object({ memories: z.array(foundMemory).default([]) }).loose(),
 );
 
-export const sessionSummary = z.object({ id: z.string(), title: z.string().default(""), standing_bot_id: z.string().default("") }).loose();
+/** A chat as `session.list` gives it; a subagent has its parent, a job or agent run its agent. */
+export const sessionSummary = z
+  .object({
+    id: z.string(),
+    title: z.string().default(""),
+    standing_bot_id: z.string().default(""),
+    parent_session_id: z.string().default(""),
+    agent: z.string().default(""),
+    updated: z.number().default(0),
+  })
+  .loose();
 
 export const sessionList = defineMethod("session.list", z.object({}).loose(), z.object({ sessions: z.array(sessionSummary).default([]) }).loose());
 

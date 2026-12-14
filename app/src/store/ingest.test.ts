@@ -169,6 +169,11 @@ describe("sessions slice", () => {
     expect(s.sessionBots).toEqual({ s_exec: "exec", s_mia: "mia" });
   });
 
+  it("bots.list gives asks with no chat (session_id \"\") to the executive", () => {
+    const s = ingest(emptyState(), { type: "rpc", method: "bots.list", params: {}, result: { bots: [{ id: "boss", kind: "executive", standing_session_id: "s_boss" }, { id: "mia", standing_session_id: "s_mia" }] }, at: 1 });
+    expect(s.sessionBots).toEqual({ s_boss: "boss", s_mia: "mia", "": "boss" });
+  });
+
   it("counts seq 0: Core numbers a session's events from 0", () => {
     const s = run([sessionEvent("s", 0, { kind: "message", role: "user", text: "first" }, 1)]);
     expect(s.sessions.s?.messages.map((m) => m.text)).toEqual(["first"]);
@@ -233,6 +238,97 @@ describe("sessions slice: the thread's rows (S04)", () => {
     expect(more.sessions.s1?.hasOlder).toBe(false);
     expect(more.sessions.s1?.oldestSeq).toBe(90);
     expect(more.sessions.s1?.rows).toHaveLength(70);
+  });
+
+  it("a late row a replay fills in (below the cursor, not held) joins the thread without replaying the turn", () => {
+    const s = run([
+      sessionEvent("s1", 3, { kind: "message", role: "user", text: "go" }, 300),
+      sessionEvent("s1", 5, { kind: "final" }, 500),
+      // Replayed after a gap: 4 was never seen, 5 was.
+      sessionEvent("s1", 4, { kind: "message", role: "assistant", text: "the missing reply" }, 400),
+      sessionEvent("s1", 5, { kind: "final" }, 500),
+    ]);
+    const v = s.sessions.s1;
+    expect(v?.rows.map((r) => r.seq)).toEqual([3, 4, 5]);
+    expect(v?.messages.map((m) => m.text)).toEqual(["go", "the missing reply"]);
+    expect(v?.lastSeq).toBe(5);
+    expect(v?.working).toBe(false);
+  });
+
+  it("trusts Core's has_more over the page's length", () => {
+    const page = (n: number, from: number) => Array.from({ length: n }, (_, i) => ({ seq: from + i, ts: 1, ev: { kind: "message", role: "user", text: String(i) } }));
+    // A full first page that starts at seq 0: nothing is older.
+    const all = run([rpc("session.history", { session_id: "s1", limit: 60 }, { session: { id: "s1" }, events: page(60, 0), has_more: false, oldest_seq: 0, last_seq: 59 })]);
+    expect(all.sessions.s1?.hasOlder).toBe(false);
+    // A short page (Core folded thinking runs) that still has more before it.
+    const short = run([rpc("session.history", { session_id: "s1", limit: 60 }, { session: { id: "s1" }, events: page(30, 100), has_more: true, oldest_seq: 100, last_seq: 160 })]);
+    expect(short.sessions.s1?.hasOlder).toBe(true);
+  });
+
+  it("says whether there is more from the first page even when older rows were already held", () => {
+    // A resume replay brought rows 5..7 before the first page (90..149) landed.
+    const s = run([
+      sessionEvent("s1", 5, { kind: "message", role: "user", text: "replayed" }, 50),
+      rpc("session.history", { session_id: "s1", limit: 60 }, {
+        session: { id: "s1" },
+        events: Array.from({ length: 60 }, (_, i) => ({ seq: 90 + i, ts: 1, ev: { kind: "message", role: "user", text: String(i) } })),
+        has_more: true,
+        last_seq: 149,
+      }),
+    ]);
+    expect(s.sessions.s1?.hasOlder).toBe(true);
+  });
+
+  it("drops held thinking chunks a compact page folded into one row, so the text is not doubled", () => {
+    const s = run([
+      sessionEvent("s1", 10, { kind: "thinking", text: "Let me " }, 100),
+      sessionEvent("s1", 11, { kind: "thinking", text: "look at " }, 110),
+      sessionEvent("s1", 12, { kind: "thinking", text: "the logs" }, 120),
+      rpc("session.history", { session_id: "s1", limit: 60 }, {
+        session: { id: "s1", state: "idle" },
+        events: [
+          { seq: 9, ts: 90, ev: { kind: "turn_started" } },
+          { seq: 10, ts: 100, ev: { kind: "thinking", text: "Let me look at the logs" } },
+          { seq: 13, ts: 130, ev: { kind: "message", role: "assistant", text: "Found it" } },
+        ],
+        last_seq: 13,
+      }),
+    ]);
+    const rows = s.sessions.s1?.rows ?? [];
+    expect(rows.map((r) => r.seq)).toEqual([9, 10, 13]);
+    expect(rows[1]?.ev.text).toBe("Let me look at the logs");
+  });
+
+  it("keeps when this app heard each live row, for live counters on one clock", () => {
+    const s = run([
+      sessionEvent("s1", 1, { kind: "thinking", text: "hm" }, 999_999, 5_000),
+      rpc("session.history", { session_id: "s1" }, { session: { id: "s1" }, events: [{ seq: 0, ts: 10, ev: { kind: "turn_started" } }], last_seq: 1 }),
+    ]);
+    expect(s.sessions.s1?.rows).toEqual([
+      { seq: 0, ts: 10, ev: { kind: "turn_started" } },
+      { seq: 1, ts: 999_999, at: 5_000, ev: { kind: "thinking", text: "hm" } },
+    ]);
+  });
+
+  it("freezes the turn as Stopping… once Core accepts session.cancel, until the turn ends", () => {
+    const running = run([sessionEvent("s1", 1, { kind: "turn_started" })]);
+    const stopping = run([rpc("session.cancel", { session_id: "s1" }, {})], running);
+    expect(stopping.sessions.s1?.stopping).toBe(true);
+    const ended = run([sessionEvent("s1", 2, { kind: "final", cancelled: true })], stopping);
+    expect(ended.sessions.s1?.stopping).toBeUndefined();
+    // Nothing running: an accepted cancel freezes nothing.
+    expect(run([rpc("session.cancel", { session_id: "s2" }, {})]).sessions.s2).toBeUndefined();
+  });
+
+  it("keeps the text that was streaming when a turn is stopped, under the stop's seq", () => {
+    const s = run([
+      sessionEvent("s1", 1, { kind: "turn_started" }),
+      sessionEvent("s1", undefined, { kind: "message_delta", text: "Here are the " }),
+      sessionEvent("s1", undefined, { kind: "message_delta", text: "release notes" }),
+      sessionEvent("s1", 2, { kind: "final", cancelled: true }),
+    ]);
+    expect(s.sessions.s1?.streaming).toBe("");
+    expect(s.sessions.s1?.partials).toEqual({ 2: "Here are the release notes" });
   });
 
   it("keeps the session's model and state from history for the model chip", () => {
@@ -335,7 +431,7 @@ describe("calls slice", () => {
 describe("security slice (X5)", () => {
   it("an authority mutation that needs approval waits, then lands on security.configuration_applied", () => {
     const pending = ingest(emptyState(), { type: "rpc", method: "settings.set", params: { patch: {} }, result: ev.authority_result, at: 1 });
-    expect(pending.security.ap_sec).toEqual({ approval_id: "ap_sec", method: "settings.set", state: "awaiting", card: { title: "Turn on remote control" } });
+    expect(pending.security.ap_sec).toEqual({ approval_id: "ap_sec", method: "settings.set", state: "awaiting", card: { title: "Turn on remote control" }, params: { patch: {} }, startedAt: 1 });
     const applied = run([e(ev.security_applied)], pending);
     expect(applied.security.ap_sec).toMatchObject({ state: "applied" });
   });
@@ -372,6 +468,33 @@ describe("security slice (X5)", () => {
     expect(run([e(ev.security_applied)], allowed).security.ap_sec?.state).toBe("applied");
   });
 
+  // S12 review (B2, M1): the wait remembers which switches it changes, so the sheet finds it again
+  // after a remount, and Core reading the wanted value can settle it. Only true/false values are
+  // kept: a patch may also hold secrets (api_keys), which never reach the store.
+  it("a settings.set wait keeps the switches it changes, and nothing else", () => {
+    const params = { patch: { let_jarvis_use_computer: true, api_keys: { openai: "sk-secret" }, user_name: "Ana" } };
+    const s = ingest(emptyState(), rpc("settings.set", params, ev.authority_result));
+    expect(s.security.ap_sec?.patch).toEqual({ let_jarvis_use_computer: true });
+    expect(JSON.stringify(s.security)).not.toContain("sk-secret");
+    expect(ingest(emptyState(), rpc("settings.set", { patch: {} }, ev.authority_result)).security.ap_sec?.patch).toBeUndefined();
+  });
+
+  // approval.status (admin and client only) says how a held change ended after a missed event.
+  it.each([
+    [{ ok: true, error: "" }, { state: "applied" }],
+    [{ ok: false, error: "The security configuration or requesting device changed." }, { state: "failed", error: "The security configuration or requesting device changed." }],
+  ] as const)("approval.status with Core's action result settles the wait (%o)", (actionResult, want) => {
+    const pending = ingest(emptyState(), rpc("settings.set", { patch: { let_jarvis_use_computer: true } }, ev.authority_result));
+    const out = ingest(pending, rpc("approval.status", { approval_id: "ap_sec" }, { approval_id: "ap_sec", state: "allow", action_state: "completed", action_result: { approval_id: "ap_sec", method: "settings.set", ...actionResult } }));
+    expect(out.security.ap_sec).toMatchObject(want);
+  });
+
+  it("approval.status of an allow with no result yet keeps waiting", () => {
+    const pending = ingest(emptyState(), rpc("settings.set", { patch: { let_jarvis_use_computer: true } }, ev.authority_result));
+    const out = ingest(pending, rpc("approval.status", { approval_id: "ap_sec" }, { approval_id: "ap_sec", state: "allow", action_state: "approved" }));
+    expect(out.security.ap_sec?.state).toBe("awaiting");
+  });
+
   // Core announces the approval (registerAsk) before it answers the RPC, so either order works.
   it.each([["event first", true], ["result first", false]] as const)("a wait runs out at its approval's expiry (%s)", (_name, eventFirst) => {
     const ask: Input = e({ event: "approval.requested", data: { ...ev.approval_requested.data, approval_id: "ap_sec", session_id: "", kind: "security-configuration", created_at: 1_000, expires_at: 301_000 } }, 50_000);
@@ -380,6 +503,60 @@ describe("security slice (X5)", () => {
     expect(selectSecurity(s, "ap_sec", 50_000 + 300_000)?.state).toBe("awaiting");
     expect(selectSecurity(s, "ap_sec", 50_000 + 300_001)).toMatchObject({ state: "failed", error: "expired" });
     expect(selectSecurity(s, "missing", 0)).toBeUndefined();
+  });
+});
+
+// P06 review fixes: Safety reads a held change from this slice, not from a component's listener,
+// so a wait survives closing a section and no event can arrive before anyone listens.
+describe("security slice: held Safety changes (P06)", () => {
+  const held = (id: string) => ({ needs_approval: true, state: "awaiting_authorization", approval_id: id });
+
+  it("keeps the change's params and when it started, so Ask again works after a section reopens", () => {
+    const s = ingest(emptyState(), rpc("policy.mode.set", { mode: "Ask" }, held("ap_m"), 7_000));
+    expect(s.security.ap_m).toMatchObject({ method: "policy.mode.set", state: "awaiting", params: { mode: "Ask" }, startedAt: 7_000 });
+  });
+
+  it("an end that arrives before Core's reply is kept (applied, said no)", () => {
+    const applied = run([
+      e({ event: "security.configuration_applied", data: { approval_id: "ap_a", method: "policy.mode.set", ok: true, error: "" } }, 1),
+      rpc("policy.mode.set", { mode: "Ask" }, held("ap_a"), 2),
+    ]);
+    expect(applied.security.ap_a).toMatchObject({ state: "applied", params: { mode: "Ask" } });
+    const denied = run([
+      e({ event: "approval.resolved", data: { approval_id: "ap_d", session_id: "", decision: "deny", by_device: "admin" } }, 1),
+      rpc("policy.mode.set", { mode: "Ask" }, held("ap_d"), 2),
+    ]);
+    expect(denied.security.ap_d).toMatchObject({ state: "failed", error: "deny" });
+  });
+
+  it("an allow whose change failed carries Core's apply_error; a clean allow is marked allowed", () => {
+    const pending = ingest(emptyState(), rpc("constitution.set", { rule: { id: "r" } }, held("ap_x")));
+    const failed = run([e({ event: "approval.resolved", data: { approval_id: "ap_x", decision: "allow", by_device: "phone1", apply_error: "Core restarted" } })], pending);
+    expect(failed.security.ap_x).toMatchObject({ state: "failed", error: "Core restarted" });
+    const ok = run([e({ event: "approval.resolved", data: { approval_id: "ap_x", decision: "allow", by_device: "phone1" } })], pending);
+    expect(ok.security.ap_x).toMatchObject({ state: "awaiting", allowed: true });
+  });
+
+  it("keeps Core's receipt_error on an applied change", () => {
+    const pending = ingest(emptyState(), rpc("policy.mode.set", { mode: "Ask" }, held("ap_r")));
+    const out = run([e({ event: "security.configuration_applied", data: { approval_id: "ap_r", method: "policy.mode.set", ok: true, error: "", receipt_error: "Refresh the actual configuration before retrying." } })], pending);
+    expect(out.security.ap_r).toMatchObject({ state: "applied", receiptError: "Refresh the actual configuration before retrying." });
+  });
+
+  it("turning the Safety reviewer on is an ask Core answers with only its id: it waits too", () => {
+    const s = ingest(emptyState(), rpc("judge.promote", { mode: "evaluated" }, { approval_id: "ap_j" }, 5));
+    expect(s.security.ap_j).toMatchObject({ method: "judge.promote", state: "awaiting", startedAt: 5 });
+  });
+
+  it("a wait the person has seen end is marked seen", () => {
+    const store = createAppStore({ now: () => 9 });
+    store.getState().applyResult("policy.mode.set", { mode: "Ask" }, held("ap_s"));
+    store.getState().ingest(e({ event: "approval.resolved", data: { approval_id: "ap_s", decision: "deny", by_device: "admin" } }));
+    store.getState().seenSecurity("ap_s");
+    expect(store.getState().data.security.ap_s).toMatchObject({ state: "failed", seen: true });
+    const before = store.getState().data;
+    store.getState().seenSecurity("missing");
+    expect(store.getState().data).toBe(before);
   });
 });
 
@@ -457,6 +634,84 @@ describe("S06: resolved approvals, answered questions and actions", () => {
     expect(s1.resolved.ap_1).toMatchObject({ decision: "deny", by: "", at: 30_000 });
   });
 
+  it("approval.status unknown is not an answer: Core says it for live kinds it doesn't track (proxmox-op, takeover, brain)", () => {
+    const s0 = run([e(ev.approval_requested)]);
+    expect(ingest(s0, rpc("approval.status", { approval_id: "ap_1" }, { approval_id: "ap_1", state: "unknown" }))).toBe(s0);
+  });
+
+  it("only Core's final states resolve from approval.status (always counts as allow)", () => {
+    const s0 = run([e(ev.approval_requested)]);
+    expect(ingest(s0, rpc("approval.status", { approval_id: "ap_1" }, { approval_id: "ap_1", state: "always" })).resolved.ap_1).toMatchObject({ decision: "allow" });
+    expect(ingest(s0, rpc("approval.status", { approval_id: "ap_1" }, { approval_id: "ap_1", state: "expired" })).resolved.ap_1).toMatchObject({ decision: "expired" });
+    expect(ingest(s0, rpc("approval.status", { approval_id: "ap_1" }, { approval_id: "ap_1", state: "mystery" }))).toBe(s0);
+  });
+
+  it("keeps apply_error, the note and the chat link on the receipt", () => {
+    const worker = { ...ev.approval_requested.data, session_id: "s_worker", chat_session_id: "s_forge", job_id: "job_4", job_title: "Clean the build" };
+    const s = run([
+      e({ event: "approval.requested", data: worker }),
+      e({ event: "approval.resolved", data: { approval_id: "ap_1", decision: "allow", by_device: "admin", session_id: "s_worker", apply_error: "the workspace is gone" } }, 12_000),
+    ]);
+    expect(s.resolved.ap_1).toMatchObject({ session_id: "s_worker", chat_session_id: "s_forge", job_id: "job_4", job_title: "Clean the build", apply_error: "the workspace is gone" });
+    const stop = run([e({ event: "approval.resolved", data: { approval_id: "ap_2", decision: "deny", session_id: "s_exec", note: "emergency stop", chat_session_id: "s_forge" } })]);
+    expect(stop.resolved.ap_2).toMatchObject({ by: "", note: "emergency stop", chat_session_id: "s_forge" });
+  });
+
+  it("keeps an approval's chat link from approval.requested", () => {
+    const s = run([e({ event: "approval.requested", data: { ...ev.approval_requested.data, session_id: "s_worker", chat_session_id: "s_forge", job_id: "job_4", job_title: "Clean the build" } })]);
+    expect(s.approvals.ap_1).toMatchObject({ chat_session_id: "s_forge", job_id: "job_4", job_title: "Clean the build" });
+  });
+
+  it("an answer Core took is recorded on the approval and its receipt, with the scope it got", () => {
+    const params = { session_id: "s_exec", approval_id: "ap_1", decision: "allow", scope: "task" };
+    // Core announces the resolve before it answers (ControlServer.cpp announceApprovalResolved, then success).
+    const s = run([e(ev.approval_requested), e(ev.approval_resolved, 12_000), rpc("approval.respond", params, {})]);
+    expect(s.resolved.ap_1).toMatchObject({ decision: "allow", scope: "task" });
+    // A grant Core couldn't save: approved once only (handleApprovalRespond's warning).
+    const w = run([e(ev.approval_requested), e(ev.approval_resolved, 12_000), rpc("approval.respond", params, { warning: "The action was approved once. disk full" })]);
+    expect(w.resolved.ap_1).toMatchObject({ scope: "once", warning: "The action was approved once. disk full" });
+  });
+
+  it("an approval Core took an answer for and no longer lists is resolved by approval.pending (kinds Core settles without approval.resolved)", () => {
+    const params = { session_id: "s_exec", approval_id: "ap_1", decision: "deny" };
+    const s0 = run([e(ev.approval_requested), rpc("approval.respond", params, {}, 11_000)]);
+    // Still pending until Core's own list says otherwise: nothing optimistic.
+    expect(s0.approvals.ap_1).toBeDefined();
+    const s1 = ingest(s0, rpc("approval.pending", {}, { approvals: [] }, 12_000));
+    expect(s1.approvals).toEqual({});
+    expect(s1.resolved.ap_1).toMatchObject({ decision: "deny", by: "admin", question: "Run rm -rf build?", at: 12_000 });
+    // One that just ran out (no answer sent) simply leaves.
+    const s2 = ingest(run([e(ev.approval_requested)]), rpc("approval.pending", {}, { approvals: [] }));
+    expect(s2.resolved).toEqual({});
+  });
+
+  it("keeps only the newest finished actions; waiting ones are never dropped", () => {
+    let s = run([e({ event: "action.updated", data: { action_id: "live", approval_id: "ap_live", session_id: "s", status: "awaiting_approval" } }, 500)]);
+    for (let i = 0; i < KEEP.endedActions + 5; i++) {
+      s = ingest(s, e({ event: "action.updated", data: { action_id: `act_${String(i)}`, session_id: "s", status: "completed" } }, 1_000 + i));
+    }
+    expect(Object.values(s.actions).filter((a) => a.status === "completed")).toHaveLength(KEEP.endedActions);
+    expect(s.actions.act_0).toBeUndefined();
+    expect(s.actions.live?.status).toBe("awaiting_approval");
+  });
+
+  it("an approval and a question remember where the chat was when this app first saw them; their receipts keep it", () => {
+    const s0 = run([
+      sessionEvent("s_forge", 0, { kind: "message", role: "user", text: "hi" }),
+      sessionEvent("s_forge", 1, { kind: "message", role: "assistant", text: "hello" }),
+      e({ event: "approval.requested", data: { ...ev.approval_requested.data, session_id: "s_worker", chat_session_id: "s_forge", card: { bot_id: "forge" } } }),
+      e({ event: "question.asked", data: { ...ev.question_asked.data, session_id: "s_forge" } }),
+      sessionEvent("s_forge", 2, { kind: "message", role: "assistant", text: "later" }),
+    ]);
+    expect(s0.approvals.ap_1?.afterSeq).toBe(1);
+    expect(s0.questions["q-1"]?.afterSeq).toBe(1);
+    const s1 = run([e(ev.question_resolved), e({ event: "approval.resolved", data: { approval_id: "ap_1", decision: "allow", by_device: "admin", session_id: "s_worker" } })], s0);
+    expect(s1.resolved.ap_1).toMatchObject({ afterSeq: 1, bot_id: "forge" });
+    expect(s1.answered["q-1"]?.afterSeq).toBe(1);
+    // A chat this app hasn't loaded: no anchor (the card sits at the end).
+    expect(run([e(ev.approval_requested)]).approvals.ap_1?.afterSeq).toBeUndefined();
+  });
+
   it("keeps only the newest receipts", () => {
     let s = emptyState();
     for (let i = 0; i < KEEP.resolvedApprovals + 5; i++) {
@@ -481,5 +736,37 @@ describe("S06: resolved approvals, answered questions and actions", () => {
   it("ignores an action without an id", () => {
     const s = emptyState();
     expect(ingest(s, e({ event: "action.updated", data: { status: "queued" } }))).toBe(s);
+  });
+});
+
+describe("rows Core skips live (S05: a chat that isn't a talker's)", () => {
+  // Core stores such a chat's user messages but pushes no session.event for them, so the live seqs
+  // jump; the first missing seq is kept as `hole` until a history page reaches past it.
+  const page = (events: { seq: number; ev: Record<string, unknown> }[], last = events.at(-1)?.seq ?? -1) =>
+    rpc("session.history", { session_id: "s", limit: 60 }, { session: { id: "s", state: "running" }, events: events.map((r) => ({ ts: 1, ...r })), last_seq: last });
+
+  it("marks the first seq a paged chat skipped live", () => {
+    const s = run([page([]), sessionEvent("s", 1, { kind: "turn_started" }), sessionEvent("s", 2, { kind: "thread_started" })]);
+    expect(s.sessions.s?.hole).toBe(0);
+  });
+
+  it("keeps no hole while the seqs follow on, nor for a chat no page was loaded for", () => {
+    expect(run([page([{ seq: 0, ev: { kind: "message", role: "user", text: "go" } }]), sessionEvent("s", 1, { kind: "turn_started" })]).sessions.s?.hole).toBeUndefined();
+    expect(run([sessionEvent("s", 5, { kind: "turn_started" })]).sessions.s?.hole).toBeUndefined();
+  });
+
+  it("a page that reaches past the hole fills it and clears it", () => {
+    const s = run([
+      page([]),
+      sessionEvent("s", 1, { kind: "turn_started" }),
+      page([{ seq: 0, ev: { kind: "message", role: "user", text: "go" } }, { seq: 1, ev: { kind: "turn_started" } }]),
+    ]);
+    expect(s.sessions.s?.hole).toBeUndefined();
+    expect(s.sessions.s?.rows.map((r) => r.seq)).toEqual([0, 1]);
+  });
+
+  it("keeps the first hole when another opens before it is filled", () => {
+    const s = run([page([]), sessionEvent("s", 1, { kind: "turn_started" }), sessionEvent("s", 4, { kind: "final" })]);
+    expect(s.sessions.s?.hole).toBe(0);
   });
 });
