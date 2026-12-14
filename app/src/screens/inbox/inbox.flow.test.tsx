@@ -892,7 +892,7 @@ describe("Inbox lists move, open and leave like the rest of the app (S09 fixes)"
   });
 
   it("a row acted on leaves through its exit (out of reach while it fades), not in the same frame", async () => {
-    // The fade itself is measured in a real browser (tests/e2e/inbox.spec.ts); happy-dom can't
+    // The fade itself is measured in a real browser (tests/e2e/inbox.live.spec.ts); happy-dom can't
     // finish a motion animation, so here animations are skipped and the exit takes one frame.
     await open("/inbox/updates", core({ items: [ITEM, ITEM2] }));
     const rows = await list("Updates");
@@ -953,5 +953,67 @@ describe("on a touch screen an item swipes (S09 fixes, BRIEF §4)", () => {
     touch(false);
     await open("/inbox/updates", core({ items: [ITEM] }));
     expect(within(await list("Updates")).getByText("Lunch on Friday?").closest("li")).not.toHaveAttribute("data-swipe");
+  });
+});
+
+describe("what the Inbox did without a test (S09 fixes, plan m13 and M11)", () => {
+  const capture = async (file: File) => {
+    const filters = await within(main()).findByRole("group", { name: "Filter" });
+    fireEvent.click(within(filters).getByRole("button", { name: "Captures" }));
+    const drop = await within(main()).findByRole("region", { name: "Captures" });
+    fireEvent.change(within(drop).getByLabelText("Add a capture"), { target: { files: [file] } });
+    return drop;
+  };
+
+  it("Send again sends the same file to the same bot's chat once more", async () => {
+    const c = core();
+    c.handle("session.send", () => ({ accepted: true }));
+    const { link } = await open("/inbox/messages", c);
+    const drop = await capture(new File(["again"], "again.txt", { type: "text/plain" }));
+    const send = vi.spyOn(link, "send");
+    const row = (await within(drop).findByText("again.txt")).closest("li") as HTMLElement;
+    fireEvent.click(within(row).getByRole("button", { name: "Send to Forge" }));
+    await waitFor(() => { expect(send).toHaveBeenCalledTimes(1); });
+    fireEvent.click(await within(row).findByRole("button", { name: "Send again" }));
+    await waitFor(() => { expect(send).toHaveBeenCalledTimes(2); });
+    expect(send.mock.calls[1]?.[0]).toMatchObject({ session_id: "s_forge" });
+  });
+
+  it("a text file over the limit says it's too big and isn't kept", async () => {
+    await open("/inbox/messages");
+    const drop = await capture(new File(["x".repeat(65 * 1024)], "huge.txt", { type: "text/plain" }));
+    expect(await screen.findByText("That file is too big to send from here.")).toBeInTheDocument();
+    expect(within(drop).queryByText("huge.txt")).toBeNull();
+  });
+
+  it("captures are kept by name and where they went, never their bytes", async () => {
+    await open("/inbox/messages");
+    const drop = await capture(new File(["SECRET_BYTES"], "kept.txt", { type: "text/plain" }));
+    await within(drop).findByText("kept.txt");
+    const saved = globalThis.localStorage.getItem("cindro.captures.v1") ?? "";
+    expect(saved).toContain("kept.txt");
+    expect(saved).not.toContain("SECRET_BYTES");
+  });
+
+  it("reviews are read again while Updates is open (Core sends no review event)", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { c } = await open("/inbox/updates", core({ proposals: [REVIEW] }));
+    await list("Updates");
+    const before = c.seen("review.list").length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
+    await waitFor(() => { expect(c.seen("review.list").length).toBeGreaterThan(before); });
+  });
+
+  it("on a phone-sized window the Inbox lists, opens and rings rows the same way", async () => {
+    const scroll = vi.fn();
+    Element.prototype.scrollIntoView = scroll;
+    await open("/inbox/updates?row=notify:1", core({ notifications: [ALERT, BRIEF] }), 390);
+    expect(screen.getByRole("navigation", { name: "Main" })).toHaveAttribute("data-bar", "bottom");
+    const rows = await list("Updates");
+    const row = within(rows).getByText("Build broke").closest("li") as HTMLElement;
+    await waitFor(() => { expect(row).toHaveAttribute("data-pulse", "true"); });
+    expect(scroll.mock.contexts[0]).toBe(row);
+    fireEvent.click(within(rows).getByRole("button", { name: /Morning brief/ }));
+    expect(await within(rows).findByText("3 things today")).toBeInTheDocument();
   });
 });
