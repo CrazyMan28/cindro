@@ -154,6 +154,12 @@ fn handler_build_manifest_and_capability_list_the_same_commands() {
     let mut consts: Vec<String> = APP_COMMANDS.iter().map(|s| s.to_string()).collect();
     consts.sort();
     assert_eq!(consts, handled, "the COMMANDS consts");
+    for c in cindro_sidebar_lib::link::tauri_cmds::COMMANDS
+        .iter()
+        .chain(cindro_sidebar_lib::link::device_cmds::COMMANDS.iter())
+    {
+        assert!(handled.iter().any(|h| h == c), "the COMMANDS consts: {c}");
+    }
     for c in [
         "device_pair",
         "device_connect",

@@ -166,8 +166,8 @@ pub fn run() {
         .expect("error while running the Cindro app");
 }
 
-/// The app-wide Contract A link (F04). `Builder::setup` replaces any earlier setup, so every
-/// entry point calls this from its one setup closure.
+/// The app-wide Contract A link (F04) and the Contract C device link (F05). `Builder::setup`
+/// replaces any earlier setup, so every entry point calls this from its one setup closure.
 fn manage_link(app: &mut tauri::App<tauri::Wry>) {
     let emitter = Arc::new(link::tauri_cmds::TauriEmitter(app.handle().clone()));
     // The outbox outlives the app: it is kept in the app's data dir (ARCHITECTURE 4.4).

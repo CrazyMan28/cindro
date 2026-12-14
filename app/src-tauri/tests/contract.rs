@@ -1,6 +1,7 @@
-//! F04 live test for the Rust link: ControlConn and Link against a real jarvisd. Built only
-//! with `--features contract` (CI's app-contract job runs it after building the daemon);
-//! needs JARVISD. Every live call has a timeout so CI cannot hang on a silent daemon.
+//! F04/F05 live tests for the Rust link: ControlConn, Link and the Contract C device link
+//! against a real jarvisd. Built only with `--features contract` (CI's app-contract job runs it
+//! after building the daemon); needs JARVISD. Every live call has a timeout so CI cannot hang
+//! on a silent daemon.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -935,5 +936,34 @@ fn the_daemon_gets_the_shared_harness_env() {
             .trim()
             .starts_with(&*home.join("inert-bin").to_string_lossy()),
         "claude resolves to {claude:?}"
+    );
+}
+
+/// N.daemon-connect-local: the built binary's `--selftest` reaches the harness jarvisd
+/// (app-contract runs this as its own step).
+#[test]
+fn the_built_binary_selftest_reaches_the_harness_jarvisd() {
+    let d = start();
+    let mut last = String::new();
+    // jarvisd may still be opening its control port.
+    let end = Instant::now() + startup_limit();
+    while Instant::now() < end {
+        let out = Command::new(env!("CARGO_BIN_EXE_cindro-sidebar"))
+            .arg("--selftest")
+            .env("JARVIS_CONFIG_DIR", &d.cfg)
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
+            .output()
+            .expect("spawn cindro-sidebar --selftest");
+        assert!(out.status.success(), "{out:?}");
+        last = String::from_utf8_lossy(&out.stdout).into_owned();
+        if last.lines().any(|l| l.ends_with(" core=connected")) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    panic!(
+        "selftest never said core=connected; last stdout:\n{last}\njarvisd log:\n{}",
+        d.log()
     );
 }
