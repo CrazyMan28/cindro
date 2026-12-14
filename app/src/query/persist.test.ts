@@ -6,7 +6,7 @@
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
 import { qk } from "./keys";
-import { fromAgo, memoryPersistStore, NEVER_PERSIST, PERSIST_ROOTS, persistQueryCache, PERSIST_MAX_AGE_MS, restoreQueryCache, shouldPersist, type PersistStore } from "./persist";
+import { fromAgo, memoryPersistStore, NEVER_PERSIST, PERSIST_BUDGET_CHARS, PERSIST_ROOTS, persistQueryCache, PERSIST_MAX_AGE_MS, restoreQueryCache, shouldPersist, type PersistStore } from "./persist";
 
 const client = () => new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
 
@@ -20,6 +20,16 @@ describe("shouldPersist", () => {
   it("P05: a folder's sync, conflicts and removed files must be what Core says now (never yesterday's)", () => {
     expect(shouldPersist(qk.folders())).toBe(true);
     for (const k of [qk.folderSync("r"), qk.folderConflicts("r"), qk.folderRemoved("r"), qk.machines(), qk.vms("m")]) expect(shouldPersist(k), k.join("/")).toBe(false);
+  });
+
+  it("never saves what bots may use on a device or Sharing: a switch must show what Core says now (P04)", () => {
+    expect(shouldPersist(["devices"])).toBe(true);
+    expect(shouldPersist(["devices", "lend", "lap1"])).toBe(false);
+    expect(shouldPersist(["devices", "sharing"])).toBe(false);
+  });
+
+  it("never saves a bot's file listings (paths of private files) — S08", () => {
+    for (const k of [qk.workspaceRoots("forge"), qk.workspaceManifest("forge"), qk.mobileRoots(), qk.mobileEntries("r1", "notes")]) expect(shouldPersist(k)).toBe(false);
   });
 });
 
@@ -74,12 +84,24 @@ describe("persist and restore", () => {
   });
 });
 
+/** A key's root: every key function, with or without an id, takes strings and starts with its root. */
+const rootOf = (name: keyof typeof qk): string => {
+  const make: (...args: string[]) => readonly unknown[] = qk[name];
+  return String(make("x")[0]);
+};
+
 describe("every query key root is decided (persist or never)", () => {
   it("each qk root is in exactly one of PERSIST_ROOTS and NEVER_PERSIST", () => {
     for (const name of Object.keys(qk) as (keyof typeof qk)[]) {
-      const root = (qk[name] as (id: string) => readonly string[])("x")[0] ?? "";
+      const root = rootOf(name);
       expect(PERSIST_ROOTS.has(root) !== NEVER_PERSIST.has(root), `${name} → ${root}`).toBe(true);
     }
+  });
+
+  it("never saves a warmed bot panel (live tasks and state) or the live subagents (S03)", () => {
+    expect(shouldPersist(qk.botPanel("forge"))).toBe(false);
+    expect(shouldPersist(qk.agents())).toBe(false);
+    expect(shouldPersist(qk.bots())).toBe(true);
   });
 
   it("is an allowlist: a root nobody listed is never written", () => {
@@ -89,8 +111,8 @@ describe("every query key root is decided (persist or never)", () => {
   });
 
   it("names only real roots as never-persisted", () => {
-    const roots = new Set(Object.values(qk).map((k) => (k as (id: string) => readonly string[])("x")[0]));
-    for (const r of NEVER_PERSIST) expect(roots.has(r as never), r).toBe(true);
+    const roots = new Set((Object.keys(qk) as (keyof typeof qk)[]).map(rootOf));
+    for (const r of NEVER_PERSIST) expect(roots.has(r), r).toBe(true);
   });
 });
 
@@ -106,6 +128,17 @@ describe("a restored cache refreshes once Core is back", () => {
     const off = new QueryObserver(b, { queryKey: ["bots"], queryFn, staleTime: Infinity }).subscribe(() => undefined);
     await vi.waitFor(() => { expect(queryFn).toHaveBeenCalledOnce(); });
     off();
+  });
+
+  it("a query the caller calls settled stays fresh (a finished setup isn't asked about at every start)", () => {
+    const a = client();
+    a.setQueryData(["onboarding"], { phase: "completed", done: true });
+    a.setQueryData(["bots"], [{ id: "exec" }]);
+    const raw = JSON.stringify({ v: 1, savedAt: 0, state: { queries: a.getQueryCache().getAll().map((q) => ({ queryKey: q.queryKey, queryHash: q.queryHash, state: q.state })), mutations: [] } });
+    const b = client();
+    restoreQueryCache(b, memoryPersistStore(raw), { now: () => 1, settled: (key) => key[0] === "onboarding" });
+    expect(b.getQueryState(["onboarding"])?.isInvalidated).toBe(false);
+    expect(b.getQueryState(["bots"])?.isInvalidated).toBe(true);
   });
 });
 
@@ -177,12 +210,71 @@ describe("the save is flushed when the window goes away", () => {
   });
 });
 
+describe("the Inbox's content is never written (S09)", () => {
+  it("call transcripts, email snippets, bot messages, threads, proposals and notifications stay in memory", () => {
+    for (const key of [qk.calls(), qk.items(), qk.inbox(), qk.inboxThread("t-1"), qk.inboxThreads("forge"), qk.reviews(), qk.notify()]) {
+      expect(shouldPersist(key), JSON.stringify(key)).toBe(false);
+    }
+  });
+
+  it("a save is never written with them, even next to a saved root", () => {
+    vi.useFakeTimers();
+    try {
+      const store = memoryPersistStore();
+      const a = client();
+      const stop = persistQueryCache(a, store, { throttleMs: 10 });
+      a.setQueryData(["bots"], [{ id: "exec" }]);
+      a.setQueryData(qk.calls(), { recent: [{ transcript: ["Caller: my card is 4111"] }] });
+      a.setQueryData(qk.items(), { items: [{ summary: "Your verification code is 482193" }] });
+      a.setQueryData(qk.inbox(), { messages: [{ body: "secret plan" }] });
+      a.setQueryData(qk.reviews(), { proposals: [{ payload: { text: "Likes oat milk" } }] });
+      vi.advanceTimersByTime(10);
+      const saved = store.load() ?? "";
+      expect(saved).toContain("exec");
+      for (const word of ["4111", "482193", "secret plan", "oat milk"]) expect(saved).not.toContain(word);
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("a save over its budget drops the biggest roots, not everything (S09)", () => {
+  it("keeps the small roots and leaves out the one that would overflow", () => {
+    vi.useFakeTimers();
+    try {
+      const store = memoryPersistStore();
+      const a = client();
+      const stop = persistQueryCache(a, store, { throttleMs: 10 });
+      a.setQueryData(["bots"], [{ id: "exec" }]);
+      a.setQueryData(["memory"], { memories: [{ text: "x".repeat(PERSIST_BUDGET_CHARS + 10) }] });
+      vi.advanceTimersByTime(10);
+      const saved = store.load() ?? "";
+      expect(saved.length).toBeLessThanOrEqual(PERSIST_BUDGET_CHARS);
+      expect(saved).toContain("exec");
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a store that refuses the write still keeps nothing half-written and does not throw", () => {
+    const a = client();
+    const store: PersistStore = { load: () => null, save: () => { throw new Error("QuotaExceededError"); }, clear: vi.fn() };
+    const target = new EventTarget();
+    const stop = persistQueryCache(a, store, { throttleMs: 60_000, leave: target });
+    a.setQueryData(["bots"], [{ id: "exec" }]);
+    expect(() => { target.dispatchEvent(new Event("pagehide")); }).not.toThrow();
+    stop();
+  });
+});
+
 describe("fromAgo", () => {
   it("says how old a restored view is", () => {
-    expect(fromAgo(0, 30_000)).toBe("From just now");
-    expect(fromAgo(0, 60_000)).toBe("From 1 min ago");
-    expect(fromAgo(0, 12 * 60_000 + 5)).toBe("From 12 min ago");
-    expect(fromAgo(0, 3 * 3_600_000)).toBe("From 3 h ago");
-    expect(fromAgo(0, 2 * 86_400_000)).toBe("From 2 days ago");
+    expect(fromAgo(0, 30_000)).toBe("Updated just now");
+    expect(fromAgo(0, 60_000)).toBe("Updated 1 min ago");
+    expect(fromAgo(0, 12 * 60_000 + 5)).toBe("Updated 12 min ago");
+    expect(fromAgo(0, 3 * 3_600_000)).toBe("Updated 3 h ago");
+    expect(fromAgo(0, 2 * 86_400_000)).toBe("Updated 2 days ago");
   });
 });

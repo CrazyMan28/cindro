@@ -207,3 +207,6 @@ export const badgeGlyph = style({
 
 globalStyle(`${root}[data-motion="still"] *`, { animation: "none", transition: "none" });
 globalStyle(`${root}[data-motion="still"] ${wave}, ${root}[data-motion="still"] ${zz}`, { opacity: d.wave.peak });
+
+/** The box a shared face moves in (SharedFace): just the face, never stretched by its row. */
+export const shared = style({ display: "inline-flex", flex: "none" });

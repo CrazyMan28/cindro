@@ -55,12 +55,16 @@ describe("S08 methods against a live jarvisd", () => {
     const changed = untilEvent(link(), "notes.changed", () => true, 10_000);
     const { id } = await link().call("notes.put", { title: "Groceries", body: "milk" });
     await changed;
+    const edited = untilEvent(link(), "notes.changed", () => true, 10_000);
     await link().call("notes.put", { id, title: "Groceries", body: "milk, eggs" });
+    await edited;
     const list = await link().call("notes.list", {});
     expect(list.notes.find((n) => n.id === id)).toMatchObject({ title: "Groceries", body: "milk, eggs" });
     expect(await codeOf(link().call("notes.put", { title: "", body: "x" }))).toBe("bad_request");
     expect(await codeOf(link().call("notes.put", { title: "k", body: "sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" }))).toBe("bad_request");
+    const removed = untilEvent(link(), "notes.changed", () => true, 10_000);
     await expect(link().call("notes.remove", { id })).resolves.toMatchObject({ removed: true });
+    await removed;
     expect(await codeOf(link().call("notes.remove", { id }))).toBe("not_found");
   });
 
@@ -100,8 +104,33 @@ describe("S08 methods against a live jarvisd", () => {
     expect(c.task.status).toBe("cancelled");
   });
 
+  it("a retried give with the same idempotency_key is the same task", async () => {
+    const give = { title: "Back up photos", prompt: "Back up photos", owner_agent: forge, idempotency_key: `k-${String(Date.now())}` };
+    const a = await link().call("task.create", give);
+    const b = await link().call("task.create", give);
+    expect(b.id).toBe(a.id);
+    await link().call("task.cancel", { id: a.id });
+  });
+
   it("holds and memory read per bot", async () => {
     await expect(link().call("ledger.list", { target: forge })).resolves.toMatchObject({ holds: [] });
     await expect(link().call("memory.list", { owner: forge, limit: 50 })).resolves.toMatchObject({ memories: [] });
+  });
+
+  it("a hold on the bot is listed with its reason and when it ends", async () => {
+    const before = Date.now();
+    await link().callRaw("ledger.hold", { target: forge, reason: "Waiting for the release", minutes: 30 });
+    const { holds } = await link().call("ledger.list", { target: forge });
+    const h = holds.find((x) => x.reason === "Waiting for the release");
+    expect(h).toBeDefined();
+    expect(h?.until ?? 0).toBeGreaterThan(before);
+  });
+
+  it("memory.list by owner lists only that bot's memories", async () => {
+    const scout = ((await link().callRaw("bots.hire", { bot: { name: "Scout", personality: "Finds things", voice_id: "" } })) as { bot: { id: string } }).bot.id;
+    await link().callRaw("memory.add", { text: "Builds break on Fridays", owner: forge });
+    await link().callRaw("memory.add", { text: "Likes maps", owner: scout });
+    const mine = await link().call("memory.list", { owner: forge, limit: 50 });
+    expect(mine.memories.map((m) => m.text)).toEqual(["Builds break on Fridays"]);
   });
 });

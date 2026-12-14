@@ -776,9 +776,11 @@ impl Link {
         });
     }
 
-    /// Window `holder` watches `ids`; `seen` seeds the cursor from a loaded session.history.
-    /// A window watching sessions holds the link like a connected one; one watching none does
-    /// not (so a window that lets go never keeps the link open).
+    /// Window `holder` watches `ids`. `seen` is what the window already holds (a loaded
+    /// session.history page): the cursor is set there and Core is asked again to replay after
+    /// it, even when the union is unchanged (S04). A window watching sessions holds the link
+    /// like a connected one; one watching none does not (so a window that lets go never keeps
+    /// the link open).
     pub async fn watch(
         self: &Arc<Self>,
         holder: &str,
@@ -786,13 +788,13 @@ impl Link {
         seen: BTreeMap<String, i64>,
     ) {
         let watching = !ids.is_empty();
-        let changed = {
+        let replay = !seen.is_empty();
+        let (changed, moved) = {
             let mut r = self.res();
-            let seeded = r.outbox.cursor_mut().seed(&seen);
-            (r.subs.set(holder, ids), seeded)
+            let moved = r.outbox.cursor_mut().replay_from(&seen);
+            (r.subs.set(holder, ids), moved)
         };
-        let (changed, seeded) = changed;
-        if seeded {
+        if moved {
             self.cursor_moved();
         }
         {
@@ -803,7 +805,7 @@ impl Link {
                 s.watching.remove(holder);
             }
         }
-        if changed {
+        if changed || replay {
             self.resubscribe();
         }
     }

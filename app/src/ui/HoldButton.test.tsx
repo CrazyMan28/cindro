@@ -24,6 +24,16 @@ describe("HoldButton", () => {
     expect(onHold).toHaveBeenCalledTimes(1);
   });
 
+  it("does nothing while disabled", () => {
+    const onHold = vi.fn();
+    render(<HoldButton onHold={onHold} disabled>Approve</HoldButton>);
+    const b = screen.getByRole("button", { name: /Approve/ });
+    expect(b).toBeDisabled();
+    fireEvent.pointerDown(b);
+    act(() => { vi.advanceTimersByTime(1000); });
+    expect(onHold).not.toHaveBeenCalled();
+  });
+
   it("cancels when released early", () => {
     const { onHold, b } = setup();
     fireEvent.pointerDown(b);
@@ -75,6 +85,11 @@ describe("HoldButton", () => {
   it("tells the user to hold", () => {
     const { b } = setup();
     expect(b).toHaveAccessibleDescription("Hold to confirm");
+  });
+
+  it("is named by its label alone; the hint is only its description", () => {
+    const { b } = setup();
+    expect(b).toHaveAccessibleName("STOP");
   });
 
   it("draws an empty track under the ring that fills", () => {

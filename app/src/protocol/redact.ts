@@ -1,7 +1,7 @@
 /** Redaction for every log line and cassette (ARCHITECTURE 4.7). */
 export const REDACTED = "‹redacted›";
 
-const SECRET_KEYS = new Set(["token", "b64", "audio_b64", "data_b64", "sig", "proof", "recovery_pin", "api_key", "api_keys"]);
+const SECRET_KEYS = new Set(["token", "b64", "audio_b64", "data_b64", "sig", "proof", "recovery_pin", "pin", "current_pin", "api_key", "api_keys"]);
 
 export interface RedactOpts {
   /** A secure call: every param is masked. */

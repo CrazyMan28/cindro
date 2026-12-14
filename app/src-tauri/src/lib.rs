@@ -185,7 +185,7 @@ fn manage_link(app: &mut tauri::App<tauri::Wry>) {
 
 /// The app's own commands. Each one is also in `generate_handler!` below, in build.rs's
 /// AppManifest and granted in capabilities/main.json (tests/capabilities.rs keeps them in step).
-pub const APP_COMMANDS: [&str; 14] = [
+pub const APP_COMMANDS: [&str; 16] = [
     "link_connect",
     "link_call",
     "link_close",
@@ -198,6 +198,8 @@ pub const APP_COMMANDS: [&str; 14] = [
     "device_connect",
     "device_call",
     "device_close",
+    "device_saved",
+    "device_forget",
     "launch_flags",
     "instance_ready",
 ];
@@ -222,6 +224,8 @@ fn builder(
             link::device_cmds::device_connect,
             link::device_cmds::device_call,
             link::device_cmds::device_close,
+            link::device_cmds::device_saved,
+            link::device_cmds::device_forget,
             desktop::launch_flags,
             desktop::instance_ready
         ])

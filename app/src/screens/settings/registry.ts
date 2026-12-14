@@ -1,83 +1,106 @@
 /**
  * Settings rows and setup cards are one map (S12, FEATURES P.settings-grok): each row stands for
  * the setup card kind that changes it (S11), so the same change can be made in a chat or here.
- * Per-item kinds have no row: they are about one memory, one bot or one step, not a setting.
+ * Per-item kinds have no row: they are about one memory, one bot or one step, not a setting. A
+ * bot's own memory lives on its page (BRIEF §2 rule 2), not in the sheet.
  */
 import { settings } from "../../copy/strings";
 import type { LinkRole } from "../../protocol/contractA/errors";
-import type { Sheet } from "../../routes/search";
+import type { Sheet, SetupPart } from "../../routes/search";
 
-type RowId = keyof typeof settings.rows;
+export type RowId = keyof typeof settings.rows;
 
 export interface SettingsRow {
   id: RowId;
   tile: Sheet;
-  /** The setup card kind this row stands for; null where Core has none (see NO_CARD). */
+  /** The setup card kind this row stands for (its icon, and its chat counterpart); null where Core has none (see NO_CARD). */
   card: string | null;
   /** P-units: the row is a section with real controls instead of an ask. */
   section?: true;
-  /** Its method only works on Core's own computer (X8): hidden on a client or a phone. */
-  hostOnly?: boolean;
+  /**
+   * Where its method is refused (X8): host-only methods on a client and a phone, and
+   * `channel_not_allowed` ones on a phone only. Hidden there, not disabled, with one note.
+   */
+  hiddenOn?: readonly LinkRole[];
   /** P04: the row lives inside another row's section; search opens that one. */
   in?: RowId;
-  /** A switch in the row itself (X5) instead of asking Cindro. */
-  toggle?: "computer";
+  /** A security switch in the row itself (X5) instead of asking Cindro. */
+  toggle?: "computer" | "lock";
+  /** The row opens this place instead of asking Cindro (BRIEF §3: bots are hired on Team). */
+  place?: "/team";
+  /** Core's onboarding objective it stands for: open means the row needs setting up. */
+  objective?: string;
+  /** Set on Cindro's page instead (P02): the part of its How it works tab the row opens, focused. */
+  opens?: SetupPart;
 }
 
+const REMOTE: readonly LinkRole[] = ["client", "phone"];
+
 export const SETTINGS_ROWS: readonly SettingsRow[] = [
-  { id: "names", tile: "you", card: "identity", section: true },
+  { id: "names", tile: "you", card: "identity", section: true, objective: "identity" },
   { id: "look", tile: "you", card: null, section: true },
   { id: "voice", tile: "you", card: "voice", section: true },
   { id: "quiet", tile: "you", card: null, section: true },
   { id: "notifications", tile: "you", card: null, section: true },
-  { id: "lock", tile: "you", card: null, section: true },
-  { id: "brain", tile: "you", card: "model" },
-  { id: "team", tile: "you", card: "bot" },
-  { id: "remember", tile: "you", card: "memory" },
-  { id: "memories", tile: "you", card: "memory_review" },
-  { id: "briefing", tile: "you", card: "briefing" },
-  { id: "routines", tile: "you", card: "automation" },
-  { id: "accounts", tile: "connected", card: "connections", section: true },
+  { id: "brain", tile: "you", card: "model", opens: "brain" },
+  { id: "team", tile: "you", card: "bot", place: "/team", objective: "team" },
+  { id: "briefing", tile: "you", card: "briefing", opens: "chief" },
+  { id: "routines", tile: "you", card: "automation", objective: "routines", opens: "routines" },
+  { id: "accounts", tile: "connected", card: "connections", section: true, objective: "connections" },
   { id: "tools", tile: "connected", card: null, section: true },
-  { id: "devices", tile: "connected", card: "device", section: true },
+  { id: "devices", tile: "connected", card: "device", section: true, objective: "devices" },
   { id: "pair", tile: "connected", card: "pair", section: true, in: "devices" },
-  { id: "extension", tile: "connected", card: "device", section: true, in: "devices", hostOnly: true },
+  { id: "extension", tile: "connected", card: "device", section: true, in: "devices", hiddenOn: REMOTE },
   { id: "coding", tile: "connected", card: null, section: true },
   { id: "calls", tile: "connected", card: "calls" },
   { id: "folders", tile: "connected", card: "workspace", section: true },
   { id: "machines", tile: "connected", card: null, section: true },
   { id: "vms", tile: "connected", card: null, section: true, in: "machines" },
   { id: "computer", tile: "safety", card: "permissions", toggle: "computer" },
+  { id: "lock", tile: "safety", card: null, toggle: "lock" },
   { id: "botPermissions", tile: "safety", card: "bot_permission" },
   { id: "accountAccess", tile: "safety", card: "connector_access" },
 ];
 
+/** Why a row has no setup card, and who owns closing the gap: a PLAN unit, or "Core gap". */
+export interface NoCard {
+  why: string;
+  owner: string;
+}
+
 /**
- * Rows Core has no setup card for (P01), and why: their chat counterpart is asking Cindro, which
- * can explain them, while the change itself is only yours to make here.
+ * Rows Core has no setup card for (P01). Their chat counterpart is asking Cindro, which can explain
+ * them; a Done card with Undo needs a card kind Core doesn't have yet (FEATURES "Core gaps").
  */
-export const NO_CARD: Readonly<Record<string, string>> = {
-  look: "ui.prefs.set takes only a person's call (ControlServerUi), so no card can change the look.",
-  quiet: "Core's mode.* calls take only a person's call, outside an attended chat (ControlServerModes).",
-  notifications: "Core has no notifications card; wake_notify and this device's own switch are set here.",
-  lock: "auth_lock_enabled is a security key: turning it off needs a second OK, never a card.",
-  tools: "Core has no setup card for tool connections or add-ons (P03): adding one is a host-security change made here.",
-  coding: "Core has no setup card for coding agents (P04): installing and signing in are coding.install/coding.login, made here.",
-  machines: "Core has no setup card for remote machines (P05): pairing one runs an install command on that machine, made here.",
-  vms: "Core has no setup card for virtual machines (P05): they live inside a remote machine that runs Proxmox, set here.",
+export const NO_CARD: Readonly<Record<string, NoCard>> = {
+  look: { why: "Core has no look card kind, and Cindro has no tool to propose one.", owner: "Core gap" },
+  quiet: { why: "Core has no modes card kind (quiet hours as a Done card with Undo).", owner: "Core gap" },
+  notifications: { why: "Core has no notifications card kind; wake_notify is set here.", owner: "Core gap" },
+  lock: {
+    why: "auth_lock_enabled is a security key: turning it off may need a second OK, so its chat counterpart is the approval flow, never a card.",
+    owner: "S06",
+  },
+  tools: { why: "Core has no tools card kind: adding a tool connection or an add-on is a host-security change made here (P03).", owner: "Core gap" },
+  coding: { why: "Core has no coding agents card kind: installing and signing in are coding.install and coding.login, made here (P04).", owner: "Core gap" },
+  machines: { why: "Core has no remote machines card kind: pairing one runs an install command on that machine, made here (P05).", owner: "Core gap" },
+  vms: { why: "Core has no virtual machines card kind: they live inside a remote machine that runs Proxmox, set here (P05).", owner: "Core gap" },
 };
 
 /** Card kinds about one item, which no Settings row stands for. */
 export const ITEM_KINDS: ReadonlySet<string> = new Set(["memory_edit", "memory_remove", "bot_update", "objective", "progress"]);
 
+/** Card kinds whose home is a bot's own page (S08's panel, Library › Memory; P08 the library). */
+export const BOT_PAGE_KINDS: ReadonlySet<string> = new Set(["memory", "memory_review"]);
+
 export const rowLabel = (r: SettingsRow): string => settings.rows[r.id].label;
 
-const isHost = (role: LinkRole) => role === "admin";
+/** Whether a row is hidden for this role (X8). */
+export const hiddenHere = (r: Pick<SettingsRow, "hiddenOn">, role: LinkRole): boolean => r.hiddenOn?.includes(role) === true;
 
-/** A tile's rows on this device, and how many host-only rows it hides here. */
+/** A tile's rows on this device, and how many rows it hides here. */
 export function visibleRows(tile: Sheet, role: LinkRole): { rows: SettingsRow[]; hidden: number } {
   const all = SETTINGS_ROWS.filter((r) => r.tile === tile);
-  const rows = all.filter((r) => isHost(role) || !r.hostOnly);
+  const rows = all.filter((r) => !hiddenHere(r, role));
   return { rows, hidden: all.length - rows.length };
 }
 
@@ -88,31 +111,62 @@ export interface LabelPart {
 
 export interface SearchHit {
   row: SettingsRow;
-  /** The label split around the matched words, to highlight. */
+  /** The label split around the words the query starts, to highlight. */
   parts: LabelPart[];
+  /** When the label holds none of the query: the row's word that matched, to show why. */
+  matched?: string;
 }
 
-function split(label: string, q: string): LabelPart[] {
-  const at = label.toLowerCase().indexOf(q);
-  if (at < 0) return [{ text: label, match: false }];
+const terms = (q: string) => q.toLowerCase().split(/\s+/).filter(Boolean);
+/** Whether `word` starts with `term`, compared on the word's own first characters (no index shift). */
+const starts = (word: string, term: string) => word.slice(0, term.length).toLowerCase() === term;
+
+/** The label cut into words and the gaps between them, each word split at a matching start. */
+function split(label: string, qs: readonly string[]): LabelPart[] {
   const parts: LabelPart[] = [];
-  if (at > 0) parts.push({ text: label.slice(0, at), match: false });
-  parts.push({ text: label.slice(at, at + q.length), match: true });
-  if (at + q.length < label.length) parts.push({ text: label.slice(at + q.length), match: false });
-  return parts;
+  for (const piece of label.split(/(\s+)/)) {
+    if (!piece) continue;
+    const term = qs.filter((t) => starts(piece, t)).sort((a, b) => b.length - a.length)[0];
+    if (!term) {
+      parts.push({ text: piece, match: false });
+      continue;
+    }
+    parts.push({ text: piece.slice(0, term.length), match: true });
+    if (piece.length > term.length) parts.push({ text: piece.slice(term.length), match: false });
+  }
+  // Neighbouring plain pieces read as one.
+  return parts.reduce<LabelPart[]>((out, p) => {
+    const last = out.at(-1);
+    if (last && !last.match && !p.match) last.text += p.text;
+    else out.push({ ...p });
+    return out;
+  }, []);
 }
 
-/** Rows whose label or words hold the query, on this device, labels first. */
+/**
+ * Rows whose label words or search words start with every query term, on this device. A label
+ * that starts with the first term comes first, then a label word, then the row's own words.
+ */
 export function searchRows(query: string, role: LinkRole): SearchHit[] {
-  const q = query.trim().toLowerCase();
-  if (!q) return [];
+  const qs = terms(query);
+  if (qs.length === 0) return [];
   const hits: (SearchHit & { rank: number })[] = [];
   for (const row of SETTINGS_ROWS) {
-    if (row.hostOnly && !isHost(role)) continue;
+    if (hiddenHere(row, role)) continue;
     const { label, words } = settings.rows[row.id];
-    const inLabel = label.toLowerCase().includes(q);
-    if (!inLabel && !words.includes(q)) continue;
-    hits.push({ row, parts: split(label, q), rank: inLabel ? 0 : 1 });
+    const labelWords = label.split(/\s+/);
+    const extra = words.split(/\s+/);
+    const all = [...labelWords, ...extra];
+    if (!qs.every((t) => all.some((w) => starts(w, t)))) continue;
+    const inLabel = qs.some((t) => labelWords.some((w) => starts(w, t)));
+    const first = qs[0] ?? "";
+    const rank = starts(label, first) ? 0 : inLabel ? 1 : 2;
+    const hit: SearchHit & { rank: number } = { row, parts: split(label, qs), rank };
+    if (!inLabel) {
+      const word = extra.find((w) => qs.some((t) => starts(w, t)));
+      if (word) hit.matched = word;
+    }
+    hits.push(hit);
   }
-  return hits.sort((a, b) => a.rank - b.rank).map(({ row, parts }) => ({ row, parts }));
+  return hits.sort((a, b) => a.rank - b.rank).map((h) => (h.matched ? { row: h.row, parts: h.parts, matched: h.matched } : { row: h.row, parts: h.parts }));
 }

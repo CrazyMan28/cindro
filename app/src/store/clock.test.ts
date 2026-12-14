@@ -3,7 +3,7 @@
  * hidden, nothing at all with no subscribers. Components never call setInterval themselves.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { browserClock, createClock, HIDDEN_TICK_MS } from "./clock";
+import { browserClock, createClock, createMinuteClock, HIDDEN_TICK_MS, MINUTE_MS } from "./clock";
 
 function fakes() {
   let now = 0;
@@ -122,5 +122,83 @@ describe("browserClock", () => {
   it("reads Date.now(), the same source as the store's receipt times", () => {
     vi.spyOn(Date, "now").mockReturnValue(1_234_567);
     expect(browserClock().now()).toBe(1_234_567);
+  });
+});
+
+/**
+ * S02 review (code 2): Home's countdowns and the rail change once a minute, so they get a
+ * minute clock: one timer to the next wall-clock minute, never an animation frame.
+ */
+function minuteFakes(start = 0) {
+  let now = start;
+  let id = 0;
+  const timers = new Map<number, { at: number; fn: () => void }>();
+  const vis = new Set<() => void>();
+  let rafs = 0;
+  return {
+    env: {
+      now: () => now,
+      raf: () => { rafs++; return ++id; },
+      caf: () => undefined,
+      setTimeout: (fn: () => void, ms: number) => { timers.set(++id, { at: now + ms, fn }); return id; },
+      clearTimeout: (h: number) => { timers.delete(h); },
+      onVisibility: (fn: () => void) => { vis.add(fn); return () => { vis.delete(fn); }; },
+    },
+    advance(ms: number) {
+      const end = now + ms;
+      for (;;) {
+        const due = [...timers.entries()].filter(([, t]) => t.at <= end).sort((a, b) => a[1].at - b[1].at)[0];
+        if (!due) break;
+        timers.delete(due[0]);
+        now = due[1].at;
+        due[1].fn();
+      }
+      now = end;
+    },
+    show() { for (const f of [...vis]) f(); },
+    timers: () => [...timers.values()].map((t) => t.at),
+    rafs: () => rafs,
+    visListeners: () => vis.size,
+  };
+}
+
+describe("minute clock", () => {
+  it("arms one timer for the next wall-clock minute and never asks for animation frames", () => {
+    const f = minuteFakes(25_000);
+    const clock = createMinuteClock(f.env);
+    clock.subscribe(() => undefined);
+    clock.subscribe(() => undefined);
+    expect(f.timers()).toEqual([MINUTE_MS]);
+    f.advance(10 * MINUTE_MS);
+    expect(f.rafs()).toBe(0);
+  });
+
+  it("ticks once each minute, on the minute", () => {
+    const f = minuteFakes(25_000);
+    const clock = createMinuteClock(f.env);
+    const seen: number[] = [];
+    clock.subscribe((t) => seen.push(t));
+    f.advance(2 * MINUTE_MS);
+    expect(seen).toEqual([MINUTE_MS, 2 * MINUTE_MS]);
+    expect(f.timers()).toEqual([3 * MINUTE_MS]);
+  });
+
+  it("catches up when the window comes back (a hidden window's timers lag)", () => {
+    const f = minuteFakes(0);
+    const clock = createMinuteClock(f.env);
+    const seen: number[] = [];
+    clock.subscribe((t) => seen.push(t));
+    f.show();
+    expect(seen).toEqual([0]);
+    expect(f.timers()).toEqual([MINUTE_MS]);
+  });
+
+  it("stops its timer and its visibility listener when the last subscriber leaves", () => {
+    const f = minuteFakes(0);
+    const clock = createMinuteClock(f.env);
+    const off = clock.subscribe(() => undefined);
+    off();
+    expect(f.timers()).toEqual([]);
+    expect(f.visListeners()).toBe(0);
   });
 });

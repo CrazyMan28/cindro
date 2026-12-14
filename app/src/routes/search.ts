@@ -8,6 +8,14 @@ export const TASK_KINDS = ["computer", "app", "code", "browser", "canvas", "repl
 export type TaskKind = (typeof TASK_KINDS)[number];
 export const INBOX_SEGMENTS = ["needs-you", "updates", "messages"] as const;
 export type InboxSegment = (typeof INBOX_SEGMENTS)[number];
+/** Why the pill opened Connect (S01): a changed identity, a device to pair again, a refused key. */
+export const CONNECT_WHY = ["identity", "pair", "key"] as const;
+export type ConnectWhy = (typeof CONNECT_WHY)[number];
+
+/** The How it works parts a Settings row opens, focused (P02): `?row=setup:<part>` on Cindro's page. */
+export const SETUP_PARTS = ["brain", "routines", "chief"] as const;
+export type SetupPart = (typeof SETUP_PARTS)[number];
+export const setupRow = (part: SetupPart): string => `setup:${part}`;
 
 /** What a chat opens to do (S03 Hire a bot → S04 starts the `bots.propose` card). */
 export const CHAT_INTENTS = ["hire"] as const;
@@ -33,6 +41,8 @@ export interface AppSearch {
    * whoever acts on `unlock` or `voice` must ask for an in-app OK first.
    */
   confirm?: true;
+  /** Connect only (S01): why it was opened. */
+  why?: ConnectWhy;
 }
 
 const ASK_MAX = 500;
@@ -67,9 +77,13 @@ export function parseSearch(raw: Record<string, unknown>): AppSearch {
   const intent = oneOf(CHAT_INTENTS, raw.intent);
   if (intent) out.intent = intent;
   if (raw.confirm === "1" || raw.confirm === 1 || raw.confirm === true) out.confirm = true;
+  const why = oneOf(CONNECT_WHY, raw.why);
+  if (why) out.why = why;
   return out;
 }
 
 export const taskKind = (v: string): TaskKind | undefined => oneOf(TASK_KINDS, v);
 export const inboxSegment = (v: string): InboxSegment => oneOf(INBOX_SEGMENTS, v) ?? "needs-you";
 export const isId = (v: string): boolean => TOKEN.test(v);
+/** The part a `?row=` asks the bot panel to open on, if it names one. */
+export const setupPartOf = (row: string | undefined): SetupPart | undefined => (row?.startsWith("setup:") ? oneOf(SETUP_PARTS, row.slice(6)) : undefined);

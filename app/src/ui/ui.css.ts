@@ -3,8 +3,9 @@
  * pill buttons, serif titles, soft shadows. Terracotta means "needs you", blue "live",
  * green "done". Every value comes from the generated tokens.
  */
-import { keyframes, style, styleVariants } from "@vanilla-extract/css";
+import { globalStyle, keyframes, style, styleVariants } from "@vanilla-extract/css";
 import { vars } from "../design/theme.css";
+import { tokens } from "../design/tokens";
 
 /** Keyboard focus: a real outline, so it survives forced colours and never paints a halo. */
 const focusRing = {
@@ -13,7 +14,7 @@ const focusRing = {
 } as const;
 
 /** Press feedback in the same frame, released with the tap curve (MOTION §4). */
-const press = {
+export const pressFeedback = {
   transition: [
     `transform ${vars.duration.tap} ${vars.curve.out}`,
     `background-color ${vars.duration.tap} ${vars.curve.out}`,
@@ -24,7 +25,7 @@ const press = {
     "&:focus-visible": focusRing,
     "&:active:not(:disabled):not([aria-disabled='true'])": { transform: `scale(${vars.pressScale})` },
     "&:disabled": { opacity: vars.opacity.disabled, cursor: "not-allowed" },
-    // A pending press keeps focus (aria-disabled, never disabled) and says it's working.
+    // A busy or pending press keeps focus (aria-disabled, never disabled) and says it's working.
     "&[aria-disabled='true']": { opacity: vars.opacity.disabled, cursor: "progress" },
   },
 } as const;
@@ -33,7 +34,7 @@ const press = {
 export const stack = style({ display: "inline-flex", flexDirection: "column", alignItems: "flex-start", gap: vars.space.s1 });
 
 const buttonBase = style([
-  press,
+  pressFeedback,
   {
     display: "inline-flex",
     alignItems: "center",
@@ -168,7 +169,16 @@ export const holdRing = style({
 /** The empty ring: the pill's own ink, faint. */
 export const holdTrack = style({ stroke: "currentColor", opacity: vars.opacity.track, strokeDashoffset: "0" });
 
-export const toggleRow = style({ display: "inline-flex", alignItems: "center", gap: vars.space.s5 });
+/** The whole row is the target: a label round the switch, at least a control tall (DESIGN §4.3). */
+export const toggleRow = style({
+  display: "inline-grid",
+  gridTemplateColumns: "auto minmax(0, 1fr)",
+  alignItems: "center",
+  columnGap: vars.space.s5,
+  minHeight: vars.size.control,
+  cursor: "pointer",
+  selectors: { '&[data-held="true"]': { cursor: "progress" } },
+});
 
 export const toggle = style({
   position: "relative",
@@ -189,6 +199,12 @@ export const toggle = style({
       background: vars.semantic.needsYouDim,
       boxShadow: `inset 0 0 0 ${vars.size.hairline} ${vars.semantic.needsYou}`,
       cursor: "progress",
+    },
+    // A 44 px hit row round the 28 px track (WCAG 2.5.5 / DESIGN targets).
+    "&::before": {
+      content: "",
+      position: "absolute",
+      inset: `calc((${vars.size.control} - ${vars.size.toggleH}) / -2) 0`,
     },
     "&::after": {
       content: "",
@@ -212,8 +228,37 @@ export const toggle = style({
   },
 });
 
-export const toggleLabel = style({ fontSize: vars.type.body.size, color: vars.color.fg });
-export const pendingText = style({ fontSize: vars.type.small.size, color: vars.color.terraText });
+export const toggleText = style({ display: "flex", flexDirection: "column", gap: vars.space.s1, minWidth: 0 });
+export const toggleLabel = style({ display: "inline-flex", alignItems: "center", gap: vars.space.s2, fontSize: vars.type.body.size, lineHeight: vars.type.body.line, color: vars.color.fg });
+export const toggleIcon = style({ display: "inline-flex", color: vars.color.mut });
+globalStyle(`${toggleIcon} svg`, { width: vars.size.glyph, height: vars.size.glyph });
+export const toggleHint = style({ fontSize: vars.type.small.size, lineHeight: vars.type.small.line, color: vars.color.mut });
+const fadeIn = keyframes({ from: { opacity: 0 }, to: { opacity: 1 } });
+
+/** The waiting words: their own line under the label, fading in, with a slow amber pulse. */
+export const pendingText = style({
+  display: "inline-flex",
+  alignItems: "center",
+  gap: vars.space.s2,
+  fontSize: vars.type.small.size,
+  lineHeight: vars.type.small.line,
+  color: vars.color.terraText,
+  "@media": {
+    "(prefers-reduced-motion: no-preference)": { animation: `${fadeIn} ${vars.duration.card} ${vars.curve.out}` },
+  },
+  selectors: { ":root[data-motion='reduced'] &": { animation: "none" } },
+});
+
+const breathe = keyframes({ "0%, 100%": { opacity: vars.opacity.track }, "50%": { opacity: "1" } });
+
+export const pendingDot = style({
+  flex: "none",
+  width: vars.size.dot,
+  height: vars.size.dot,
+  borderRadius: vars.radius.pill,
+  background: vars.color.amber,
+  animation: `${breathe} ${vars.duration.breathe} ${vars.curve.ease} infinite`,
+});
 
 /** A paper card: the surface for empty and error states. */
 export const state = style({
@@ -239,6 +284,22 @@ export const stateTitle = style({
 });
 
 export const stateBody = style({ margin: 0, fontSize: vars.type.small.size, lineHeight: vars.type.small.line, color: vars.color.mut });
+
+/** An empty state as one line inside a card: the words, then a quiet action. */
+export const stateInline = style({ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: vars.space.s3 });
+
+export const stateInlineText = style({
+  margin: 0,
+  display: "inline-flex",
+  alignItems: "center",
+  gap: vars.space.s3,
+  color: vars.color.mut,
+  fontSize: vars.type.body.size,
+  lineHeight: vars.type.body.line,
+});
+
+/** The quiet action sits on the card's edge: its padding bleeds out so its words line up. */
+export const stateInlineAction = style({ marginInlineEnd: `calc(-1 * ${vars.space.s4})` });
 
 const shimmer = keyframes({ from: { backgroundPosition: "200% 0" }, to: { backgroundPosition: "-200% 0" } });
 
@@ -307,7 +368,7 @@ export const srOnly = style({
 
 /** "Say it instead": a soft pill that hands an intent to chat. */
 export const chip = style([
-  press,
+  pressFeedback,
   {
     display: "inline-flex",
     alignItems: "center",
@@ -323,11 +384,29 @@ export const chip = style([
     fontWeight: vars.type.chip.weight,
     cursor: "pointer",
     selectors: { "&:hover": { color: vars.color.fg, borderStyle: "solid", background: vars.color.s4 } },
+    "@media": { "(pointer: coarse)": { minHeight: vars.size.control } },
   },
 ]);
 
+/** The intent chip's sparkle, in the brand's warm accent. */
+export const chipIcon = style({ flex: "none", color: vars.color.terraText });
+
+/** The key that opens the chip (desktop only: a phone has no Tab key). */
+export const chipKey = style({
+  flex: "none",
+  fontFamily: vars.font.mono,
+  fontSize: vars.type.tiny.size,
+  color: vars.color.mut,
+  border: `${vars.size.hairline} solid ${vars.color.line2}`,
+  borderRadius: vars.radius.r1,
+  padding: `0 ${vars.space.s2}`,
+  "@media": { "(pointer: coarse)": { display: "none" } },
+});
+
 export const pill = styleVariants({
   done: { color: vars.color.greenText, background: vars.color.greenDim },
+  denied: { color: vars.color.redText, background: vars.color.s4 },
+  withdrawn: { color: vars.color.mut, background: vars.color.s4 },
   stopped: { color: vars.color.mut, background: vars.color.s4 },
   failed: { color: vars.color.redText, background: vars.color.redDim },
   waiting: { color: vars.color.terraText, background: vars.color.terraDim },
@@ -341,7 +420,11 @@ export const pillBase = style({
   borderRadius: vars.radius.pill,
   fontSize: vars.type.chip.size,
   fontWeight: vars.type.chip.weight,
+  maxWidth: vars.size.measure,
+  minWidth: 0,
 });
+
+export const pillText = style({ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
 
 export const note = style({ display: "flex", flexDirection: "column", gap: vars.space.s3, fontSize: vars.type.small.size, color: vars.color.mut });
 
@@ -352,8 +435,10 @@ export const link = style({
   padding: 0,
   minHeight: vars.size.control,
   color: vars.color.blueText,
+  fontFamily: vars.type.link.family,
   fontSize: vars.type.link.size,
   fontWeight: vars.type.link.weight,
+  lineHeight: vars.type.link.line,
   cursor: "pointer",
   textDecoration: "underline",
   textUnderlineOffset: vars.size.underline,
@@ -372,18 +457,61 @@ export const secure = style({
   fontFamily: vars.font.mono,
   fontSize: vars.type.body.size,
   letterSpacing: vars.type.label.tracking,
-  selectors: { "&:focus-visible": focusRing, "&:disabled": { opacity: vars.opacity.disabled } },
+  selectors: {
+    "&:focus-visible": focusRing,
+    "&:disabled": { opacity: vars.opacity.disabled },
+    '&[aria-invalid="true"]': { borderColor: vars.color.red },
+  },
 });
 
-/** S07: the bot's one activity line (status line, rail, pill); timers in tabular numerals. */
+/**
+ * S07: the bot's one activity line (status line, header, rail, pill). The words take the ellipsis
+ * and the timer never does; only the timer is in tabular numerals (plain words keep their shape).
+ */
 export const activityLine = style({
+  display: "inline-flex",
+  alignItems: "baseline",
+  gap: vars.space.s1,
   minWidth: 0,
-  overflow: "hidden",
-  textOverflow: "ellipsis",
+  maxWidth: "100%",
   whiteSpace: "nowrap",
   fontSize: vars.type.status.size,
   fontWeight: vars.type.status.weight,
-  fontVariantNumeric: vars.type.timer.numeric,
   color: vars.color.mut,
   selectors: { '&[data-needs="true"]': { color: vars.color.amberText } },
 });
+
+/**
+ * The #10 mark (DESIGN §7.4): a solid amber ring drawn by ::after, two beats of opacity and a
+ * small scale, never a glow (BRIEF §1). Reduced motion holds it still instead (MOTION §2).
+ */
+const pulseBeat = keyframes({
+  "0%": { opacity: 0, transform: `scale(${String(tokens.motion.pressScale)})` },
+  "50%": { opacity: 1, transform: "scale(1)" },
+  "100%": { opacity: 0, transform: "scale(1)" },
+});
+export const pulseRing = style({
+  position: "relative",
+  borderRadius: vars.radius.card,
+  selectors: {
+    "&::after": {
+      content: '""',
+      position: "absolute",
+      inset: `calc(-1 * ${vars.space.s1})`,
+      borderRadius: "inherit",
+      border: `${vars.size.focus} solid ${vars.color.amber}`,
+      opacity: 0,
+      pointerEvents: "none",
+    },
+    '&[data-pulse="true"]::after': { animation: `${pulseBeat} ${vars.duration.pulse} ${vars.curve.out} 2` },
+    '&[data-pulse="still"]::after': { opacity: 1, animation: "none" },
+  },
+});
+
+export const activityWords = style({ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" });
+export const activityTime = style({ flex: "none", fontVariantNumeric: vars.type.timer.numeric });
+/** A PIN: short, centred, its dots spaced so you can count them. */
+export const securePin = style({ maxWidth: "16ch", textAlign: "center", letterSpacing: "0.3em" });
+export const secureBox = style({ display: "flex", flexDirection: "column", gap: vars.space.s2 });
+/** A field's visible label: above it, never only a placeholder. */
+export const fieldLabel = style({ color: vars.color.text, fontSize: vars.type.small.size, fontWeight: vars.weight.medium });

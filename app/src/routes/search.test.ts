@@ -24,6 +24,12 @@ describe("search params", () => {
     expect(parseSearch({ intent: "hire" })).toEqual({ intent: "hire" });
     expect(parseSearch({ intent: "delete-everything" })).toEqual({});
   });
+  it("keeps a row key to ring (S09 #10) and drops one that isn't a token", () => {
+    expect(parseSearch({ row: "notify:12" })).toEqual({ row: "notify:12" });
+    expect(parseSearch({ row: "capture:c_1" })).toEqual({ row: "capture:c_1" });
+    expect(parseSearch({ row: "<b>x</b>" })).toEqual({});
+    expect(parseSearch({ row: 12 })).toEqual({});
+  });
   it("caps the ask text", () => {
     expect(parseSearch({ ask: "x".repeat(5000) }).ask).toHaveLength(500);
   });
