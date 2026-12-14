@@ -369,6 +369,19 @@ describe("Off switches", () => {
     await waitFor(() => { expect(sent(c, "killswitch.clear")).toEqual([{ scope: "agent", id: "scout" }]); });
   });
 
+  it("each bot shows its face; a bot that is off sleeps and says Off", async () => {
+    const c = safetyCore();
+    c.handle("killswitch.list", () => ({ switches: [{ scope: "agent", id: "scout", reason: "", at: Date.now() }], global: false }));
+    const { panel } = await openSafety(c);
+    const r = await open(panel, "Off switches");
+    const list = await within(r).findByRole("list", { name: "Off switches" });
+    const [cindro, scout] = within(list).getAllByRole("listitem") as HTMLElement[];
+    expect(within(cindro as HTMLElement).getByRole("img", { name: /^Cindro/ })).toBeInTheDocument();
+    expect(within(scout as HTMLElement).getByRole("img", { name: /^Scout, Paused/ })).toBeInTheDocument();
+    expect(scout).toHaveAttribute("data-off", "true");
+    expect(within(scout as HTMLElement).getByText("Off")).toBeInTheDocument();
+  });
+
   it("a device switch uses the device scope", async () => {
     const { c, panel } = await openSafety(safetyCore());
     const r = await open(panel, "Off switches");

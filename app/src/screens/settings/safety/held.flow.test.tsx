@@ -42,6 +42,13 @@ describe("a held change lives in the store", () => {
     expect(sent(c, "policy.mode.set")).toEqual([{ mode: "Ask" }]);
   });
 
+  it("the wait says where to give the OK", async () => {
+    const { r } = await holdAskFirst();
+    const line = within(r).getByText("Waiting for your OK").closest("[role='status']") as HTMLElement;
+    expect(line).toHaveTextContent("OK it in Needs you or on your phone.");
+    expect(line).toHaveAttribute("data-kind", "waiting");
+  });
+
   it("moving the ladder while it waits keeps the ask, and no second ask is sent", async () => {
     const { c, r } = await holdAskFirst();
     fireEvent.click(within(r).getByRole("radio", { name: "Just do it" }));
