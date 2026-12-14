@@ -4,7 +4,8 @@
  */
 import { pages } from "../../copy/strings";
 import { stagger } from "../../design/motion";
-import type { OnboardingState, ScheduleRow } from "../../protocol/contractA/methods/home";
+import { tokens } from "../../design/tokens";
+import type { OnboardingState, Proposal, ScheduleRow } from "../../protocol/contractA/methods/home";
 import { type Approval, approvalLive, type Job, type Question } from "../../store/ingest";
 import { EXEC_BOT } from "../../store/selectors/activity";
 
@@ -15,8 +16,22 @@ export type HomeSection = (typeof HOME_SECTIONS)[number];
 /** Each part enters one stagger step after the one above (MOTION §3). */
 export const sectionDelay = (i: number): number => stagger(i);
 
+/**
+ * The parts in the order they show: Needs you leads while something waits; when nothing does it
+ * shrinks to one calm line below Happening now (UI review 8).
+ */
+export function homeOrder(waiting: number): HomeSection[] {
+  return waiting > 0 ? [...HOME_SECTIONS] : ["happening", "needs-you", "coming-up"];
+}
+
+/** Where a part or row enters from: a small rise, or (reduced motion) only a fade (MOTION §2). */
+export function enterFrom(reducedMotion: boolean): { opacity: number; y?: number } {
+  return reducedMotion ? { opacity: 0 } : { opacity: 0, y: tokens.motion.rise };
+}
+
 export interface NeedsItem {
-  kind: "approval" | "question";
+  /** approval and question come from the stores; problem (a broken sign-in) and review (a suggestion) from Core's reads. */
+  kind: "approval" | "question" | "problem" | "review";
   id: string;
   text: string;
   sessionId: string;
@@ -26,6 +41,8 @@ export interface NeedsItem {
   at: number;
   /** When an approval runs out (this app's clock). */
   expiresAt?: number;
+  /** A problem's exact error, in Core's words. */
+  detail?: string;
 }
 
 const coreTime = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : undefined);
@@ -65,6 +82,43 @@ export function needsYouItems(
     items.push({ item, seen: q.seenAt });
   }
   return items.sort((x, y) => x.item.at - y.item.at || x.seen - y.seen).map((x) => x.item);
+}
+
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const text = (v: unknown): string | undefined => (typeof v === "string" && v.trim() !== "" ? v.trim() : undefined);
+
+/** A sign-in's plain name: "codex" is ChatGPT, "api:openai" is OpenAI. */
+function signInName(key: string): string {
+  const known = copy.signIns[key];
+  if (known) return known;
+  const bare = key.startsWith("api:") ? key.slice(4) : key;
+  return bare.charAt(0).toUpperCase() + bare.slice(1);
+}
+
+/** Broken sign-ins from `auth.health`: each one Core knows is broken (never an `unknown` one), with its exact error. */
+export function problemItems(health: Record<string, unknown> | undefined): NeedsItem[] {
+  const items: NeedsItem[] = [];
+  for (const [key, v] of Object.entries(health ?? {})) {
+    if (!isObj(v) || v.ok !== false || v.unknown === true) continue;
+    const item: NeedsItem = { kind: "problem", id: `auth:${key}`, text: copy.signIn(signInName(key)), sessionId: "", botId: undefined, at: 0 };
+    const detail = text(v.detail);
+    if (detail) item.detail = detail;
+    items.push(item);
+  }
+  return items;
+}
+
+/** Suggestions still pending review (`home.summary.proposals`): what a bot wants to remember, add or put in the calendar. */
+export function reviewItems(proposals: readonly Proposal[]): NeedsItem[] {
+  return proposals
+    .filter((p) => (p.state ?? "pending") === "pending")
+    .map((p) => {
+      const payload = p.payload ?? {};
+      const label = p.kind === "memory" ? text(payload.text) : p.kind === "skill" ? text(payload.name) : text(payload.summary);
+      const said = label === undefined ? copy.suggestion : p.kind === "memory" ? copy.remember(label) : p.kind === "skill" ? copy.addSkill(label) : copy.addEvent(label);
+      const by = text(p.by);
+      return { kind: "review" as const, id: `review:${String(p.id)}`, text: said, sessionId: p.session_id ?? "", botId: by && by !== "?" ? by : undefined, at: p.created ?? 0 };
+    });
 }
 
 /** When the next live approval runs out, or undefined. */
@@ -143,6 +197,46 @@ export function countdown(at: number, now: number, fmt: WhenFormats): string {
   const h = Math.floor(mins / 60);
   const m = mins - h * 60;
   return copy.inHours(h, m);
+}
+
+/** "Briefing", "Recap", "Prep"; every other row is a routine (the glossary's word for Core's schedules). */
+export function kindLabel(kind: string): string {
+  return kind === "briefing" || kind === "recap" || kind === "prep" ? copy.kinds[kind] : copy.kinds.routine;
+}
+
+/** The greeting for an hour of the local day. */
+export function greeting(hour: number): string {
+  if (hour >= 5 && hour < 12) return copy.morning;
+  if (hour >= 12 && hour < 18) return copy.afternoon;
+  return copy.evening;
+}
+
+/** "just now", "4 min ago", "2 h ago", "3 days ago". */
+export function ago(at: number, now: number): string {
+  const min = Math.floor((now - at) / MIN);
+  if (min < 1) return copy.justNow;
+  if (min < 60) return copy.minAgo(min);
+  const h = Math.floor(min / 60);
+  return h < 24 ? copy.hoursAgo(h) : copy.daysAgo(Math.floor(h / 24));
+}
+
+/** How long work has run, in whole minutes ("for 6 min", "for 1 h 5 min"). */
+export const ranFor = (startedAt: number, now: number): string => copy.forTime(Math.max(0, Math.floor((now - startedAt) / MIN)));
+
+/** The live line under the greeting: what needs you, what runs, what's next; parts that are zero are left out. */
+export function summaryLine(waiting: number, running: number, next: { name: string; at: number } | undefined, now: number, fmt: WhenFormats): string {
+  const parts: string[] = [];
+  if (waiting > 0) parts.push(copy.waiting(waiting));
+  if (running > 0) parts.push(copy.running(running));
+  if (next) parts.push(copy.next(next.name, countdown(next.at, now, fmt)));
+  return parts.length > 0 ? parts.join(" · ") : copy.allQuiet;
+}
+
+/** Setup objectives done (addressed or skipped) out of all; null before Core has said or once done. */
+export function setupProgress(o: Pick<OnboardingState, "done" | "objectives"> | undefined): { done: number; total: number } | null {
+  if (!o) return null;
+  const all = Object.values(o.objectives ?? {});
+  return { done: all.filter((v) => v !== "open").length, total: all.length };
 }
 
 /** Setup objectives still open; null once setup is done or nothing is open. */

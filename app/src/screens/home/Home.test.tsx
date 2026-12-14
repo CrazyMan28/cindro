@@ -81,7 +81,11 @@ describe("Home", () => {
   it("shows the three parts in order, each one stagger step later", async () => {
     renderApp();
     await region("Coming up");
-    const parts = within(main()).getAllByRole("region");
+    await region("Briefing");
+    const regions = within(main()).getAllByRole("region");
+    // The briefing card follows the three parts; it has no place in their order.
+    expect(regions.map((p) => p.getAttribute("aria-label"))).toEqual(["Needs you", "Happening now", "Coming up", "Briefing"]);
+    const parts = regions.filter((p) => p.dataset.order !== undefined);
     expect(parts.map((p) => p.getAttribute("aria-label"))).toEqual(["Needs you", "Happening now", "Coming up"]);
     expect(parts.map((p) => p.dataset.order)).toEqual(["0", "1", "2"]);
   });

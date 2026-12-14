@@ -125,6 +125,12 @@
   --size-wake-face: 160px;
   --size-wake-dot: 12px;
   --size-wake-glow: 320px;
+  --size-face-hero: 96px;
+  --size-face-hero-compact: 64px;
+  --size-face-row: 28px;
+  --size-face-rail: 24px;
+  --size-setup-ring: 18px;
+  --size-ring-stroke: 2.5px;
   --opacity-disabled: 0.5;
   --opacity-track: 0.22;
   --weight-regular: 400;

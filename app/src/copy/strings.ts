@@ -164,14 +164,52 @@ export const pages = {
   home: {
     title: "Today",
     lede: "What needs you, what's happening and what's next.",
-    needsYou: { title: "Needs you", empty: "Nothing needs you right now." },
+    needsYou: {
+      title: "Needs you",
+      empty: "Nothing needs you right now.",
+      handled: "See what was handled",
+      /** Offline: what was waiting when Core went away (UI 14). */
+      wereWaiting: (n: number) =>
+        n === 1 ? "1 thing was waiting when cindro-core went away" : `${String(n)} things were waiting when cindro-core went away`,
+    },
     happening: { title: "Happening now", empty: "No work running." },
     comingUp: {
       title: "Coming up",
       empty: "Routines, reminders and briefings show here.",
       failed: "Couldn't read what's coming up",
       failedWhy: "cindro-core didn't answer the question.",
+      setUp: "Set up a routine",
+      /** What the Ask layer opens with for "Set up a routine". */
+      setUpDraft: "Every weekday at 7:30, brief me on my day",
     },
+    briefing: { title: "Briefing", open: "Open" },
+    /** The header (plan 4, UI 21). */
+    morning: "Good morning",
+    afternoon: "Good afternoon",
+    evening: "Good evening",
+    openBot: (name: string) => `Open ${name}`,
+    running: (n: number) => (n === 1 ? "1 task running" : `${String(n)} tasks running`),
+    next: (name: string, when: string) => `Next: ${name} ${when}`,
+    allQuiet: "All quiet. Nothing needs you.",
+    /** A Needs you row's second line: who asks, how long ago, when it runs out. */
+    justNow: "just now",
+    minAgo: (n: number) => `${String(n)} min ago`,
+    hoursAgo: (n: number) => `${String(n)} h ago`,
+    daysAgo: (n: number) => (n === 1 ? "1 day ago" : `${String(n)} days ago`),
+    expiresIn: (when: string) => `expires ${when}`,
+    forTime: (mins: number) => (mins < 60 ? `for ${String(mins)} min` : `for ${String(Math.floor(mins / 60))} h ${String(mins % 60)} min`),
+    problemKind: "Needs fixing",
+    reviewKind: "For your review",
+    fix: "Fix",
+    review: "Review",
+    signIn: (name: string) => `Your ${name} sign-in needs fixing`,
+    remember: (text: string) => `Remember \u201c${text}\u201d?`,
+    addSkill: (name: string) => `Add the skill \u201c${name}\u201d?`,
+    addEvent: (name: string) => `Add \u201c${name}\u201d to your calendar?`,
+    suggestion: "A suggestion waits for your review",
+    /** Coming up kinds: Core's briefing, recap and prep rows; everything else is a routine. */
+    kinds: { briefing: "Briefing", recap: "Recap", prep: "Prep", routine: "Routine" },
+    setupDone: (done: number, total: number) => `${String(done)} of ${String(total)} done`,
     /** Countdowns (S02). */
     soon: "in under a minute",
     inMin: (n: number) => `in ${String(n)} min`,
@@ -181,6 +219,8 @@ export const pages = {
     approvalKind: "Needs your OK",
     questionKind: "Asks you",
     waitingFor: "Waiting for you",
+    /** Sign-in names (auth.health keys) in plain words. */
+    signIns: { codex: "ChatGPT", claude: "Claude", server_claude: "Claude", gemini: "Gemini" } as Record<string, string>,
     waiting: (n: number) => (n === 1 ? "1 thing needs you" : `${String(n)} things need you`),
   },
   team: {

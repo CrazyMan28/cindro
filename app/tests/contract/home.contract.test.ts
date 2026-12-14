@@ -54,7 +54,7 @@ describe("S02 methods against a live jarvisd", () => {
     const r = await link().call("home.summary", {});
     expect(typeof r.executive?.name).toBe("string");
     expect(Array.isArray(r.team)).toBe(true);
-    expect(reviewItems(r.proposals ?? [])).toEqual(expect.any(Array));
+    expect(reviewItems(r.proposals)).toEqual(expect.any(Array));
     expect(typeof r.mode?.mode).toBe("string");
   });
 

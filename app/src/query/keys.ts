@@ -13,8 +13,9 @@ export const qk = {
   profile: () => ["profile"] as const,
   mode: () => ["mode"] as const,
   proactive: () => ["proactive"] as const,
-  /** Under `proactive`, so `proactive.changed` refetches it (S02). */
+  /** Under `proactive`, so `proactive.changed` refetches them (S02). */
   schedules: () => ["proactive", "schedules"] as const,
+  homeSummary: () => ["proactive", "home"] as const,
   workspace: () => ["workspace"] as const,
   jobs: () => ["jobs"] as const,
   coding: () => ["coding"] as const,

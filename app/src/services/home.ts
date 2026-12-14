@@ -11,9 +11,20 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useReducer, useSyncExternalStore } from "react";
 import { wait } from "../design/motion";
-import type { OnboardingState } from "../protocol/contractA/methods/home";
+import type { HomeSummary, OnboardingState } from "../protocol/contractA/methods/home";
 import { qk } from "../query/keys";
-import { comingUp, type NeedsItem, needsYouItems, nextExpiry, setupLeft, type Upcoming } from "../screens/home/model";
+import {
+  comingUp,
+  type NeedsItem,
+  needsYouItems,
+  nextExpiry,
+  problemItems,
+  reviewItems,
+  setupLeft,
+  setupProgress,
+  type Upcoming,
+} from "../screens/home/model";
+import { EXEC_BOT } from "../store/selectors/activity";
 import { MINUTE_MS, sharedMinuteClock } from "../store/clock";
 import { useCoreQuery } from "./coreQuery";
 import { useAppData } from "./services";
@@ -78,26 +89,74 @@ export function useComingUp(now: number): ComingUp {
   };
 }
 
+function useOnboarding() {
+  const client = useQueryClient();
+  const done = client.getQueryData<OnboardingState>(qk.onboarding())?.done === true;
+  return useCoreQuery(qk.onboarding(), (link) => link.call("onboarding.get", {}), { enabled: !done });
+}
+
 /**
  * Setup objectives still open (`onboarding.get`); null once done or unknown. Once Core has said
  * setup is done it isn't asked again: `onboarding.get` re-checks sign-ins on every call (PLAN S02,
  * Core gaps). Whatever restarts setup refreshes this key itself.
  */
-export function useSetupLeft(): number | null {
-  const client = useQueryClient();
-  const done = client.getQueryData<OnboardingState>(qk.onboarding())?.done === true;
-  const q = useCoreQuery(qk.onboarding(), (link) => link.call("onboarding.get", {}), { enabled: !done });
-  return setupLeft(q.data);
+export function useSetupLeft(): { left: number; done: number; total: number } | null {
+  const q = useOnboarding();
+  const left = setupLeft(q.data);
+  const progress = setupProgress(q.data);
+  return left === null || progress === null ? null : { left, ...progress };
 }
 
-/** What needs you now: live approvals and open questions, dropping an approval the moment it runs out. */
+/**
+ * Home's summary (`home.summary`): the executive's and the team's faces, the latest briefing and
+ * the suggestions waiting for review. Core sends no event when a suggestion is made (PLAN S02,
+ * Core gaps), so it is also refetched every few minutes.
+ */
+export function useHomeSummary(): HomeSummary | undefined {
+  return useCoreQuery(qk.homeSummary(), (link) => link.call("home.summary", {}), { refetchInterval: wait("schedulesRefetch") }).data;
+}
+
+export interface BotLook {
+  name: string;
+  body?: string;
+  color?: string;
+  state?: string;
+}
+
+/** Each bot's name and face by id, from Home's summary (the executive is Core's `exec`). */
+export function useBotLooks(): Readonly<Record<string, BotLook>> {
+  const summary = useHomeSummary();
+  const looks: Record<string, BotLook> = {};
+  const look = (name: string, face: { body?: string | undefined; colour?: string | undefined; state?: string | undefined } | undefined): BotLook => {
+    const l: BotLook = { name };
+    if (face?.body) l.body = face.body;
+    if (face?.colour) l.color = face.colour;
+    if (face?.state) l.state = face.state;
+    return l;
+  };
+  for (const b of summary?.team ?? []) looks[b.id] = look(b.name ?? b.id, b.face);
+  if (summary?.executive?.name) looks[EXEC_BOT] = look(summary.executive.name, summary.executive.face);
+  return looks;
+}
+
+/** Broken sign-ins (`auth.health`, refreshed on Core's `auth.health` event). Never saved offline. */
+function useProblems(): NeedsItem[] {
+  return problemItems(useCoreQuery(qk.auth(), (link) => link.call("auth.health", {})).data);
+}
+
+/**
+ * What needs you now (BRIEF §3): live approvals and open questions (oldest first), then broken
+ * sign-ins and suggestions waiting for review. An approval drops out the moment it runs out.
+ */
 export function useNeedsYouItems(): NeedsItem[] {
   const approvals = useAppData((d) => d.approvals);
   const questions = useAppData((d) => d.questions);
   const sessionBots = useAppData((d) => d.sessionBots);
+  const problems = useProblems();
+  const reviews = reviewItems(useHomeSummary()?.proposals ?? []);
   const now = sharedMinuteClock().now();
-  const items = needsYouItems(approvals, questions, now, sessionBots);
-  const expiry = nextExpiry(items, now);
+  const asks = needsYouItems(approvals, questions, now, sessionBots);
+  const expiry = nextExpiry(asks, now);
   useWakeAt(expiry === undefined ? undefined : expiry + 1);
-  return items;
+  return [...asks, ...problems, ...reviews];
 }
