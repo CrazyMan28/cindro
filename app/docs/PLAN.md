@@ -1249,11 +1249,49 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 
 **P09 Phone calls settings**
 - Features: A.phone-calls (settings), P.phone-calls (setup card), M.call-screening-live (settings), M.sms-agent-device-sms (settings), M.relay-puck-mode (settings), M.call-voice-profiles, C.phone-calls (policy).
-- Files: `src/screens/settings/connections/phone/*`, `src/cards/SetupCard/CallsCard.tsx`.
+- Files: `src/screens/settings/phone/*` (beside `connected/`), `src/cards/SetupCard/CallsCard.tsx`, `src/services/phone.ts`, `src/protocol/contractA/methods/phone.ts`.
 - Deps: S12 F13.
 - Tests first: the setup checklist with an embedded key paste box (secure) and Set up calling; Twilio verify and caller IDs; who answers and per-bot line; screening transport; texts and SIM permission state; relay puck under More; voice sample playback and speed; phone policy (biometric tier on phone).
 - Live test: e2e `@live`: `phone.calls.settings` get/set round trip; `phone.policy.list`.
 - DoD: never "Settings → API keys"; the key paste box is in the card.
+- **Build notes (2026-12-14, from a read of Core: `ControlServerPhoneCalls.cpp`, `ControlServer.cpp` phone.*, `DeviceServer.cpp` tiers, `PhonePolicyStore.cpp`, `PhoneCallGate.h`, `phone/server/src/routes/http.ts`).**
+  - **Where it lives.**
+    - Settings › Connected › **Phone calls** becomes a section (the `calls` row is `section: true`), after Remote machines. Files are `src/screens/settings/phone/{PhoneSection,CallsSetup,WhoAnswers,PhoneNumber,Screening,Texts,PhonePermissions}.tsx` + `phone.css.ts` (beside P03's `connected/`, not `connections/phone/`).
+    - The chat's setup card kind `calls` renders `src/cards/SetupCard/CallsCard.tsx`: the same checklist with the key paste box in the card. Core's card apply only records how far setup got (`ControlServerOnboarding.cpp` "calls"), so the card's own controls do the work and **Done** applies it.
+    - Services in `src/services/phone.ts`; methods in `src/protocol/contractA/methods/phone.ts`.
+  - **Set up calling (`phone.setup`).**
+    - `{action:"status"}` → `{ready, configured, steps:[{id,label,ok,fix}], bots, user_extension, server_port, managed}`. Step ids: mistral, node, server, env, reachable, bots.
+    - Core's `label`/`fix` say "Settings › API keys" and give shell lines, so the app words each step by its id itself and never shows Core's text.
+    - The **mistral** step holds a key paste box (`SecureField`). It is sent as `settings.set {patch:{api_keys:{mistral}}}` in a secure call. `phone.setup` reads only the `mistral` slot, so never `voice.config` (it writes `mistral_speech`).
+    - **Set up calling** sends `{action:"apply", expose_tailnet}` ("Let my other devices call in" switch, off by default) → `restarted`, `note` (note never shown). Error `mistral_key_missing` → the key box.
+    - The node and server steps can't be fixed from the app: they say what's missing in plain words, and server shows its build command with Copy (Core's computer only).
+    - Core has no setup event: status is read again after each change, on `onboarding.changed`, and every 5 s while Set up calling is running until `reachable` and `bots` are ok (max 60 s).
+    - Not on the phone: Core refuses `phone.setup`, `phone.config` and `phone.twilio_*` to a phone, so the phone shows "Set up calling on your computer." in their place.
+  - **Who answers (`phone.calls.settings`).** One method with `action` get|set.
+    - Result `{answer_calls, user_extension, bots:[{bot_id,name,extension,enabled,online}], voice, configured}`; set takes `answer_calls` or `bot_id`+`enabled`; both emit `phone.calls.settings.changed` (already mapped to `phoneSettings`).
+    - "Bots answer calls" switch; "Your line: 100"; each bot "Line {ext}" (or "No line yet") with a switch and Ready / Not connected. Turning a line off hangs up its calls, so Off says so first when that bot is on a call (from `phone.calls.list`).
+    - Optimistic switches roll back with the refusal.
+  - **Rules Core keeps** (read-only words, constants in `PhoneCallGate.h`): a bot asks before it calls you; at most 3 an hour, 10 minutes apart; never 10 pm–8 am unless urgent. Core has no call to read or change them (gap).
+  - **Phone number (Twilio, `phone.config`).**
+    - get → `{configured, server_port, server_url, has_*_token, twilio:{has_account_sid, has_auth_token, from_number, public_base_url, inbound_extension, screening_extension, configured}}`. Only the has_* flags say a secret is saved.
+    - set `{patch}` (string values; "" clears). The Account SID and Auth token come from two `SecureField`s at send, in one secure call; the Twilio number and public address are plain fields. Answer `{ok, restarted, note}`.
+    - test → `{reachable, http_status, auth_failed, twilio_configured}` in words. Error `phone_not_configured`.
+    - Verified numbers: `phone.twilio_caller_ids_list` → `{caller_ids:[{phone_number, friendly_name, sid}]}` (sid never shown). Add: `phone.twilio_verify_start {phone_number, friendly_name}` → `validation_code` shown as "Twilio is calling {n}. Enter {code} when asked." It lives only in component state (never cached, never in a store), and the call is not `mutating`, so Core never caches its answer by request id. Then Check: `phone.twilio_verify_status {phone_number}` → verified. Errors `twilio_not_configured`, `twilio_error`.
+    - Which bot answers the number: `twilio.inbound_extension` (a pick of the bot lines); unknown callers go to `screening_extension`.
+  - **Screening.** "Unknown callers": `phone.policy` `answer_calls` (allowed_only "Only numbers I allowed" / screen_unknown "Screen them first"). The transport is `phone.http GET/POST /api/screening` `{transport:"twilio"|"relay"}` under **More** (the relay puck, DoD). Live Take over / End are the call screen's (L06).
+  - **Texts.** `phone.http GET/POST /api/sms-agent {enabled, extension}`: "A bot answers texts" and which line. Sending through the phone's SIM and its permission state are A06's (Core reports none).
+  - **Call voice.** `phone.http GET /api/voices` → `{voices:[{id,name}]}`; per line `GET/PUT /api/extensions/:ext/voice {voiceId, speed}` (speed Slower / Normal / Faster = 0.85 / 1 / 1.15). **No sample playback:** `phone.http` turns audio into text (gap); the per-bot Cindro voice (`bots.voice.set`) is the bot page's.
+  - **phone.http is used only for these paths.** Core forwards any path with the phone server's admin token (gap), so `services/phone.ts` allows only `/api/screening`, `/api/sms-agent`, `/api/voices` and `/api/extensions/{ext}/voice`, and never renders a raw payload.
+  - **Phone permissions (`phone.policy.list/set/reset`).**
+    - list → `{capabilities:[{id,label,value,default,enforcement,note,choices,choiceLabels}]}` in Core's order. Each is a `Segmented` of its choiceLabels; the app's own words for the seven known ids (answer_calls, send_sms, outbound_calls, spend_money, access_memory, computer_use_on_call, access_files), Core's label otherwise.
+    - set `{id, value}`, reset `{}`: both can be held for your OK (`useChange`) and are biometric on the phone (the link's TierGate asks). No event: read again after each change.
+    - Reset to defaults confirms first.
+  - **Held changes.** `phone.setup`, `phone.config`, `phone.policy.set/reset` and `settings.set` with a key can answer `needs_approval`; all go through `useChange` and say Waiting for your OK.
+  - **Query keys.** `phoneSettings` (persisted, as now); new root `phoneSet` (never persisted: caller ids are personal, addresses may hold credentials) for setup, config, caller ids, policy, screening, texts, voices and a line's voice.
+  - **Never shown.** Core's step `fix`/`label` text, `note`, tokens or their flags beyond "saved", caller-id `sid`, `call_sid`, raw `phone.http` payloads, Core's error messages for phone methods (mapped by code).
+  - **Not in P09, with owners:** Call me / call a bot / live and recent calls / Take over → L06; the phone's SIM permission and device SMS, the Bluetooth relay puck → A06; the per-line model (`/api/extensions/:ext/model`) → V01 Detailed extras; quiet hours and limits as settings, voice samples, a `phone.policy.changed` event, a phone.http allowlist → Core follow-ups.
+  - **Live test (as written).** e2e `@live`: turn "Bots answer calls" off on the Phone calls section → reload → still off (`phone.calls.settings` round trip); the Phone permissions list shows Core's seven rows.
+  - **Contract test.** Shapes of `phone.setup {status}`, `phone.calls.settings` get/set (+ the event), `phone.config {get}` (no secret values), `phone.policy.list/set/reset`, `phone.twilio_caller_ids_list` and `phone.http` refusing with `phone_not_configured` on a fresh jarvisd.
 
 ### M3 Stage, live and comms
 
