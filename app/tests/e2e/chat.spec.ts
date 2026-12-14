@@ -136,3 +136,19 @@ test("on the phone, the last reply chips stay clear of the floating ask bar", as
   const askBox = await ask.boundingBox();
   expect(chipBox && askBox && chipBox.y + chipBox.height <= askBox.y).toBe(true);
 });
+
+test("on a 390 px phone with a turn running, the header keeps the bot's name whole and nothing spills", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  core = await startChatCore({ session: { state: "running" }, events: { s_forge: [...lines(4), { seq: 4, ts: at(4), ev: { kind: "turn_started" } }] } });
+  await page.goto(`/team/forge#${core.fragment()}`);
+  const stop = page.getByRole("button", { name: "Stop this reply" });
+  await expect(stop).toBeVisible({ timeout: 15_000 });
+  const name = page.getByRole("heading", { name: "Forge" });
+  await expect(name).toBeVisible();
+  const fits = await name.evaluate((el) => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth);
+  expect(fits).toBe(true);
+  const header = page.locator("header").filter({ has: name });
+  expect(await header.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  const box = await stop.boundingBox();
+  expect(box && box.x + box.width <= 390).toBe(true);
+});
