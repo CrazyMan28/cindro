@@ -29,9 +29,8 @@ function setWidth(w: number) {
   window.dispatchEvent(new Event("resize"));
 }
 
-function renderApp(path = "/home", width = 1280) {
+function renderApp(path = "/home", width = 1280, c = core()) {
   setWidth(width);
-  const c = core();
   const link = new FakeLink(c, { outbox: memoryStore() });
   const history = createMemoryHistory({ initialEntries: [path] });
   const view = render(<App link={link} history={history} />);
@@ -361,6 +360,51 @@ describe("the Now pill and sheet (S07)", () => {
     const side = await waitFor(() => document.querySelector<HTMLElement>('[data-region="side"]') ?? Promise.reject(new Error("no side")));
     await waitFor(() => { expect(within(side).getByText(/^Reading CI logs · \d+:\d\d$/)).toBeInTheDocument(); });
     expect(side).toHaveTextContent("Cindro");
+  });
+});
+
+describe("the rail's Now (S07)", () => {
+  const run = (c: FakeCore, id: string, title: string, sid = "s_exec") => {
+    act(() => { c.emit("job.changed", { id, session_id: sid, title, state: "running", status: "", active: true }); });
+  };
+  const side = () => waitFor(() => document.querySelector<HTMLElement>('[data-region="side"]') ?? Promise.reject(new Error("no side")));
+
+  it("each busy bot is a link to its page; its other tasks sit under it, oldest first, each with a timer; the one its line names isn't listed again", async () => {
+    const { c, history } = renderApp("/home", 1600);
+    await waitFor(() => { expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Connected"); });
+    run(c, "j1", "Tidy the downloads folder");
+    const rail = await side();
+    const bot = await within(rail).findByRole("link", { name: /^Cindro/ });
+    await waitFor(() => { expect(bot).toHaveTextContent(/Tidy the downloads folder · \d+:\d\d/); });
+    expect(within(rail).queryAllByRole("link", { name: /^Tidy the downloads folder/ })).toEqual([]);
+    run(c, "j2", "Find a cheaper phone plan");
+    run(c, "j3", "Plan Saturday's trip");
+    await waitFor(() => { expect(bot).toHaveTextContent("Plan Saturday's trip"); });
+    const tasks = within(rail).getAllByRole("link").filter((l) => l !== bot && /phone plan|downloads folder/.test(l.textContent));
+    expect(tasks.map((l) => l.textContent.replace(/ · \d+:\d\d$/, ""))).toEqual(["Tidy the downloads folder", "Find a cheaper phone plan"]);
+    expect(tasks[0]).toHaveTextContent(/ · \d+:\d\d$/);
+    fireEvent.click(bot);
+    await waitFor(() => { expect(history.location.pathname).toBe("/team/exec"); });
+  });
+
+  it("a bot with no name reads A bot, never its id", async () => {
+    const c = core();
+    c.handle("bots.list", () => ({ bots: [{ id: "exec", name: "Cindro", standing_session_id: "s_exec" }, { id: "bot_7f3a", name: "", standing_session_id: "s_7f3a" }] }));
+    renderApp("/home", 1600, c);
+    await waitFor(() => { expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Connected"); });
+    run(c, "j1", "Sort the photos", "s_7f3a");
+    const rail = await side();
+    await within(rail).findByRole("link", { name: /^A bot/ });
+    expect(rail).not.toHaveTextContent("bot_7f3a");
+  });
+
+  it("no empty list when no busy bot has words yet", async () => {
+    const { c } = renderApp("/home", 1600);
+    await waitFor(() => { expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Connected"); });
+    run(c, "j1", "");
+    const rail = await side();
+    await within(rail).findByRole("heading", { name: "Now" });
+    expect(within(rail).queryByRole("list", { name: "What each bot is doing" })).toBeNull();
   });
 });
 

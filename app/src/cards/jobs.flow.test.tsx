@@ -684,6 +684,16 @@ describe("the status line (S07)", () => {
   });
 });
 
+describe("the header's line (S07)", () => {
+  it("keeps its timer apart from its words, so a long line never loses the time", async () => {
+    const { c } = open();
+    await screen.findByRole("log", { name: /Forge/ });
+    job(c, { status: "Renaming IMG_20190714_183245_HDR_BURST_COVER.jpg and 300 more photos" });
+    const header = (await screen.findByRole("heading", { level: 1, name: "Forge" })).closest("header") as HTMLElement;
+    await waitFor(() => { expect(header.querySelector('[data-part="time"]')).toHaveTextContent(/^· \d+:\d\d$/); });
+  });
+});
+
 describe("one activity line everywhere (S07 DoD)", () => {
   it("the header, the Team row, the rail and the Now pill show the same words", async () => {
     vi.useFakeTimers({ toFake: ["Date"], now: 7_000_000 });
