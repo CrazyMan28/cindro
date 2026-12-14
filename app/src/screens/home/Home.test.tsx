@@ -301,8 +301,8 @@ describe("Home claims nothing Core hasn't said (X9, S02 review)", () => {
 });
 
 describe("the activity rail", () => {
-  it("shows Now, Coming up and Devices beside the page on wide windows", async () => {
-    renderApp("/home", core(), 1600);
+  it("shows Now, Coming up and Devices beside Team and Inbox on wide windows", async () => {
+    renderApp("/team", core(), 1600);
     const side = await waitFor(() => {
       const el = document.querySelector<HTMLElement>('[data-region="side"]');
       expect(el).not.toBeNull();
@@ -331,10 +331,94 @@ describe("the activity rail", () => {
   it("says plainly when nothing runs", async () => {
     const c = core();
     c.handle("jobs.list", () => ({ jobs: [] }));
-    renderApp("/home", c, 1600);
+    renderApp("/team", c, 1600);
     const side = await waitFor(() => document.querySelector<HTMLElement>('[data-region="side"]') ?? Promise.reject(new Error("no side")));
     await waitFor(() => { expect(side).toHaveTextContent("No work running."); });
     await act(async () => { await Promise.resolve(); });
+  });
+});
+
+const side = () =>
+  waitFor(() => document.querySelector<HTMLElement>('[data-region="side"]') ?? Promise.reject(new Error("no side")));
+
+describe("the activity rail adds to the page (S02 review: plan 7; UI 4, 10, 13, 17, 18)", () => {
+  it("on Home, shows the team with what each is doing and the devices, not the page again", async () => {
+    const { history } = renderApp("/home", core(), 1600);
+    const rail = await side();
+    await waitFor(() => { expect(within(rail).getByRole("heading", { name: "Team" })).toBeInTheDocument(); });
+    expect(within(rail).getByRole("heading", { name: "Devices" })).toBeInTheDocument();
+    expect(within(rail).queryByRole("heading", { name: "Now" })).toBeNull();
+    expect(within(rail).queryByRole("heading", { name: "Coming up" })).toBeNull();
+    await waitFor(() => { expect(rail).toHaveTextContent("Forge"); });
+    expect(rail).not.toHaveTextContent("Morning briefing");
+    fireEvent.click(within(rail).getByRole("button", { name: /Forge/ }));
+    await waitFor(() => { expect(history.location.pathname).toBe("/team/forge"); });
+  });
+
+  it("opens live work in its chat and a routine on its bot's page", async () => {
+    const { history } = renderApp("/inbox", core(), 1600);
+    const rail = await side();
+    fireEvent.click(await within(rail).findByRole("button", { name: /Fix the login page/ }));
+    await waitFor(() => { expect(history.location.pathname).toBe("/team/forge/s/s_forge"); });
+    fireEvent.click(await within(await side()).findByRole("button", { name: /Morning briefing/ }));
+    await waitFor(() => { expect(history.location.pathname).toBe("/team/exec"); });
+  });
+
+  it("keeps each title to one line, with the whole title on hover", async () => {
+    renderApp("/inbox", core(), 1600);
+    const rail = await side();
+    const title = await within(rail).findByTitle("Fix the login page");
+    expect(title).toHaveAttribute("data-clamp", "1");
+  });
+
+  it("gives every empty part one next step", async () => {
+    const c = core();
+    c.handle("jobs.list", () => ({ jobs: [] }));
+    c.handle("schedule.list", () => ({ schedules: [] }));
+    c.handle("devices.overview", () => ({ devices: [] }));
+    const { history } = renderApp("/inbox", c, 1600);
+    const rail = await side();
+    fireEvent.click(await within(rail).findByRole("button", { name: "Give Cindro a task" }));
+    await waitFor(() => { expect(history.location.search).toContain("ask="); });
+    fireEvent.click(await within(await side()).findByRole("button", { name: "Set up a routine" }));
+    await waitFor(() => { expect(history.location.search).toContain("Every+weekday"); });
+    fireEvent.click(await within(await side()).findByRole("button", { name: "Pair your phone" }));
+    await waitFor(() => { expect(history.location.search).toContain("sheet=connected"); });
+  });
+
+  it("offline, keeps the last known Coming up and devices with their age", async () => {
+    const now = Date.now();
+    const saved = new QueryClient();
+    saved.setQueryData(
+      ["proactive", "schedules"],
+      { schedules: [{ id: "r1", name: "Water the plants", kind: "job", bot_id: "exec", enabled: true, next_run: now + 2 * HOUR }] },
+      { updatedAt: now - 5 * 60_000 },
+    );
+    saved.setQueryData(["devices"], { devices: [{ id: "d1", name: "Pixel", kind: "phone", online: true }] }, { updatedAt: now - 5 * 60_000 });
+    localStorage.setItem("cindro.query", JSON.stringify({ v: 1, savedAt: now - 5 * 60_000, state: dehydrate(saved) }));
+    const c = core();
+    c.refuseKeys();
+    renderApp("/inbox", c, 1600);
+    const rail = await side();
+    await waitFor(() => { expect(rail).toHaveTextContent("Water the plants"); });
+    expect(rail).toHaveTextContent("Pixel");
+    expect(rail).toHaveTextContent("Updated 5 min ago");
+    expect(within(rail).queryByRole("heading", { name: "Now" })).toBeNull();
+  });
+
+  it("before Core first answers, holds the rail's shape instead of an empty column", async () => {
+    const c = core();
+    c.handle("jobs.list", () => c.defer());
+    renderApp("/inbox", c, 1600);
+    const rail = await side();
+    expect(await within(rail).findByRole("status", { name: "Loading" })).toBeInTheDocument();
+  });
+
+  it("fades its parts in after the page's", async () => {
+    renderApp("/inbox", core(), 1600);
+    const rail = await side();
+    await waitFor(() => { expect(within(rail).getAllByRole("region")).toHaveLength(3); });
+    expect(within(rail).getAllByRole("region").map((r) => r.dataset.delayStep)).toEqual(["2", "3", "4"]);
   });
 });
 
