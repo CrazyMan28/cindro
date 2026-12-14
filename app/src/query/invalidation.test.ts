@@ -20,6 +20,9 @@ describe("event → query keys", () => {
     ["workspace.roots.changed", [qk.workspace()]],
     ["ui.manifest.changed", [qk.manifest()]],
     ["tui.layout.changed", [qk.tuiLayout()]],
+    // A phone gets no security.configuration_applied; an allowed change lands with approval.resolved.
+    ["approval.resolved", [qk.connected()]],
+    ["security.configuration_applied", [qk.coreSettings(), qk.connected()]],
   ] as const)("%s", (event, keys) => {
     expect(invalidationFor(event)).toEqual(keys);
   });
