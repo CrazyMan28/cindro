@@ -96,6 +96,8 @@ export interface CoreLink {
 export interface LinkOpts {
   /** Where the outbox and resume cursor are kept. Defaults to memory. */
   outbox?: OutboxStore;
+  /** Results are checked loudly (dev and test builds) or diagnosed (production); tests can pick. */
+  strict?: boolean;
 }
 
 /** 250 ms doubling to 2 s: five attempts in all (FEATURES X4). */
@@ -145,8 +147,10 @@ export abstract class BaseLink implements CoreLink {
   private watchers = 0;
   /** The TS outbox and resume steps; null where they run elsewhere (TauriLink: in Rust). */
   protected readonly local: LocalResume | null;
+  private readonly strict: boolean;
 
   constructor(opts: LinkOpts | null = {}) {
+    this.strict = opts?.strict ?? STRICT;
     this.local =
       opts === null
         ? null
@@ -288,14 +292,16 @@ export abstract class BaseLink implements CoreLink {
 
   async call<M extends MethodName>(method: M, params: ParamsOf<M>, opts: CallOpts = {}): Promise<ResultOf<M>> {
     const def = methodDef(method);
-    if (def && STRICT) def.params.parse(params);
+    if (def && this.strict) def.params.parse(params);
     const raw = await this.callRaw(method, params as Params, opts);
     if (!def) return raw as ResultOf<M>;
     const parsed = def.result.safeParse(raw);
     if (parsed.success) return parsed.data as ResultOf<M>;
     const message = `${method} returned an unexpected shape: ${parsed.error.message}`;
-    if (STRICT) throw new ShapeError(message);
+    if (this.strict) throw new ShapeError(message);
     this.diagnose({ kind: "shape", method, message });
+    // Core's raw answer would carry what the schema exists to drop: fail closed.
+    if (def.meta.strips) throw new ShapeError(message);
     return raw as ResultOf<M>;
   }
 

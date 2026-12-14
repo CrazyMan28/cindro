@@ -12,6 +12,11 @@ export interface MethodMeta {
   mutating?: boolean;
   /** Only works on Core's own computer (the host); remote devices hide it. */
   hostOnly?: boolean;
+  /**
+   * Its schema drops what the app must never keep (paths, targets, sources). A result that
+   * doesn't match then fails, even in production, instead of passing Core's raw answer on.
+   */
+  strips?: boolean;
 }
 
 export interface MethodDef<P extends z.ZodType = z.ZodType, R extends z.ZodType = z.ZodType> {

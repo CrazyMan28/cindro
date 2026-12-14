@@ -17,7 +17,7 @@ const ok = z.object({ ok: z.boolean().optional() });
 
 // ------------------------------------------------------------------ memories
 
-export const memoryGet = defineMethod("memory.get", z.object({ id: z.string() }), memoryRow);
+export const memoryGet = defineMethod("memory.get", z.object({ id: z.string() }), memoryRow, { strips: true });
 export const memoryAdd = defineMethod(
   "memory.add",
   z.object({ text: z.string(), owner: z.string().optional(), kind: z.string().optional(), private: z.boolean().optional() }),
@@ -54,6 +54,7 @@ export const memoryLife = defineMethod(
   "memory.life",
   none,
   z.object({ life: z.record(z.string(), z.array(memoryRow)).default({}) }),
+  { strips: true },
 );
 export const memoryLifeSet = defineMethod(
   "memory.life.set",
@@ -64,13 +65,13 @@ export const memoryLifeSet = defineMethod(
 /** Only the person's two settings: `epochs`, `session_profiles` and the rest are Core's own. */
 export const memorySettings = z.object({ retention_days: z.number().default(0), never_store: z.array(z.string()).default([]) });
 export type MemorySettings = z.infer<typeof memorySettings>;
-export const memorySettingsGet = defineMethod("memory.settings.get", none, memorySettings);
+export const memorySettingsGet = defineMethod("memory.settings.get", none, memorySettings, { strips: true });
 /** Its answer holds worker paths: nothing of it is kept. Sweeping old memories can take a while. */
 export const memorySettingsSet = defineMethod(
   "memory.settings.set",
   z.object({ retention_days: z.number().optional(), never_store: z.array(z.string()).optional() }),
   z.object({}),
-  { timeoutMs: 120_000 },
+  { timeoutMs: 120_000, strips: true },
 );
 /** Every memory and episode, for a file only: never cached, never sent with a request id. */
 export const memoryExport = defineMethod(
@@ -109,6 +110,7 @@ export const memoryTimeline = defineMethod(
   "memory.timeline",
   z.object({ session: z.string(), limit: z.number().optional() }),
   z.object({ episodes: z.array(episode).default([]) }),
+  { strips: true },
 );
 
 // ------------------------------------------------------------------ skills
@@ -135,12 +137,13 @@ export const skillPage = z
     copies: saveMakesCopy(path, frontmatter.name, frontmatter.group),
   }));
 export type SkillPage = z.infer<typeof skillPage>;
-export const skillsGet = defineMethod("skills.get", z.object({ name: z.string() }), skillPage);
+export const skillsGet = defineMethod("skills.get", z.object({ name: z.string() }), skillPage, { strips: true });
 /** The only save: it overwrites, so a save sends the skill's group, description and tags. Never `scripts`. */
 export const skillsCreate = defineMethod(
   "skills.create",
   z.object({ name: z.string(), group: z.string(), description: z.string(), tags: z.array(z.string()), body: z.string() }),
   ok,
+  { strips: true },
 );
 export const skillsPin = defineMethod("skills.pin", z.object({ name: z.string(), pinned: z.boolean() }), ok);
 export const skillsUnarchive = defineMethod("skills.unarchive", z.object({ name: z.string() }), ok);

@@ -26,7 +26,7 @@ export const uiManifestGet = defineMethod(
 /** A / command without its target (a script path or a tool name): never shown (P08). */
 export const commandRow = z.object({ name: z.string(), description: z.string().default(""), action_kind: z.string().default(""), self_authored: z.boolean().default(false) });
 export type CommandRow = z.infer<typeof commandRow>;
-export const commandList = defineMethod("command.list", none, z.object({ commands: z.array(commandRow).default([]) }));
+export const commandList = defineMethod("command.list", none, z.object({ commands: z.array(commandRow).default([]) }), { strips: true });
 export const commandInvoke = defineMethod(
   "command.invoke",
   z.object({ name: z.string(), args: z.string().optional() }).loose(),
@@ -50,8 +50,8 @@ export const skillRow = z
   })
   .transform(({ path, ...row }) => ({ ...row, cli: isCliSkillPath(path) }));
 export type SkillRow = z.infer<typeof skillRow>;
-export const skillsList = defineMethod("skills.list", none, z.object({ skills: z.array(skillRow).default([]) }));
-export const skillsListArchived = defineMethod("skills.list_archived", none, z.object({ skills: z.array(skillRow).default([]) }));
+export const skillsList = defineMethod("skills.list", none, z.object({ skills: z.array(skillRow).default([]) }), { strips: true });
+export const skillsListArchived = defineMethod("skills.list_archived", none, z.object({ skills: z.array(skillRow).default([]) }), { strips: true });
 export const skillsInvoke = defineMethod(
   "skills.invoke",
   z.object({ name: z.string(), args: z.string().optional() }).loose(),

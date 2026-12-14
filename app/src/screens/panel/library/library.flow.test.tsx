@@ -301,6 +301,18 @@ describe("Memory on the bot page", () => {
     await waitFor(() => { expect(c.seen("memory.list").length).toBeGreaterThan(lists); });
   });
 
+  it("a memory found only by search shows Core's own share and date, not made-up ones", async () => {
+    const c = core({ memories: [] });
+    c.handle("memory.search", () => ({ memories: [MEM("m9", "Oat milk, kept private", { shared: false, updated: Date.now() - 3 * 3_600_000 })] }));
+    open(c);
+    const lib = await library();
+    fireEvent.change(within(lib).getByRole("searchbox", { name: "Search Forge's library" }), { target: { value: "oat" } });
+    const mem = within(lib).getByRole("region", { name: "Memory" });
+    fireEvent.click(await within(mem).findByRole("button", { name: /Oat milk, kept private/ }, { timeout: 3000 }));
+    expect(within(mem).getByRole("switch", { name: "Share with every bot" })).toHaveAttribute("aria-checked", "false");
+    expect(within(mem).getByText(/Saved 3 h/)).toBeInTheDocument();
+  });
+
   it("the Library search also asks Core, and shows this bot's matches beyond the list", async () => {
     const c = core({ memories: [MEM("m1", "Likes oat milk")] });
     c.handle("memory.search", () => ({ memories: [MEM("m9", "Oat milk from the corner shop"), MEM("x1", "Oat bars", { owner: "exec" })] }));

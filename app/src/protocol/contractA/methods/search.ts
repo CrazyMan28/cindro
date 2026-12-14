@@ -25,14 +25,24 @@ export const sessionSearch = defineMethod(
   z.object({ hits: z.array(sessionHit).default([]) }).loose(),
 );
 
-export const foundMemory = z
-  .object({ id: z.string(), text: z.string().default(""), kind: z.string().optional(), owner: z.string().default(""), pinned: z.boolean().optional(), score: z.number().optional() })
-  .loose();
+/** A memory Core found, without its source and evidence (they name sessions, files and links). */
+export const foundMemory = z.object({
+  id: z.string(),
+  text: z.string().default(""),
+  kind: z.string().optional(),
+  owner: z.string().default(""),
+  pinned: z.boolean().optional(),
+  shared: z.boolean().default(true),
+  updated: z.number().default(0),
+  domain: z.string().default(""),
+  score: z.number().optional(),
+});
 
 export const memorySearch = defineMethod(
   "memory.search",
   z.object({ q: z.string(), limit: z.number().optional(), kinds: z.array(z.string()).optional() }).loose(),
-  z.object({ memories: z.array(foundMemory).default([]) }).loose(),
+  z.object({ memories: z.array(foundMemory).default([]) }),
+  { strips: true },
 );
 
 export const sessionSummary = z.object({ id: z.string(), title: z.string().default(""), standing_bot_id: z.string().default("") }).loose();

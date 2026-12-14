@@ -194,12 +194,15 @@ export const memoryRow = z.object({
   pinned: z.boolean().default(false),
   updated: z.number().default(0),
   provenance: z.string().default(""),
+  /** The trust domain a bot learned it in ("" is general). */
+  domain: z.string().default(""),
 });
 export type MemoryRow = z.infer<typeof memoryRow>;
 export const memoryList = defineMethod(
   "memory.list",
   z.object({ owner: z.string().optional(), limit: z.number().optional() }).loose(),
-  z.object({ memories: z.array(memoryRow).default([]) }).loose(),
+  z.object({ memories: z.array(memoryRow).default([]) }),
+  { strips: true },
 );
 
 declare module "../registry" {

@@ -55,7 +55,7 @@ export function useMemoryRows(botId: string, query: string): { rows: MemoryRow[]
     const shown = own.filter((m) => m.text.toLowerCase().includes(q));
     const seen = new Set(shown.map((m) => m.id));
     const more = (find.data?.memories ?? []).filter((m) => m.owner === botId && !seen.has(m.id));
-    return [...shown, ...more.map((m) => ({ id: m.id, text: m.text, kind: m.kind ?? "", tags: [], owner: m.owner, shared: true, pinned: m.pinned ?? false, updated: 0, provenance: "" }))];
+    return [...shown, ...more.map((m) => ({ id: m.id, text: m.text, kind: m.kind ?? "", tags: [], owner: m.owner, shared: m.shared, pinned: m.pinned ?? false, updated: m.updated, provenance: "", domain: m.domain }))];
   }, [list.data, find.data, q, botId]);
   return { rows, all: list.data?.memories.length ?? 0, loaded: list.data !== undefined };
 }
