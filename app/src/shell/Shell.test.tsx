@@ -117,6 +117,19 @@ describe("the frame on desktop", () => {
     expect(screen.queryByText(/bots? working/)).toBeNull();
   });
 
+  it("with nothing running and two bots waiting on you, the Now pill says so, never \"0 tasks running\"", async () => {
+    setWidth(1280);
+    const c = core();
+    c.handle("bots.list", () => ({ bots: [{ id: "exec", name: "Cindro", standing_session_id: "s_exec" }, { id: "forge", name: "Forge", standing_session_id: "s_forge" }] }));
+    render(<App link={new FakeLink(c, { outbox: memoryStore() })} history={createMemoryHistory({ initialEntries: ["/home"] })} />);
+    await waitFor(() => { expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Connected"); });
+    act(() => {
+      for (const sid of ["s_exec", "s_forge"]) c.emit("approval.requested", { approval_id: `ap_${sid}`, session_id: sid, question: "Run it?", options: ["Allow", "Deny"], risk: "low", created_at: 1, expires_at: Date.now() + 60_000 });
+    });
+    expect(await nowPill("2 waiting on you")).toBeInTheDocument();
+    expect(screen.queryByText("0 tasks running")).toBeNull();
+  });
+
   it("Ctrl+K opens Ask; the Apple key does not (no Apple bindings)", async () => {
     renderApp();
     await screen.findByRole("navigation", { name: "Main" });

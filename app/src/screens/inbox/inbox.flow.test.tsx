@@ -5,6 +5,7 @@
  */
 import { createMemoryHistory } from "@tanstack/react-router";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MotionGlobalConfig } from "motion/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../../app";
 import { FakeCore, FakeLink } from "../../protocol/link/FakeLink";
@@ -851,5 +852,88 @@ describe("deep link (#10)", () => {
     cleanup();
     await open(`/inbox/messages?row=${id}`);
     expect(within(await within(main()).findByRole("group", { name: "Filter" })).getByRole("button", { name: "Captures" })).toHaveAttribute("aria-pressed", "true");
+  });
+});
+
+describe("Inbox lists move, open and leave like the rest of the app (S09 fixes)", () => {
+  const ITEM2: Obj = { ...ITEM, id: 8, subject: "Invoice from Acme", created: 1 };
+  const ITEM3: Obj = { ...ITEM, id: 9, subject: "Parcel is out", created: 0 };
+  const focused = () => document.activeElement as HTMLElement;
+  const target = (li: HTMLElement) => li.querySelector("button") as HTMLElement;
+
+  it("arrow keys move between rows, Home and End jump to the ends; only the row in focus is a Tab stop", async () => {
+    await open("/inbox/updates", core({ notifications: [ALERT, BRIEF], items: [ITEM] }));
+    const rows = await list("Updates");
+    const lis = [...rows.querySelectorAll<HTMLElement>(":scope > [data-row]")];
+    expect(lis).toHaveLength(3);
+    const [first, second, last] = lis as [HTMLElement, HTMLElement, HTMLElement];
+    act(() => { target(first).focus(); });
+    fireEvent.keyDown(focused(), { key: "ArrowDown" });
+    expect(focused()).toBe(target(second));
+    fireEvent.keyDown(focused(), { key: "End" });
+    expect(focused()).toBe(target(last));
+    fireEvent.keyDown(focused(), { key: "Home" });
+    expect(focused()).toBe(target(first));
+    fireEvent.keyDown(focused(), { key: "ArrowUp" });
+    expect(focused()).toBe(target(first));
+    for (const b of first.querySelectorAll("button")) expect(b).not.toHaveAttribute("tabindex", "-1");
+    for (const b of [...second.querySelectorAll("button"), ...last.querySelectorAll("button")]) expect(b).toHaveAttribute("tabindex", "-1");
+  });
+
+  it("a row that opens says so with a chevron", async () => {
+    await open("/inbox/updates", core({ notifications: [ALERT] }));
+    const btn = within(await list("Updates")).getByRole("button", { name: /Build broke/ });
+    expect(btn.querySelector("[data-chevron]")).toHaveAttribute("aria-hidden", "true");
+    cleanup();
+    await open("/inbox/needs-you", core({ approvals: [APPROVAL], questions: [QUESTION] }));
+    const needs = await list("Needs you");
+    expect(within(needs).getByRole("button", { name: /Delete the old build folder/ }).querySelector("[data-chevron]")).not.toBeNull();
+    // A question goes to its chat; it doesn't open here.
+    expect(within(needs).getByRole("button", { name: /Which repo/ }).querySelector("[data-chevron]")).toBeNull();
+  });
+
+  it("a row acted on fades out instead of vanishing in one frame", async () => {
+    MotionGlobalConfig.skipAnimations = false;
+    try {
+      await open("/inbox/updates", core({ items: [ITEM, ITEM2] }));
+      const rows = await list("Updates");
+      const row = within(rows).getByText("Lunch on Friday?").closest("li") as HTMLElement;
+      fireEvent.click(within(row).getByRole("button", { name: "Done" }));
+      expect(row).toBeInTheDocument();
+      await waitFor(() => { expect(row).not.toBeInTheDocument(); });
+      expect(within(rows).getByText("Invoice from Acme")).toBeInTheDocument();
+    } finally {
+      MotionGlobalConfig.skipAnimations = true;
+    }
+  });
+
+  it("the raised segment pill is one shape, under the segment you're on", async () => {
+    await open("/inbox/updates");
+    const nav = within(main()).getByRole("navigation", { name: "Inbox" });
+    const pills = () => nav.querySelectorAll("[data-seg-pill]");
+    await waitFor(() => { expect(pills()).toHaveLength(1); });
+    expect(within(nav).getByRole("link", { name: "Updates" })).toContainElement(pills()[0] as HTMLElement);
+    fireEvent.click(within(nav).getByRole("link", { name: "Messages & calls" }));
+    await waitFor(() => { expect(within(nav).getByRole("link", { name: "Messages & calls" })).toContainElement(pills()[0] as HTMLElement); });
+    expect(pills()).toHaveLength(1);
+  });
+
+  it("no more than two toasts stack over the list", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await open("/inbox/updates", core({ items: [ITEM, ITEM2, ITEM3] }));
+    const rows = await list("Updates");
+    for (const subject of ["Lunch on Friday?", "Invoice from Acme", "Parcel is out"]) {
+      fireEvent.click(within(within(rows).getByText(subject).closest("li") as HTMLElement).getByRole("button", { name: "Done" }));
+    }
+    await waitFor(() => { expect(screen.getAllByRole("button", { name: "Undo" })).toHaveLength(2); });
+  });
+
+  it("row times move on while the list stays open", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await open("/inbox/updates", core({ notifications: [{ ...ALERT, sent_at: Date.now() - 30_000 }] }));
+    const row = async () => (await within(main()).findByText("Build broke")).closest("li") as HTMLElement;
+    expect(await row()).toHaveTextContent(/now/);
+    await act(async () => { await vi.advanceTimersByTimeAsync(3 * 60_000); });
+    expect(await row()).toHaveTextContent("3 min");
   });
 });
