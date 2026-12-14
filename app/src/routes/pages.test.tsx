@@ -118,11 +118,11 @@ describe("no dead ends (C22, B13)", () => {
     await waitFor(() => { expect(history.location.pathname).toBe("/home"); });
   });
 
-  it("Inbox's Needs you says nothing waits once seeded, and leads back to Today", async () => {
+  it("Inbox's Needs you says nothing waits once seeded, and leads to what was handled (DESIGN §6.8)", async () => {
     renderApp("/inbox/needs-you");
     await connected();
     expect(await within(main()).findByRole("heading", { level: 2, name: "Nothing needs you" })).toBeInTheDocument();
-    expect(within(main()).getByRole("button", { name: "Back to Today" })).toBeInTheDocument();
+    expect(within(main()).getByRole("button", { name: "See what was handled" })).toBeInTheDocument();
   });
 
   it("Connect, with a link that's down, offers Retry; and always a way back", async () => {
