@@ -287,16 +287,22 @@ describe("Messages & calls", () => {
     expect(await within(main()).findByText("CI is green again.")).toBeInTheDocument();
   });
 
-  it("Calls lists recents with the transcript in place", async () => {
-    const calls = { bots: [], live: [], reachable: true, recent: [{ id: "c1", bot_id: "forge", direction: "outbound", peer: "+15550100", started_at: 5, duration_s: 65, status: "completed", summary: "Booked the dentist.", transcript: [{ who: "bot", text: "Hi, I'd like to book." }, { who: "peer", text: "Friday at 3?" }] }] };
+  it("Calls lists recents as Core sends them, the transcript in place with who said each line", async () => {
+    const calls = { bots: [], live: [], reachable: true, recent: [{ call_id: "c1", bot_id: "forge", bot_name: "Forge", peer: "101", peer_label: "Phone line", direction: "outbound", state: "ended", outcome: "completed", reason: "Book the dentist", started_at: 5, answered_at: 6, ended_at: 70, duration_s: 65, transcript: ["Bot: Hi, I'd like to book.", "Caller: Friday at 3?"] }] };
     await open("/inbox/messages", core({ calls }));
     const filters = await within(main()).findByRole("group", { name: "Filter" });
     fireEvent.click(within(filters).getByRole("button", { name: "Calls" }));
     const rows = await list("Messages & calls");
-    const row = within(rows).getByText("Booked the dentist.").closest("li") as HTMLElement;
-    expect(row).toHaveTextContent("Forge · Call");
-    fireEvent.click(within(row).getByRole("button", { name: /Booked the dentist\./ }));
-    expect(within(row).getByText("Friday at 3?")).toBeInTheDocument();
+    const row = within(rows).getByText("Book the dentist").closest("li") as HTMLElement;
+    expect(row).toHaveTextContent("Forge · Call · 1 min");
+    expect(row).not.toHaveTextContent("101");
+    fireEvent.click(within(row).getByRole("button", { name: /Book the dentist/ }));
+    const said = within(row).getByText("Friday at 3?").closest("li") as HTMLElement;
+    expect(said).toHaveAttribute("data-who", "peer");
+    expect(said).toHaveTextContent("Phone line");
+    const bot = within(row).getByText("Hi, I'd like to book.").closest("li") as HTMLElement;
+    expect(bot).toHaveAttribute("data-who", "bot");
+    expect(bot).toHaveTextContent("Forge");
   });
 
   it("Calls with no phone server leads to setting one up", async () => {
