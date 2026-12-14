@@ -12,8 +12,10 @@ type RowId = keyof typeof settings.rows;
 export interface SettingsRow {
   id: RowId;
   tile: Sheet;
-  /** The setup card kind this row stands for. */
-  card: string;
+  /** The setup card kind this row stands for; null where Core has none (see NO_CARD). */
+  card: string | null;
+  /** P-units: the row is a section with real controls instead of an ask. */
+  section?: true;
   /** Its method only works on Core's own computer (X8): hidden on a client or a phone. */
   hostOnly?: boolean;
   /** A switch in the row itself (X5) instead of asking Cindro. */
@@ -21,9 +23,13 @@ export interface SettingsRow {
 }
 
 export const SETTINGS_ROWS: readonly SettingsRow[] = [
-  { id: "names", tile: "you", card: "identity" },
+  { id: "names", tile: "you", card: "identity", section: true },
+  { id: "look", tile: "you", card: null, section: true },
+  { id: "voice", tile: "you", card: "voice", section: true },
+  { id: "quiet", tile: "you", card: null, section: true },
+  { id: "notifications", tile: "you", card: null, section: true },
+  { id: "lock", tile: "you", card: null, section: true },
   { id: "brain", tile: "you", card: "model" },
-  { id: "voice", tile: "you", card: "voice" },
   { id: "team", tile: "you", card: "bot" },
   { id: "remember", tile: "you", card: "memory" },
   { id: "memories", tile: "you", card: "memory_review" },
@@ -39,6 +45,17 @@ export const SETTINGS_ROWS: readonly SettingsRow[] = [
   { id: "botPermissions", tile: "safety", card: "bot_permission" },
   { id: "accountAccess", tile: "safety", card: "connector_access" },
 ];
+
+/**
+ * Rows Core has no setup card for (P01), and why: their chat counterpart is asking Cindro, which
+ * can explain them, while the change itself is only yours to make here.
+ */
+export const NO_CARD: Readonly<Record<string, string>> = {
+  look: "ui.prefs.set takes only a person's call (ControlServerUi), so no card can change the look.",
+  quiet: "Core's mode.* calls take only a person's call, outside an attended chat (ControlServerModes).",
+  notifications: "Core has no notifications card; wake_notify and this device's own switch are set here.",
+  lock: "auth_lock_enabled is a security key: turning it off needs a second OK, never a card.",
+};
 
 /** Card kinds about one item, which no Settings row stands for. */
 export const ITEM_KINDS: ReadonlySet<string> = new Set(["memory_edit", "memory_remove", "bot_update", "objective", "progress"]);

@@ -33,6 +33,10 @@ export const qk = {
   prefs: () => ["prefs"] as const,
   profile: () => ["profile"] as const,
   mode: () => ["mode"] as const,
+  /** Your modes and their times (`mode.list`, P01); under `mode`, so `mode.changed` refreshes it. */
+  modeList: () => ["mode", "list"] as const,
+  /** The voice library (`voice.list_voices`, P01). */
+  voices: () => ["voices"] as const,
   proactive: () => ["proactive"] as const,
   /** Under `proactive`, so `proactive.changed` refetches them (S02). */
   schedules: () => ["proactive", "schedules"] as const,

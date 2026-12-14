@@ -824,6 +824,40 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
     - registry `NO_CARD`.
     - search focuses a P01 section.
     - Live: detail changed on client A shows on client B; create and rename a voice clone, or the honest card.
+- **Outcome (2026-12-14, `claude/app-p01-you`):**
+  - **Built per the build notes:**
+    - `screens/settings/you/`: `YouPanel` and the sections Names, Look, Voice, Quiet hours, Notifications and Lock. Each is a region with `data-row`, so a search hit focuses it.
+    - `services/you.ts`: look prefs (optimistic, rolled back with Core's words), names, the voice library, modes, and the device notifications switch.
+    - `shell/PrefsSync.tsx`, mounted in `app.tsx`.
+    - `ui/Segmented.tsx`: one radio group with arrow keys.
+    - `methods/you.ts`: `voice.*` and `mode.*`, plus wider `ui.prefs.set`, `ui.prefs.get` and `settings.get` schemas.
+    - Query roots `voices` (persisted) and `["mode","list"]` (under `mode`, so `mode.changed` refreshes it).
+    - S12's toggle is now `useSecurityToggle(key)`. It remembers which way you asked, so turning the lock off lands off; `useComputerToggle` wraps it.
+  - **Red-run notes:** 21 tests failed in the red commit (registry `NO_CARD`, S12's two changed flow tests, 18 You tests). The S12 test "a row asks Cindro about itself", moved to Morning briefing, passed red because that row was already an ask.
+  - **Test edits after red:** "adds a voice from a file" now strips `request_id` before comparing. `voice.create_clone` is the one mutating voice call (X4), so it carries a request_id. The other voice and mode calls are idempotent and have none.
+  - **S12 tests changed in the red commit** (P01 replaces those rows):
+    - The You panel's Names and Voice are now regions, not ask buttons.
+    - The `voi` search focuses the Voice region.
+    - "A row asks Cindro" uses Morning briefing.
+  - **Found live and fixed:** Core's stock voice labels arrive garbled ("Paul â€” neutral"). `handleVoiceListVoices` builds them with `QString::fromLatin1` on UTF-8 literals. The app repairs such text (`services/mojibake.ts`, with a test). The Core side should use `fromUtf8`; that is a Core follow-up, not done here.
+  - **Choices:**
+    - The Listen, Rename and Remove buttons have short visible words and full accessible names ("Listen to Jarvis").
+    - Removing asks in place ("Remove Jarvis? It can't be brought back.").
+    - "Right now" sets a mode until you change it, or for an hour; Normal clears it.
+    - A new rule's id is made by the app (`t_<time>`), because Core requires one.
+    - Core's default voice on a fresh Core ("jarvice") isn't in the list, so nothing shows as chosen until you pick one; the app never makes one up.
+  - **Deviations:**
+    - Rows without a card (look, quiet, notifications, lock) are listed in `NO_CARD` with their reason.
+    - FEATURES' `settings.set{notifications}` does not exist in Core. The device switch is kept on this device until N01/N02 wire the toasts.
+    - `ui/Segmented` repeats S11 `SetupPage`'s private radio group. S11's fixer owns that file, so the two are joined after the merge.
+  - **Deferred, with owners:** Start with the computer (N09), voice recording (N05), the unlock flow (L07, A08), and the launch `--reduced-motion` flag reaching `data-motion` (N01).
+  - **Suites:**
+    - lint, `tsc -b --force` and tokens:check are clean.
+    - Unit and component: 141 files, 1906 passed.
+    - e2e: 52 passed.
+    - Visual: 24 passed. The compact sheet and search shots changed: the You panel is now in the sheet, and Lock matches "phone".
+    - Contract: 16 files, 66 passed.
+    - Live: 21 passed, 1 failed. The failure is the known S05 `chat.live` "queued, then delivered". `you.live` (2) and `settings.live` pass.
 
 **P02 Settings › Bots**
 - Features: P.bot-studio, P.per-bot-models, A.models-signin (profiles), A.schedules-checkins, M.workflows, A.proactive (Chief of staff), A.jobs-workers (Queue board), A.bots-team (Teammates, custom agents, architecture, stage), C.tasks-queue-schedules, C.team-proactive-modes-connectors, C.models-auth-usage (profiles).

@@ -11,6 +11,7 @@ import { AskCindro } from "../../ui/AskCindro";
 import { HostOnlyNote } from "../../ui/HostOnlyNote";
 import { Toggle3 } from "../../ui/Toggle3";
 import { rowLabel, visibleRows, type SettingsRow } from "./registry";
+import { YouPanel } from "./you/YouPanel";
 import * as s from "./settings.css";
 
 function ComputerRow({ row }: { row: SettingsRow }) {
@@ -31,21 +32,24 @@ export function PanelFrame({ tile, focusRow }: { tile: Sheet; focusRow?: string 
   const ask = useAskCindro();
   const version = useCoreVersion();
   const titleId = useId();
-  const listRef = useRef<HTMLUListElement>(null);
-  const { rows, hidden } = visibleRows(tile, link?.role ?? "admin");
+  const panelRef = useRef<HTMLElement>(null);
+  const visible = visibleRows(tile, link?.role ?? "admin");
+  const { hidden } = visible;
+  const rows = visible.rows.filter((r) => !r.section);
   const title = shell.sheetTiles[tile].title;
 
   useEffect(() => {
     if (!focusRow) return;
-    listRef.current?.querySelector<HTMLElement>(`[data-row='${focusRow}']`)?.focus();
+    panelRef.current?.querySelector<HTMLElement>(`[data-row='${focusRow}']`)?.focus();
   }, [focusRow, tile]);
 
   return (
-    <section className={s.panel} aria-labelledby={titleId}>
+    <section ref={panelRef} className={s.panel} aria-labelledby={titleId}>
       <h3 id={titleId} className={s.panelTitle}>{title}</h3>
       {tile === "about" && version && <p className={s.note}>{copy.aboutCore(version)}</p>}
+      {tile === "you" && <YouPanel />}
       {rows.length > 0 && (
-        <ul ref={listRef} className={s.rows}>
+        <ul className={s.rows}>
           {rows.map((r) =>
             r.toggle === "computer" ? (
               <ComputerRow key={r.id} row={r} />

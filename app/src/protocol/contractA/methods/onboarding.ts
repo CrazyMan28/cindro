@@ -104,7 +104,16 @@ export const chatgptCancel = defineMethod("auth.chatgpt.cancel", z.object({ logi
 export const settingsGet = defineMethod(
   "settings.get",
   none,
-  z.object({ api_keys_set: z.record(z.string(), z.boolean()).default({}), let_jarvis_use_computer: z.boolean().optional() }).loose(),
+  z
+    .object({
+      api_keys_set: z.record(z.string(), z.boolean()).default({}),
+      let_jarvis_use_computer: z.boolean().optional(),
+      user_name: z.string().optional(),
+      assistant_name: z.string().optional(),
+      wake_notify: z.string().optional(),
+      auth_lock_enabled: z.boolean().optional(),
+    })
+    .loose(),
 );
 /** A patch. A provider key goes in `api_keys` and must be sent as a secure call. */
 export const settingsSet = defineMethod(

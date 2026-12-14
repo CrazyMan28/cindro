@@ -87,19 +87,25 @@ export interface ComputerToggle {
   set: (on: boolean) => void;
 }
 
-/** "Let Cindro use this computer": on needs an independent approval; off applies at once. */
-export function useComputerToggle(): ComputerToggle {
+/** The host security switches Core holds for an independent OK when they weaken security (X5). */
+export type SecurityKey = "let_jarvis_use_computer" | "auth_lock_enabled";
+
+/**
+ * A security switch: a change Core holds waits for your fingerprint (F08's `security` slice) and
+ * lands where you asked once Core applies it; a change Core applies at once lands at once.
+ */
+export function useSecurityToggle(key: SecurityKey): ComputerToggle {
   const { link, app } = useServices();
   const client = useQueryClient();
   const core = useCoreSettings().data;
-  const [waitId, setWaitId] = useState<string | undefined>(undefined);
+  const [ask, setAsk] = useState<{ id: string; want: boolean } | undefined>(undefined);
   const [error, setError] = useState<{ code: string; why: string } | undefined>(undefined);
-  const wait = useAppData((st) => (waitId ? st.security[waitId] : undefined));
+  const wait = useAppData((st) => (ask ? st.security[ask.id] : undefined));
 
   let value: Toggle3Value | undefined;
   if (wait?.state === "awaiting") value = "pending";
-  else if (wait?.state === "applied") value = "on";
-  else if (core) value = core.let_jarvis_use_computer === true ? "on" : "off";
+  else if (wait?.state === "applied" && ask) value = ask.want ? "on" : "off";
+  else if (core) value = core[key] === true ? "on" : "off";
 
   let note: ComputerNote | undefined;
   if (error?.code === "independent_authorization_required") note = { kind: "pin" };
@@ -110,13 +116,13 @@ export function useComputerToggle(): ComputerToggle {
     (on: boolean) => {
       if (!link) return;
       setError(undefined);
-      setWaitId(undefined);
-      const params = { patch: { let_jarvis_use_computer: on } };
+      setAsk(undefined);
+      const params = { patch: { [key]: on } };
       link.call("settings.set", params).then(
         (r) => {
           app.getState().applyResult("settings.set", params, r);
           const id = (r as Record<string, unknown>).needs_approval === true ? r.approval_id : undefined;
-          if (id) setWaitId(id);
+          if (id) setAsk({ id, want: on });
           else void client.invalidateQueries({ queryKey: qk.coreSettings() });
         },
         (e: unknown) => {
@@ -124,7 +130,12 @@ export function useComputerToggle(): ComputerToggle {
         },
       );
     },
-    [link, app, client],
+    [link, app, client, key],
   );
   return { value, note, set };
+}
+
+/** "Let Cindro use this computer": on needs an independent approval; off applies at once. */
+export function useComputerToggle(): ComputerToggle {
+  return useSecurityToggle("let_jarvis_use_computer");
 }

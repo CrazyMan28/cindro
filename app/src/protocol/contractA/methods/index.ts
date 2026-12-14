@@ -11,3 +11,4 @@ import "./panel";
 import "./inbox";
 import "./search";
 import "./onboarding";
+import "./you";

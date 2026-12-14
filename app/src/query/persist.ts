@@ -29,6 +29,7 @@ const DECIDED: Record<Root, boolean> = {
   prefs: true,
   profile: true,
   mode: true,
+  voices: true,
   proactive: true,
   workspace: true,
   jobs: true,

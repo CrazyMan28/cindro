@@ -16,6 +16,7 @@ import { AppProvider } from "./services/AppProvider";
 import { ConnectNativeContext } from "./services/connect";
 import { LayerProvider } from "./shell/layers";
 import { MotionRoot } from "./shell/MotionRoot";
+import { PrefsSync } from "./shell/PrefsSync";
 import { WakeGate } from "./shell/WakeGate";
 
 export interface AppProps {
@@ -36,6 +37,7 @@ export function App({ link, history, wake = false, connectNative }: AppProps) {
     <AppProvider link={link}>
       <ConnectNativeContext value={native}>
         <LayerProvider>
+          <PrefsSync />
           <MotionRoot>
             <WakeGate enabled={wake}>
               <RouterProvider router={router} />

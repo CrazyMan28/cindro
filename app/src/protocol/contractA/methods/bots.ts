@@ -48,7 +48,14 @@ export const sessionHistory = defineMethod(
 
 export const uiPrefsSet = defineMethod(
   "ui.prefs.set",
-  z.object({ pins: z.array(z.string()).optional() }).loose(),
+  z
+    .object({
+      pins: z.array(z.string()).optional(),
+      theme: z.enum(["dark", "light", "system"]).optional(),
+      detail: z.enum(["simple", "detailed"]).optional(),
+      motion: z.enum(["full", "reduced"]).optional(),
+    })
+    .loose(),
   z.object({ pins: z.array(z.string()).optional(), rev: z.number().optional() }).loose(),
 );
 

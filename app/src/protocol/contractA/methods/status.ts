@@ -11,7 +11,15 @@ export const uiPrefsGet = defineMethod(
   "ui.prefs.get",
   empty,
   z
-    .object({ boot: z.boolean().optional(), theme: z.string().optional(), motion: z.string().optional(), pins: z.array(z.string()).optional(), rev: z.number().optional() })
+    .object({
+      boot: z.boolean().optional(),
+      theme: z.string().optional(),
+      motion: z.string().optional(),
+      detail: z.string().optional(),
+      screens: z.record(z.string(), z.unknown()).optional(),
+      pins: z.array(z.string()).optional(),
+      rev: z.number().optional(),
+    })
     .loose(),
 );
 
