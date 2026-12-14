@@ -1,0 +1,75 @@
+# Nightly checks for the new Cindro app (app/), ARCHITECTURE §12.
+#
+#   app-cassette-drift  re-records the committed cassettes from a jarvisd built from this
+#                       commit and fails on protocol drift (calls, events, key sets, value
+#                       types; not timestamps, ids or text). tests/fake-daemon/drift.ts.
+#
+# Third-party actions are pinned to full commit SHAs (the tag is in the comment).
+name: app-nightly
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-nightly-${{ github.ref_name }}
+  cancel-in-progress: true
+
+env:
+  BUN_VERSION: "1.4.4"
+
+defaults:
+  run:
+    working-directory: app
+
+jobs:
+  app-cassette-drift:
+    name: app-cassette-drift (live jarvisd)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    container:
+      image: fedora:44
+    steps:
+      - name: Install build deps (Qt 6 + C++ for jarvisd)
+        working-directory: /
+        run: |
+          dnf -y install --setopt=install_weak_deps=False \
+            gcc gcc-c++ cmake ninja-build pkgconf-pkg-config git tar gzip xz unzip curl file which \
+            qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtquickcontrols2-devel \
+            qt6-qtwebsockets-devel qt6-qtmultimedia-devel qt6-qtsvg-devel \
+            qt6-qtwayland qt6-qtwayland-devel layer-shell-qt-devel \
+            extra-cmake-modules libsodium-devel qrencode-devel libsecret-devel openssl-devel \
+            python3 wayland-devel libxkbcommon-devel nodejs22 nodejs22-npm
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build jarvisd only
+        working-directory: .
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --target jarvisd
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('app/bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+      - run: bun install --frozen-lockfile
+      # $GITHUB_WORKSPACE is the container's path; github.workspace is the host's.
+      - name: Re-record and compare (api-chat-turn)
+        run: JARVISD="$GITHUB_WORKSPACE/build/daemon/jarvisd" bun run cassettes:drift api-chat-turn
+      # The fresh recording (test-results/cassette-drift) and a failed start's jarvisd log.
+      - name: Upload the fresh cassette and logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-cassette-drift
+          path: app/test-results
+          if-no-files-found: ignore
+          retention-days: 14

@@ -7,8 +7,11 @@ const BASE_URL = `http://127.0.0.1:${PORT}`;
 
 /**
  * Playwright layers:
- * - e2e:    the built app (vite preview) against the fake daemon (from F07); `@live` excluded.
- * - live:   the same specs tagged `@live`, against a real jarvisd (from F07).
+ * - e2e:    the built app (vite preview); `@live` excluded. F07 built the fake daemon
+ *           (tests/fake-daemon/server.ts) but did not wire it here: F09, the shell whose
+ *           ConnectionPill is the first screen that connects, starts it for these specs.
+ * - live:   the same specs tagged `@live`, against a real jarvisd. F07 built the harness
+ *           (tests/contract/harness); F09 wires it here with its first `@live` spec.
  * - visual: screenshot specs (`*.visual.spec.ts`, from F02).
  *
  * The webServer builds the app and serves it with `vite preview`, so the smoke covers the
