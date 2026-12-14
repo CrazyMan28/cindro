@@ -137,6 +137,25 @@ describe("the job card (S07)", () => {
     expect(el).toHaveAttribute("aria-busy", "false");
   });
 
+  it("a call from long ago with no job didn't start, at once", async () => {
+    const { c } = open();
+    await screen.findByRole("log", { name: /Forge/ });
+    act(() => { c.emit("session.event", { session_id: "s_forge", seq: seq++, ts: Date.now() - 60_000, ev: { kind: "tool_call", name: "start_job", call_id: "old", args: { title: "Fix CI", prompt: "go" } } }); });
+    const el = await card();
+    expect(el).toHaveTextContent("Didn't start");
+    expect(el).toHaveAttribute("aria-busy", "false");
+  });
+
+  it("a call whose turn ended with no result didn't start, at once", async () => {
+    const { c } = open();
+    await screen.findByRole("log", { name: /Forge/ });
+    startJob(c);
+    const el = await card();
+    expect(el).toHaveTextContent("Starting");
+    ev(c, { kind: "final" });
+    await waitFor(() => { expect(el).toHaveTextContent("Didn't start"); });
+  });
+
   it("a call that failed, or answered without a job, didn't start and says why", async () => {
     const { c } = open();
     await screen.findByRole("log", { name: /Forge/ });

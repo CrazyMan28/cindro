@@ -163,6 +163,27 @@ describe("start_job becomes a job card (S07)", () => {
     expect(j).toMatchObject({ type: "job", jobId: undefined, failed: true });
   });
 
+  it("carries the call's time, and a turn that ended with no result means it didn't start", () => {
+    reset();
+    const [open] = threadItems([start()], { detail: "simple" });
+    expect(open).toMatchObject({ type: "job", at: 1_000, ended: false });
+    reset();
+    const [ended] = threadItems([start(), row({ kind: "final" })], { detail: "simple" });
+    expect(ended).toMatchObject({ type: "job", ended: true, jobId: undefined });
+    reset();
+    const [settled] = threadItems([start(), row({ kind: "tool_result", call_id: "c1", ok: true, output: { job_id: "j1" } }), row({ kind: "final" })], { detail: "simple" });
+    expect(settled).toMatchObject({ type: "job", ended: false, jobId: "j1" });
+  });
+
+  it("an empty call id never merges two calls", () => {
+    reset();
+    const items = threadItems([start({ call_id: "" }), start({ call_id: "" })], { detail: "simple" });
+    expect(items).toHaveLength(2);
+    const ids = items.map((i) => (i.type === "job" ? i.callId : ""));
+    expect(new Set(ids).size).toBe(2);
+    expect(ids).not.toContain("");
+  });
+
   it("other tools stay Detailed-only tool rows", () => {
     reset();
     const rows = [row({ kind: "tool_call", name: "shell", call_id: "c2", args: {} })];
