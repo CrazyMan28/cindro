@@ -11,10 +11,13 @@ import * as ui from "../../ui/ui.css";
 
 const focusRing = { outline: `${vars.size.focus} solid ${vars.color.focus}`, outlineOffset: vars.size.focusGap } as const;
 
+/** Touch (DESIGN §4.3): 48 dp targets where the pointer is a finger. */
+const TOUCH = "(pointer: coarse)";
+
 export const segments = style({
   display: "flex",
   flexWrap: "wrap",
-  gap: vars.space.s1,
+  gap: vars.space.s2,
   padding: vars.space.s1,
   borderRadius: vars.radius.pill,
   background: vars.color.s2,
@@ -22,6 +25,7 @@ export const segments = style({
   maxWidth: "100%",
 });
 export const segment = style({
+  position: "relative",
   display: "inline-flex",
   alignItems: "center",
   gap: vars.space.s2,
@@ -29,16 +33,27 @@ export const segment = style({
   padding: `0 ${vars.space.s5}`,
   borderRadius: vars.radius.pill,
   color: vars.color.mut,
+  "@media": { [TOUCH]: { minHeight: vars.size.controlTouch } },
   fontSize: vars.type.small.size,
   fontWeight: vars.weight.medium,
   textDecoration: "none",
   transition: `background-color ${vars.duration.tap} ${vars.curve.out}, color ${vars.duration.tap} ${vars.curve.out}`,
   selectors: {
-    '&[aria-current="page"]': { background: vars.color.s1, color: vars.color.fg, boxShadow: vars.elevation.e1.shadow },
+    '&[aria-current="page"]': { color: vars.color.fg },
     "&:hover": { color: vars.color.fg },
     "&:focus-visible": focusRing,
   },
 });
+/** The raised pill under the current segment: one shape that glides to the one you pick (S09 m7). */
+export const segPill = style({
+  position: "absolute",
+  inset: 0,
+  borderRadius: vars.radius.pill,
+  background: vars.color.s1,
+  boxShadow: vars.elevation.e1.shadow,
+});
+/** A segment's words and count sit over its pill. */
+export const segLabel = style({ position: "relative", display: "inline-flex", alignItems: "center", gap: vars.space.s2 });
 export const count = style({
   display: "inline-grid",
   placeItems: "center",
@@ -54,9 +69,11 @@ export const count = style({
   fontVariantNumeric: vars.type.timer.numeric,
 });
 
-export const filters = style({ display: "flex", flexWrap: "wrap", gap: vars.space.s2 });
+export const filters = style({ display: "flex", flexWrap: "wrap", gap: vars.space.s3 });
 export const filter = style({
   minHeight: vars.size.control,
+  minWidth: vars.size.control,
+  "@media": { [TOUCH]: { minHeight: vars.size.controlTouch, minWidth: vars.size.controlTouch } },
   padding: `0 ${vars.space.s4}`,
   borderRadius: vars.radius.pill,
   border: `${vars.size.hairline} solid ${vars.color.line}`,
@@ -87,15 +104,17 @@ export const row = style({
   background: vars.color.s1,
   border: `${vars.size.hairline} solid ${vars.color.line}`,
   color: vars.color.text,
+  position: "relative",
   scrollMarginTop: vars.space.s8,
   // Clear of the floating ask layer on compact (S09 B2); it costs nothing wider up.
   scrollMarginBottom: FLOAT_CLEARANCE,
-  transition: `border-color ${vars.duration.card} ${vars.curve.out}`,
+  // `translate` and `scale`, not `transform`: motion owns the row's transform (its arrival).
+  transition: `border-color ${vars.duration.card} ${vars.curve.out}, box-shadow ${vars.duration.tap} ${vars.curve.out}, translate ${vars.duration.tap} ${vars.curve.out}, scale ${vars.duration.tap} ${vars.curve.out}`,
   selectors: {
     '&[data-new="true"]': { borderColor: vars.color.line2 },
   },
 });
-const breathe = keyframes({ "0%": { opacity: 0.45 }, "50%": { opacity: 1 }, "100%": { opacity: 0.45 } });
+const breathe = keyframes({ "0%": { opacity: vars.opacity.breatheLow }, "50%": { opacity: 1 }, "100%": { opacity: vars.opacity.breatheLow } });
 
 /** BRIEF §1: the one glow, behind the face of a bot that waits on you. */
 export const faceGlow = style({
@@ -115,7 +134,7 @@ export const faceGlow = style({
     '&[data-glow="breathe"]::before': { animation: `${breathe} ${vars.duration.breathe} ${vars.curve.soft} infinite` },
   },
 });
-export const inPlace = style({ gridColumn: "1 / -1" });
+export const inPlace = style({ gridColumn: "1 / -1", position: "relative", zIndex: 1 });
 export const main = style({ minWidth: 0, display: "flex", flexDirection: "column", gap: vars.space.s1 });
 export const source = style({
   color: vars.color.mut,
@@ -125,6 +144,9 @@ export const source = style({
   selectors: { [`${row}[data-tone="urgent"] &`]: { color: vars.color.terraText } },
 });
 export const title = style({
+  display: "flex",
+  alignItems: "flex-start",
+  gap: vars.space.s2,
   padding: 0,
   border: "none",
   background: "transparent",
@@ -137,18 +159,37 @@ export const title = style({
   cursor: "pointer",
   overflowWrap: "anywhere",
   borderRadius: vars.radius.r1,
+  maxWidth: "100%",
   selectors: {
-    "&:hover": { textDecoration: "underline", textDecorationThickness: vars.size.hairline },
+    // The whole card is the row's target, not just its words (S09 M4); its own controls sit above.
+    "&::after": { content: '""', position: "absolute", inset: 0, borderRadius: vars.radius.card },
     "&:focus-visible": focusRing,
-    // An open thread shows its last message below: the title keeps one line.
-    '&[data-open="true"]': { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "100%" },
   },
 });
+/** A title's words; an open thread shows its last message below, so they keep one line. */
+export const titleText = style({
+  minWidth: 0,
+  selectors: { [`${title}[data-open="true"] &`]: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } },
+});
+export const chevron = style({
+  display: "inline-grid",
+  placeItems: "center",
+  flex: "none",
+  height: vars.type.body.line,
+  color: vars.color.mut,
+  transition: `rotate ${vars.duration.tap} ${vars.curve.out}`,
+  selectors: { [`${title}[aria-expanded="true"] &`]: { rotate: "180deg" } },
+});
+/** Hover lifts the card a hair with a deeper shadow; a press squeezes it (MOTION §4). */
+globalStyle(`${row}:has(> div > ${title}:hover)`, { translate: `0 calc(-1 * ${vars.size.hairline} * ${String(tokens.motion.hoverLift)})`, boxShadow: vars.elevation.e2.shadow });
+globalStyle(`${row}:has(> div > ${title}:active)`, { scale: vars.pressScale });
+export const unfold = style({ position: "relative", zIndex: 1 });
+export const unfoldWide = style({ position: "relative", zIndex: 1, gridColumn: "1 / -1" });
 export const plainTitle = style({ margin: 0, color: vars.color.fg, fontWeight: vars.weight.medium, overflowWrap: "anywhere" });
 export const body = style({ margin: 0, color: vars.color.text, fontSize: vars.type.small.size, lineHeight: vars.type.small.line, whiteSpace: "pre-wrap", overflowWrap: "anywhere" });
 export const meta = style({ display: "flex", alignItems: "center", gap: vars.space.s2, color: vars.color.mut, fontSize: vars.type.chip.size, fontVariantNumeric: vars.type.timer.numeric, whiteSpace: "nowrap" });
 export const dot = style({ width: vars.size.dot, height: vars.size.dot, borderRadius: vars.radius.pill, background: vars.color.amber, flex: "none" });
-export const actions = style({ gridColumn: "2 / -1", display: "flex", flexWrap: "wrap", gap: vars.space.s2 });
+export const actions = style({ gridColumn: "2 / -1", position: "relative", zIndex: 1, display: "flex", flexWrap: "wrap", gap: vars.space.s3 });
 /** A real chip (DESIGN §4.3): quiet and small, with a full 44 px target from its ::before. */
 export const chip = style({
   position: "relative",
@@ -171,6 +212,8 @@ export const chip = style({
     "&:active": { transform: `scale(${String(tokens.motion.pressScale)})` },
     "&:focus-visible": focusRing,
   },
+  // A finger gets the full 48 (DESIGN §4.3).
+  "@media": { [TOUCH]: { selectors: { "&::before": { inset: `calc((${vars.size.chip} - ${vars.size.controlTouch}) / 2) 0` } } } },
 });
 export const primary = style([ui.button.primary]);
 

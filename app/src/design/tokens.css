@@ -92,6 +92,7 @@
   --space-s8: 28px;
   --space-s9: 40px;
   --size-control: 44px;
+  --size-control-touch: 48px;
   --size-chip: 36px;
   --size-toggle-w: 46px;
   --size-toggle-h: 28px;
@@ -136,6 +137,7 @@
   --size-thread-row: 88px;
   --opacity-disabled: 0.5;
   --opacity-track: 0.22;
+  --opacity-breathe-low: 0.45;
   --weight-regular: 400;
   --weight-medium: 500;
   --weight-semibold: 600;

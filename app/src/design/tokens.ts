@@ -163,6 +163,7 @@ export const tokens = {
  },
  "size": {
   "control": 44,
+  "controlTouch": 48,
   "chip": 36,
   "toggleW": 46,
   "toggleH": 28,
@@ -208,7 +209,8 @@ export const tokens = {
  },
  "opacity": {
   "disabled": 0.5,
-  "track": 0.22
+  "track": 0.22,
+  "breatheLow": 0.45
  },
  "weight": {
   "regular": 400,

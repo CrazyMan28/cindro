@@ -5,7 +5,10 @@
  */
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { FileText, Image as ImageIcon } from "lucide-react";
+import { AnimatePresence, motion as m } from "motion/react";
 import { type DragEvent, useId, useRef, useState } from "react";
+import { motion, reduced } from "../../design/motion";
+import { useReducedMotion } from "../../shell/useReducedMotion";
 import { tokens } from "../../design/tokens";
 import { Face } from "../../face/Face";
 import { inbox as t, pages } from "../../copy/strings";
@@ -19,7 +22,7 @@ import { EmptyState } from "../../ui/EmptyState";
 import { ErrorState } from "../../ui/ErrorState";
 import { Skeleton } from "../../ui/Skeleton";
 import { Filters } from "./Filters";
-import { Row } from "./Row";
+import { Chevron, Row, RowList, Unfold } from "./Row";
 import * as s from "./inbox.css";
 
 type Pick = "all" | "messages" | "calls" | "captures";
@@ -27,6 +30,7 @@ type Pick = "all" | "messages" | "calls" | "captures";
 function Thread({ row, id }: { row: ThreadRow; id: string }) {
   const { loaded, messages, reply } = useThread(row);
   const nameOf = useBotName();
+  const still = useReducedMotion();
   const [text, setText] = useState("");
   const submit = () => {
     if (!text.trim() || !reply) return;
@@ -43,15 +47,25 @@ function Thread({ row, id }: { row: ThreadRow; id: string }) {
       ) : (
         <>
           <ul className={s.bubbles}>
-            {messages.map((m) => {
-              const who = speaker(m.from, m.sender_name);
-              return (
-                <li key={`${String(m.id)}:${m.body}`} className={s.bubble} data-mine={m.from === "user" ? "true" : "false"}>
-                  {who && <span className={s.speaker}>{who}</span>}
-                  {m.body}
-                </li>
-              );
-            })}
+            {/* A new bubble (your reply, their answer) lands; the ones already there don't. */}
+            <AnimatePresence initial={false}>
+              {messages.map((msg) => {
+                const who = speaker(msg.from, msg.sender_name);
+                return (
+                  <m.li
+                    key={`${String(msg.id)}:${msg.body}`}
+                    className={s.bubble}
+                    data-mine={msg.from === "user" ? "true" : "false"}
+                    initial={{ opacity: 0, scale: still ? 1 : 0.96 }}
+                    animate={{ opacity: 1, scale: 1 }}
+                    transition={reduced(motion.land, still)}
+                  >
+                    {who && <span className={s.speaker}>{who}</span>}
+                    {msg.body}
+                  </m.li>
+                );
+              })}
+            </AnimatePresence>
           </ul>
           {reply && (
             <form className={s.replyForm} onSubmit={(e) => { e.preventDefault(); submit(); }}>
@@ -82,9 +96,12 @@ function ThreadItem({ row, now, index }: { row: ThreadRow; now: number; index: n
       time={agoWords(row.last.created, now)}
       isNew={isNew}
       {...(isNew && !open ? { dot: "new" as const } : {})}
-      after={open ? <Thread row={row} id={id} /> : undefined}
+      after={<Unfold open={open} wide><Thread row={row} id={id} /></Unfold>}
     >
-      <button type="button" className={s.title} aria-expanded={open} aria-controls={open ? id : undefined} data-open={open ? "true" : "false"} onClick={() => { setOpen((o) => !o); }}>{row.last.body}</button>
+      <button type="button" className={s.title} aria-expanded={open} aria-controls={open ? id : undefined} data-open={open ? "true" : "false"} onClick={() => { setOpen((o) => !o); }}>
+        <span className={s.titleText}>{row.last.body}</span>
+        <Chevron />
+      </button>
     </Row>
   );
 }
@@ -114,7 +131,7 @@ function CallItem({ call, now, index }: { call: RecentCall; now: number; index: 
       source={t.source(who, call.duration_s > 0 ? t.callFor(t.minutes(call.duration_s)) : t.call)}
       time={agoWords(call.started_at, now)}
       after={
-        open ? (
+        <Unfold open={open} wide>
           <section className={s.thread} aria-label={t.transcript}>
             {call.transcript.length === 0 ? (
               <p className={s.hint}>{t.noTranscript}</p>
@@ -132,10 +149,13 @@ function CallItem({ call, now, index }: { call: RecentCall; now: number; index: 
               </ul>
             )}
           </section>
-        ) : undefined
+        </Unfold>
       }
     >
-      <button type="button" className={s.title} aria-expanded={open} onClick={() => { setOpen((o) => !o); }}>{call.reason || t.callWith(peer)}</button>
+      <button type="button" className={s.title} aria-expanded={open} onClick={() => { setOpen((o) => !o); }}>
+        <span className={s.titleText}>{call.reason || t.callWith(peer)}</span>
+        <Chevron />
+      </button>
       {outcome && <span className={s.source}>{outcome}</span>}
     </Row>
   );
@@ -240,9 +260,9 @@ function Captures({ now, view }: { now: number; view: CaptureView }) {
           <div className={s.actions}>
             <button type="button" className={s.chip} onClick={() => { input.current?.click(); }}>{t.addCapture}</button>
           </div>
-          <ul className={s.list} aria-label={t.captures}>
+          <RowList label={t.captures}>
             {view.rows.map((c, i) => <CaptureItem key={c.id} c={c} view={view} now={now} index={i} />)}
-          </ul>
+          </RowList>
         </>
       )}
     </section>
@@ -322,11 +342,11 @@ export function Messages() {
   return (
     <>
       {filters}
-      <ul className={s.list} aria-label={t.segment.messages}>
+      <RowList label={t.segment.messages}>
         {entries.map((e, i) =>
           e.thread ? <ThreadItem key={e.key} row={e.thread} now={now} index={i} /> : e.call ? <CallItem key={e.key} call={e.call} now={now} index={i} /> : e.capture ? <CaptureItem key={e.key} c={e.capture} view={captures} now={now} index={i} /> : null,
         )}
-      </ul>
+      </RowList>
     </>
   );
 }

@@ -8,13 +8,13 @@ import { useId, useState } from "react";
 import { inbox as t, pages } from "../../copy/strings";
 import { type ItemAction, type Notification, type ProactiveItem, type Proposal } from "../../protocol/contractA/methods/inbox";
 import { aboutIds, agoWords, allLists, type HandledRow, useHandled, reviewText, senderName, useAckNotification, useBotName, useBotsById, useItemAct, useItems, useNotifications, useReviewAct, useReviews } from "../../services/inbox";
-import { useShownAt } from "../../services/panel";
+import { useMinuteNow } from "../../services/home";
 import { EXEC_BOT } from "../../store/selectors/activity";
 import { EmptyState } from "../../ui/EmptyState";
 import { ErrorState } from "../../ui/ErrorState";
 import { Skeleton } from "../../ui/Skeleton";
 import { Filters } from "./Filters";
-import { Row } from "./Row";
+import { Chevron, Row, RowList, Unfold } from "./Row";
 import * as s from "./inbox.css";
 
 type Kind = "briefs" | "alerts" | "reviews" | "handled";
@@ -51,9 +51,10 @@ function NotifyRow({ n, now, index }: { n: Notification; now: number; index: num
           ack(n);
         }}
       >
-        {head}
+        <span className={s.titleText}>{head}</span>
+        {titled && n.body && <Chevron />}
       </button>
-      {open && titled && n.body && <p className={s.body}>{n.body}</p>}
+      <Unfold open={open && titled && n.body !== ""}><p className={s.body}>{n.body}</p></Unfold>
     </Row>
   );
 }
@@ -162,7 +163,7 @@ function UpdatesList({ notes, items, known, reviews }: { notes: Notification[]; 
   const handled = useHandled();
   const { gone: itemsGone, rollback: itemsBack, act } = useItemAct(notes);
   const { gone: reviewsGone, rollback: reviewsBack, waiting, act: answer } = useReviewAct();
-  const now = useShownAt();
+  const now = useMinuteNow();
   const navigate = useNavigate();
   const [pick, setPick] = useState<"all" | Kind>("all");
   // A notification about a review, or about items listed here, is that row: shown once, there.
@@ -193,11 +194,11 @@ function UpdatesList({ notes, items, known, reviews }: { notes: Notification[]; 
       {shown.length === 0 ? (
         <EmptyState title={t.nothingHere} action={{ label: t.showAll, onClick: () => { setPick("all"); } }} />
       ) : (
-        <ul className={s.list} aria-label={t.segment.updates}>
+        <RowList label={t.segment.updates}>
           {shown.map((e, i) =>
             e.type === "handled" ? <HandledItem key={e.key} h={e.h} now={now} index={i} /> : e.type === "notify" ? <NotifyRow key={e.key} n={e.n} now={now} index={i} /> : e.type === "item" ? <ItemRow key={e.key} item={e.item} now={now} act={act} rollback={itemsBack.has(e.item.id)} index={i} /> : <ReviewRow key={e.key} p={e.p} now={now} answer={answer} rollback={reviewsBack.has(e.p.id)} waiting={waiting.has(e.p.id)} index={i} />,
           )}
-        </ul>
+        </RowList>
       )}
     </>
   );

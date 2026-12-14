@@ -144,6 +144,8 @@ export const shell = {
   stopFailed: "Couldn't stop. Try again.",
   side: { title: "Now", empty: "Live work and what each bot is doing show up here.", bots: "What each bot is doing" },
   working: (n: number) => (n === 1 ? "1 task running" : `${String(n)} tasks running`),
+  /** Nothing runs, but bots wait on you (S09 m14). */
+  waitingOnYou: (n: number) => `${String(n)} waiting on you`,
   /** S07: the Now pill's name (its text is the line) and the Now sheet. */
   now: (line: string) => `Now: ${line}`,
   nowSheet: "Now",

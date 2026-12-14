@@ -13,7 +13,7 @@ import { useReducedMotion } from "../../shell/useReducedMotion";
 import { EmptyState } from "../../ui/EmptyState";
 import { CardSlot } from "../chat/CardSlot";
 import { Filters } from "./Filters";
-import { Row } from "./Row";
+import { Chevron, Row, RowList, Unfold } from "./Row";
 import * as s from "./inbox.css";
 
 function ApprovalInPlace({ id, botName }: { id: string; botName: string }) {
@@ -43,7 +43,7 @@ function WaitItem({ r, index, now, newest }: { r: WaitRow; index: number; now: n
       source={t.source(name, approval ? t.approval : t.question)}
       time={agoWords(r.at, now)}
       glow={newest && !still ? "breathe" : "still"}
-      after={approval && open ? <ApprovalInPlace id={r.id} botName={name} /> : undefined}
+      after={approval ? <Unfold open={open} wide><ApprovalInPlace id={r.id} botName={name} /></Unfold> : undefined}
     >
       <button
         type="button"
@@ -51,7 +51,8 @@ function WaitItem({ r, index, now, newest }: { r: WaitRow; index: number; now: n
         {...(approval ? { "aria-expanded": open } : {})}
         onClick={() => { if (approval) setOpen((o) => !o); else openAsk(r); }}
       >
-        {r.text}
+        <span className={s.titleText}>{r.text}</span>
+        {approval && <Chevron />}
       </button>
     </Row>
   );
@@ -79,9 +80,9 @@ export function NeedsYou() {
   return (
     <>
       {ids.length > 1 && <Filters options={options} value={ids.includes(pick) ? pick : "all"} onChange={setPick} />}
-      <ul className={s.list} aria-label={t.segment["needs-you"]}>
+      <RowList label={t.segment["needs-you"]}>
         {shown.map((r, i) => <WaitItem key={r.key} r={r} index={i} now={now} newest={i === 0} />)}
-      </ul>
+      </RowList>
     </>
   );
 }

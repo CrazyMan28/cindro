@@ -518,8 +518,8 @@ export const toaster = style({
   zIndex: Z.toast,
   pointerEvents: "none",
   selectors: {
-    // Above the bottom bar and the floating ask bar.
-    [at("compact")]: { bottom: `calc(${px(SIZES.bottomBar)} + ${vars.size.control} + ${vars.space.s5} * 3 + env(safe-area-inset-bottom))` },
+    // Above the bottom bar and the floating ask layer (the ask bar and the Now pill).
+    [at("compact")]: { bottom: `calc(${px(SIZES.bottomBar)} + ${FLOAT_CLEARANCE} + env(safe-area-inset-bottom))` },
   },
 });
 

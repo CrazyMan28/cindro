@@ -49,7 +49,8 @@ function OneBot({ id, fallback, needsYou }: { id: string; fallback: string; need
 export function NowPill() {
   const tasks = useRunningTasks();
   const { ids, needsYou } = useBusyBots();
-  const count = shell.working(tasks);
+  // Nothing running but asks waiting: say who waits, never "0 tasks running" (S09 m14).
+  const count = tasks === 0 && needsYou ? shell.waitingOnYou(ids.length) : shell.working(tasks > 0 ? tasks : ids.length);
   const show = tasks > 0 || ids.length > 0;
   const one = ids.length === 1 ? ids[0] : undefined;
   return (

@@ -1,9 +1,11 @@
 /**
  * One Inbox row (S09): the bot's face, a source line ("Forge · Approval"), the row's words and
  * actions, its time, and an amber dot when it waits on you or is new. A row the URL names
- * (`?row=`) scrolls into view and rings once (#10).
+ * (`?row=`) scrolls into view and rings once (#10). Rows arrive with the stagger, leave with a
+ * fade while the rest glide up (DESIGN §7.3), and a row that opens unfolds (S09 M2, M3).
  */
-import { motion as m } from "motion/react";
+import { ChevronDown } from "lucide-react";
+import { AnimatePresence, motion as m } from "motion/react";
 import type { ReactNode } from "react";
 import { inbox as t } from "../../copy/strings";
 import { motion, reduced, stagger } from "../../design/motion";
@@ -11,6 +13,7 @@ import { tokens } from "../../design/tokens";
 import { Face } from "../../face/Face";
 import { clientFaceState } from "../../face/faceState";
 import { useRowPulse } from "../../services/inbox";
+import { useListKeys } from "../../services/listKeys";
 import { useConnection } from "../../services/services";
 import { useReducedMotion } from "../../shell/useReducedMotion";
 import { pulseRing } from "../../ui/ui.css";
@@ -50,9 +53,11 @@ export function Row({ rowKey, index = 0, bot, fallbackName, icon, source, time, 
   const still = useReducedMotion();
   return (
     <m.li
+      layout="position"
       initial={{ opacity: 0, y: still ? 0 : tokens.space.s3 }}
       animate={rollback && !still ? { opacity: 1, y: 0, x: [0, NUDGE, -NUDGE, NUDGE, 0] } : { opacity: 1, y: 0, x: 0 }}
-      transition={{ ...reduced(motion.card, still), delay: pulse === "false" ? stagger(index) : 0, x: motion.tap }}
+      exit={{ opacity: 0, scale: still ? 1 : tokens.motion.pressScale, transition: motion.fade }}
+      transition={{ ...reduced(motion.card, still), delay: pulse === "false" ? stagger(index) : 0, x: motion.tap, layout: reduced(motion.land, still) }}
       ref={ref}
       className={`${s.row} ${pulseRing}`}
       data-row={rowKey}
@@ -74,5 +79,48 @@ export function Row({ rowKey, index = 0, bot, fallbackName, icon, source, time, 
       </span>
       {after}
     </m.li>
+  );
+}
+
+/**
+ * A list of rows: arrow keys move through it (one Tab stop, BRIEF §4), and rows that leave fade
+ * out while the rest glide into place.
+ */
+export function RowList({ label, children }: { label: string; children: ReactNode }) {
+  const keys = useListKeys();
+  return (
+    <ul ref={keys} className={s.list} aria-label={label}>
+      <AnimatePresence>{children}</AnimatePresence>
+    </ul>
+  );
+}
+
+/** Says a row opens in place; it turns when the row is open (its button's aria-expanded). */
+export function Chevron() {
+  return (
+    <span className={s.chevron} data-chevron="" aria-hidden="true">
+      <ChevronDown size={tokens.size.glyph} />
+    </span>
+  );
+}
+
+/** What a row shows when open: it unfolds rather than snapping in (MOTION §3, S09 M3). */
+export function Unfold({ open, wide = false, children }: { open: boolean; wide?: boolean; children: ReactNode }) {
+  const still = useReducedMotion();
+  return (
+    <AnimatePresence initial={false}>
+      {open && (
+        <m.div
+          key="open"
+          className={wide ? s.unfoldWide : s.unfold}
+          initial={{ opacity: 0, y: still ? 0 : -tokens.space.s2 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, transition: motion.fade }}
+          transition={reduced(motion.card, still)}
+        >
+          {children}
+        </m.div>
+      )}
+    </AnimatePresence>
   );
 }
