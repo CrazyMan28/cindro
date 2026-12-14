@@ -20,3 +20,4 @@ import "./machines";
 import "./safety";
 import "./vault";
 import "./memory";
+import "./phone";
