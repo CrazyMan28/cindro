@@ -454,6 +454,62 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Tests first: registry fallback to NoticeCard; plain-words rendering (no ids or JSON in Simple); scope choices limited to the card's offered scopes; the "If you approve…" preview; Approve → "Waiting for your phone" pill on desktop (`forwarded_to_phone`); recovery PIN (3 tries → locked-until time; `bad_pin`, `locked_out`); `independent_authorization_required` → Set a recovery PIN in place; Deny with note (8000 characters or fewer); stale or answered-elsewhere collapse; `approval.withdrawn`; ghost approval from `action.updated` checking_permissions; ghost question from job `needs_input`; question replay on connect; the first answer wins (`stale`).
 - Live test: e2e `@live`: the mock brain triggers an approval → card → respond with a recovery PIN set via `recovery_pin.set` in the harness → resolved on two clients; a question answered on one client closes on the other.
 - DoD: approvals are never optimistic (a test asserts no state change before `approval.resolved`).
+- **Build notes (2026-12-14), from Core's real answers (probed on a live jarvisd with the mock brain):**
+  - **What Core sends.** `approval.requested` / `approval.pending` rows are `{approval_id, session_id, kind, approval_kind, question, options, risk, created_at, expires_at, card?, challenge, action_id?}`.
+    - `question` is Core's plain sentence ("Let Cindro work on its own: "Tidy" …?").
+    - `card` (PolicyEngine) has `why`, `risk`, `rule_ids`, `safer[]`, `detail{kind: diff|command|args, text}`, `what` (the tool), `target`, `choices` and `title`. Its `title` is machine words ("you wants to order activate"), so the card never shows it.
+    - `challenge.scopes` is what may be approved (`once`, `task`, `standing`).
+    - `session_id` is `""` for asks with no chat (standing orders, security, installs). Those show in the executive's chat, as Core's face does.
+  - **What respond answers.** `approval.respond{session_id, approval_id, decision: allow|deny, scope?, note?, recovery_pin?}` answers `{}`. The card changes only on `approval.resolved{approval_id, decision: allow|deny|cancelled, by_device, session_id}`. Refusals:
+    - `no_approver`: no phone has approval keys. The message says whether a PIN is set; `recovery_pin.status.set` says it for sure.
+    - `forwarded_to_phone`: a phone has keys, and Core re-pushed the card to it.
+    - `bad_pin`; `locked_out` on the 3rd wrong PIN (30 min; `recovery_pin.status.locked_until`).
+    - `recovery_pin_unavailable`: a phone has keys, so the PIN is only for a lost phone.
+    - `bad_request`: a scope that was not offered.
+    - `stale`: "approval already resolved: allow by admin".
+    - `no_session`: the id is unknown.
+  - **Recovery PIN.** `recovery_pin.status` → `{set, locked_until, usable, approval_phones[]}` (`usable` is false once a phone has keys). `recovery_pin.set{pin}` takes 6 to 12 digits. `independent_authorization_required` comes from host security changes (X5), not from `approval.respond`; it gets the same in-place "Set a recovery PIN" fix.
+  - **Withdrawn.** Core has no `approval.withdrawn` event. A withdrawal is `approval.resolved{decision:"cancelled", by_device:"policy"}`, and `approval.cancel{approval_id}` gives `cancelled` by `admin`. Core took an 8001-character deny note, so the 8000 limit is the app's own.
+  - **Questions.** `question.asked` / `question.list` rows are `{question_id, session_id, question, options (≤ 4), created_at, job_id?, title?}`. `question.answer{question_id, answer}` (1 to 2000 characters) answers `{answered:true}`; a second answer gets `stale`. `question.resolved{question_id, session_id, job_id, reason: answered|replaced|gone|…}` closes it on every client. A talker's own question (no job) takes the answer as the user's next message.
+  - **Ghosts.** Core has no `checking_permissions` state. Managed actions (`action.updated`: `{action_id, approval_id, session_id, bot_id, status: awaiting_approval|authorized|queued|executing|completed|failed|denied|canceled|expired|uncertain, label, risk, approval_required, decision_source, …}`) start as `awaiting_approval` or `authorized`.
+    - The ghost approval shows for an `awaiting_approval` action whose approval hasn't arrived, and fills in place when it does. If the action moves on with no approval, it collapses into "Allowed by your rules".
+    - The ghost question shows for a job in `needs_input` with no question yet (`job.changed`), and fills on `question.asked` with that `job_id`.
+  - **The registry** (`cards/registry.ts`) maps a kind (`approval`, `question`, a session `card` event's `card_type`, a setup kind) to a component; anything unknown renders `NoticeCard` ("<Bot> sent something this app can't show yet", Copy details in Detailed). Cards are pure: props in, handlers in, no fetching. S04's `card` rows go through it.
+  - **ApprovalCard** (amber edge):
+    - **Header:** the face, "<Bot> wants to", and Core's `question`.
+    - **Body:** Why (`card.why`), a risk chip (Low / Medium / High), and "If you approve…". Approving a standing order means "Cindro starts this on its own, on its schedule, until you pause it." Otherwise the line is built from `card.why` and `card.safer[0]` as "A safer way: …".
+    - **Technical details** (`what`, `target`, `rule_ids`, `detail.text`): Detailed only, never ids or JSON in Simple.
+    - **Scope:** Once · For this task · Always for this, showing only `challenge.scopes`.
+    - **Approve**, with the footnote "Your phone will ask for your fingerprint" when a phone has keys. **Deny…** reveals "Tell <Bot> what to change" (≤ 8000 characters, with a counter near the limit).
+  - **Approve flow** (the state lives in `services/approvals.ts`, keyed by approval id; the card only shows it):
+    - `forwarded_to_phone` → the button becomes the "Waiting for your phone" pill and the ApprovalSheet opens. The sheet says "Confirm on your phone · fingerprint", shows the expiry ring, and offers no PIN while `usable` is false.
+    - `no_approver` with a PIN set → the sheet opens on **Use recovery PIN**.
+    - `no_approver` with no PIN, or `independent_authorization_required` → **Set a recovery PIN** in place (PIN twice, 6 to 12 digits), then Approve again with it.
+    - `bad_pin` → "Wrong PIN". `locked_out` → "Locked until 11:12" from `recovery_pin.status`.
+    - The PIN field is a `SecureField`: the value lives only in a ref, is sent once, then cleared. It never enters React state, the store or a log.
+  - **ApprovalSheet** is a URL layer, `?approval=<id>`, so Back closes it. It is e4: 480 px on desktop, a bottom sheet on compact. Initial focus is Approve, or the PIN field when the sheet opens on it.
+  - **Resolve.** The store keeps resolved approvals (`resolved` slice; the last 50) with `{decision, by_device, at, scope?}`. The card collapses into a `ReceiptPill`:
+    - "Approved once · 10:42" or "Denied · 10:42" when this app answered (the service remembers the ids it answered);
+    - "Answered on another device" for other `admin` or `device:` answers;
+    - "Withdrawn · your rules changed" for `cancelled` by `policy`;
+    - "Cancelled" for other cancels.
+    - On `stale`, the service reads `approval.status{approval_id}` and the store records that answer.
+  - **Cards in the thread:** a chat's live approvals and questions, its ghosts and its receipts sit after its rows, in the order this app first saw them. Home's Needs you still lists them; its rows open the chat.
+  - **QuestionCard:**
+    - the question, up to 4 options as buttons, and a free-text field with Send;
+    - a job's question shows "From <bot>'s task: <title>";
+    - an answer → `question.answer`, and the card waits for `question.resolved` (nothing is optimistic) → "Answered · <answer>";
+    - `stale` → "Answered elsewhere".
+    - Replay on connect is F08's (`question.list` on every connect).
+  - **`/y` and `/n`** (from S05): approve once, or deny, the newest live approval in this chat, through the same flow as the buttons. They are added to the `/` menu's Commands when that chat has one.
+- **Not in S06:**
+  - signing with the phone's fingerprint (A02);
+  - the LockGate (`auth.pin`; N/A units);
+  - OS notifications for new approvals (N04/A05);
+  - Inbox › Needs you (S08);
+  - Action history (P07);
+  - the X5 Toggle3 waiting state on settings rows (S12/P06);
+  - `onboarding.card` setup kinds beyond the registry's fallback (S11).
 
 **S07 Jobs, status line and Now**
 - Features: A.jobs-workers (cards), P.job-cards-stop, P.activity-status-line (UI), P.coding-workers (card), A.coding-agents (card), C.jobs-questions-coding (jobs), A.schedules-checkins (Coming up).
