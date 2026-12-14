@@ -54,6 +54,7 @@ interface Opts {
   proactive?: Obj;
   loops?: Obj[];
   orders?: Obj[];
+  budgets?: Record<string, number>;
 }
 
 function core(opts: Opts = {}) {
@@ -88,6 +89,8 @@ function core(opts: Opts = {}) {
   c.handle("profile.set", () => ({ ok: true, warning: "" }));
   c.handle("profile.remove", () => ({ ok: true }));
   c.handle("profile.test", () => ({ state: "testing" }));
+  c.handle("capacity.get", () => ({ provider_caps: { codex: 3 }, reserved_interactive: 1, agent_budgets: opts.budgets ?? {} }));
+  c.handle("capacity.set", (p) => ({ provider_caps: { codex: 3 }, reserved_interactive: 1, agent_budgets: p.agent_budgets ?? {} }));
   c.handle("voice.list_voices", () => ({
     voices: [{ id: "paul", label: "Paul", custom: false, slug: "paul", source: "stock" }, { id: "mine", label: "My voice", custom: true, slug: "mine", source: "upload" }],
     default: "paul",
@@ -362,6 +365,27 @@ describe("Brain (Chat · Work · Phone)", () => {
     fireEvent.click(within(tp).getByRole("button", { name: "Save brain" }));
     expect(await within(tp).findByText("Waiting for your OK")).toBeInTheDocument();
     expect(within(brain).queryByText(/gpt-6/, { selector: "p" })).toBeNull();
+  });
+});
+
+describe("Daily limit (P07)", () => {
+  it("says No limit, and Change saves this bot's tokens a day with merge", async () => {
+    const { c } = open();
+    const limit = part(await how(), "Daily limit");
+    expect(await within(limit).findByText("No limit")).toBeInTheDocument();
+    fireEvent.click(within(limit).getByRole("button", { name: "Change daily limit" }));
+    fireEvent.change(within(limit).getByRole("spinbutton", { name: "Tokens a day" }), { target: { value: "50000" } });
+    fireEvent.click(within(limit).getByRole("button", { name: "Save limit" }));
+    await waitFor(() => { expect(sent(c, "capacity.set")).toEqual([{ agent_budgets: { forge: 50000 }, merge: true }]); });
+  });
+
+  it("shows the limit Core keeps, and No limit clears it", async () => {
+    const { c } = open("/team/forge", core({ budgets: { forge: 20000 } }));
+    const limit = part(await how(), "Daily limit");
+    expect(await within(limit).findByText("Up to 20,000 tokens a day")).toBeInTheDocument();
+    fireEvent.click(within(limit).getByRole("button", { name: "Change daily limit" }));
+    fireEvent.click(within(limit).getByRole("button", { name: "No limit" }));
+    await waitFor(() => { expect(sent(c, "capacity.set")).toEqual([{ agent_budgets: { forge: 0 }, merge: true }]); });
   });
 });
 
