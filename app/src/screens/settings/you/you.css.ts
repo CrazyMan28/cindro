@@ -39,6 +39,26 @@ export const heading = style({
   color: vars.color.fg,
 });
 
+/** A section inside another (P09): no card of its own, a hairline between it and the next. */
+export const sectionInner = style({
+  display: "flex",
+  flexDirection: "column",
+  gap: vars.space.s3,
+  padding: `${vars.space.s4} 0`,
+  borderTop: `${vars.size.hairline} solid ${vars.color.line}`,
+  minWidth: 0,
+  scrollMarginBlock: vars.space.s5,
+  selectors: { "&:focus-visible": focus, "&:first-child": { borderTop: "none", paddingTop: 0 } },
+});
+
+export const headingInner = style({
+  margin: 0,
+  color: vars.color.fg,
+  fontSize: vars.type.small.size,
+  lineHeight: vars.type.small.line,
+  fontWeight: vars.weight.semibold,
+});
+
 export const field = style({
   display: "flex",
   flexDirection: "column",

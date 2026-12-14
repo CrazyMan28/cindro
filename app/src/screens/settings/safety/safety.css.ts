@@ -90,3 +90,38 @@ export const textarea = style({
 });
 
 export const mono = style({ fontFamily: vars.font.mono, fontSize: vars.type.mono.size, overflowWrap: "anywhere" });
+
+/** A fold's line that needs you (P09): terracotta, as BRIEF uses it. */
+export const needsLine = style({ margin: 0, color: vars.color.terraText, fontSize: vars.type.small.size, lineHeight: vars.type.small.line, overflowWrap: "anywhere" });
+
+/** An inner fold's summary row: the whole row opens it (P09). */
+export const innerToggle = style({
+  display: "grid",
+  gridTemplateColumns: "minmax(0, 1fr) auto",
+  alignItems: "center",
+  gap: vars.space.s3,
+  width: "100%",
+  minHeight: vars.size.chip,
+  margin: 0,
+  padding: `${vars.space.s1} ${vars.space.s2}`,
+  marginInline: `calc(${vars.space.s2} * -1)`,
+  boxSizing: "content-box",
+  border: "none",
+  borderRadius: vars.radius.r2,
+  background: "transparent",
+  color: vars.color.mut,
+  textAlign: "start",
+  cursor: "pointer",
+  transition: `background-color ${vars.duration.tap} ${vars.curve.out}`,
+  selectors: {
+    "&:hover": { background: vars.color.s3, color: vars.color.fg },
+    "&:focus-visible": { outline: `${vars.size.focus} solid ${vars.color.focus}`, outlineOffset: vars.size.focusGap },
+  },
+});
+
+export const chevron = style({
+  flex: "none",
+  transition: `transform ${vars.duration.card} ${vars.curve.out}`,
+  selectors: { "&[data-open='true']": { transform: "rotate(180deg)" } },
+  "@media": { "(prefers-reduced-motion: reduce)": { transition: "none" } },
+});

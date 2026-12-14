@@ -22,8 +22,9 @@ const press = {
   ].join(", "),
   selectors: {
     "&:focus-visible": focusRing,
-    "&:active:not(:disabled)": { transform: `scale(${vars.pressScale})` },
-    "&:disabled": { opacity: vars.opacity.disabled, cursor: "not-allowed" },
+    "&:active:not(:disabled):not([aria-disabled='true'])": { transform: `scale(${vars.pressScale})` },
+    // A button marked aria-disabled (it stays focusable and says why) looks and feels off too.
+    "&:disabled, &[aria-disabled='true']": { opacity: vars.opacity.disabled, cursor: "not-allowed" },
   },
 } as const;
 
@@ -60,7 +61,7 @@ export const button = styleVariants({
       background: vars.color.fg,
       color: vars.color.inkFg,
       boxShadow: vars.elevation.e1.shadow,
-      selectors: { "&:hover:not(:disabled)": { boxShadow: vars.elevation.e2.shadow } },
+      selectors: { "&:hover:not(:disabled):not([aria-disabled='true'])": { boxShadow: vars.elevation.e2.shadow } },
     },
   ],
   secondary: [
@@ -68,7 +69,7 @@ export const button = styleVariants({
     {
       background: vars.color.s4,
       color: vars.color.softFg,
-      selectors: { "&:hover:not(:disabled)": { background: vars.color.s4Hover } },
+      selectors: { "&:hover:not(:disabled):not([aria-disabled='true'])": { background: vars.color.s4Hover } },
     },
   ],
   quiet: [
@@ -76,7 +77,7 @@ export const button = styleVariants({
     {
       background: "transparent",
       color: vars.color.mut,
-      selectors: { "&:hover:not(:disabled)": { color: vars.color.fg, background: vars.color.s4 } },
+      selectors: { "&:hover:not(:disabled):not([aria-disabled='true'])": { color: vars.color.fg, background: vars.color.s4 } },
     },
   ],
   danger: [
@@ -84,7 +85,7 @@ export const button = styleVariants({
     {
       background: vars.color.redDim,
       color: vars.color.redText,
-      selectors: { "&:hover:not(:disabled)": { borderColor: vars.color.red } },
+      selectors: { "&:hover:not(:disabled):not([aria-disabled='true'])": { borderColor: vars.color.red } },
     },
   ],
 });

@@ -3,7 +3,7 @@
  * ladder (a radio group: arrows move the choice, nothing is saved until you say so), and the line
  * that says how a change went, with Ask again when the ask was withdrawn or ran out.
  */
-import type { KeyboardEvent, ReactNode } from "react";
+import { type KeyboardEvent, type ReactNode, useLayoutEffect, useRef } from "react";
 import { connected as common, safety as copy } from "../../../copy/strings";
 import { type Outcome, outcomeWords } from "../../../services/safety";
 import { Skeleton } from "../../../ui/Skeleton";
@@ -12,6 +12,12 @@ import * as d from "../devices/devices.css";
 import { Section } from "../you/Section";
 import * as s from "./safety.css";
 
+/**
+ * A section that opens short. `inner` is a fold inside another section (P09): no card, a smaller
+ * heading, and the whole summary row is its toggle, with a chevron. Opening one scrolls it into
+ * view, so a fold closing above it never throws it off the page. `tone="needs"` puts the line in
+ * the terracotta that means "needs you".
+ */
 export function Fold({
   row,
   title,
@@ -19,6 +25,8 @@ export function Fold({
   open,
   onToggle,
   onRetry,
+  variant = "card",
+  tone,
   children,
 }: {
   row: string;
@@ -28,17 +36,40 @@ export function Fold({
   open: boolean;
   onToggle: () => void;
   onRetry: () => void;
+  variant?: "card" | "inner";
+  tone?: "needs" | undefined;
   children: ReactNode;
 }) {
+  const box = useRef<HTMLElement>(null);
+  const was = useRef(open);
+  useLayoutEffect(() => {
+    if (open && !was.current) box.current?.scrollIntoView({ block: "nearest" });
+    was.current = open;
+  }, [open]);
+  const label = open ? common.closeThing(title) : common.openThing(title);
+  const text = (
+    <p className={tone === "needs" ? s.needsLine : d.summaryText} data-tone={tone}>
+      {line}
+    </p>
+  );
   return (
-    <Section row={row} title={title}>
+    <Section ref={box} row={row} title={title} variant={variant}>
       <Skeleton loading={line === undefined} onRetry={onRetry} lines={1}>
-        <div className={d.summary}>
-          <p className={d.summaryText}>{line}</p>
-          <button type="button" className={c.small} aria-expanded={open} aria-label={open ? common.closeThing(title) : common.openThing(title)} onClick={onToggle}>
-            {open ? common.close : common.open}
+        {variant === "inner" ? (
+          <button type="button" className={s.innerToggle} aria-expanded={open} aria-label={label} onClick={onToggle}>
+            {text}
+            <svg className={s.chevron} data-open={open} width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M6 9l6 6 6-6" />
+            </svg>
           </button>
-        </div>
+        ) : (
+          <div className={d.summary}>
+            {text}
+            <button type="button" className={c.small} aria-expanded={open} aria-label={label} onClick={onToggle}>
+              {open ? common.close : common.open}
+            </button>
+          </div>
+        )}
       </Skeleton>
       {open && line !== undefined && <div className={c.fold}>{children}</div>}
     </Section>

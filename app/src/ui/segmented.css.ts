@@ -12,6 +12,9 @@ export const track = style({
   border: `${vars.size.hairline} solid ${vars.color.line}`,
 });
 
+/** Full width (P09): the segments share the row, and long words wrap inside a softer track. */
+export const full = style({ display: "flex", width: "100%", borderRadius: vars.radius.r3 });
+
 export const seg = style({
   minHeight: vars.size.chip,
   minWidth: vars.size.control,
@@ -36,5 +39,8 @@ export const seg = style({
       outline: `${vars.size.focus} solid ${vars.color.focus}`,
       outlineOffset: vars.size.focusGap,
     },
+    [`${full} &`]: { flex: "1 1 0", minWidth: 0, borderRadius: vars.radius.r2, padding: `${vars.space.s1} ${vars.space.s3}`, lineHeight: vars.type.small.line },
   },
+  // A finger needs a bigger target than a pointer (P09 review).
+  "@media": { "(pointer: coarse)": { minHeight: vars.size.control } },
 });

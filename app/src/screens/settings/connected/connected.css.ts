@@ -119,7 +119,10 @@ export const switchTrack = style({
     "&[aria-checked='true']": { background: vars.color.greenText },
     "&:focus-visible": focus,
     "&:disabled": { cursor: "progress" },
+    "&[aria-disabled='true']": { opacity: vars.opacity.disabled, cursor: "not-allowed" },
   },
+  // A finger needs a bigger target than a pointer (P09 review).
+  "@media": { "(pointer: coarse)": { height: vars.size.control, width: `calc(${vars.size.control} * 1.75)` } },
 });
 export const switchKnob = style({
   position: "absolute",
@@ -128,9 +131,18 @@ export const switchKnob = style({
   width: `calc(${vars.size.chip} - ${vars.size.hairline} * 2)`,
   height: `calc(${vars.size.chip} - ${vars.size.hairline} * 2)`,
   borderRadius: vars.radius.pill,
-  background: vars.color.fg,
+  // Off is a light knob on a grey track, so it never reads as on (a dark knob looked filled in light).
+  background: vars.color.s1,
+  boxShadow: vars.elevation.e1.shadow,
   transition: `transform ${vars.duration.tap} ${vars.curve.out}`,
   selectors: { [`${switchTrack}[aria-checked='true'] &`]: { transform: `translateX(calc(${vars.size.chip} * 0.75))`, background: vars.color.inkFg } },
+  "@media": {
+    "(pointer: coarse)": {
+      width: `calc(${vars.size.control} - ${vars.size.hairline} * 2)`,
+      height: `calc(${vars.size.control} - ${vars.size.hairline} * 2)`,
+      selectors: { [`${switchTrack}[aria-checked='true'] &`]: { transform: `translateX(calc(${vars.size.control} * 0.75))` } },
+    },
+  },
 });
 
 export const badge = style({

@@ -147,8 +147,13 @@ export function outcomeWords(o: Outcome): string | undefined {
 export interface ChangeOpts {
   /** The params hold a secret (P07): sent as a secure call and never kept for Ask again. */
   secure?: boolean;
-  /** Words for a refusal by its code, where Core's own message must not show (P09). */
+  /**
+   * Words for a refusal by its code, where Core's own message must not show (P09). A held change
+   * that fails after your OK is worded by it too (Core's event carries only its message).
+   */
   words?: (e: unknown) => string;
+  /** Called once a change ends: applied (at once or after your OK), refused, or the ask ended (P09). */
+  onEnd?: (o: Outcome) => void;
 }
 
 export interface Change<M extends MethodName> {
@@ -182,6 +187,18 @@ export function useChange<M extends MethodName>(method: M, reread: readonly Key[
   const client = useQueryClient();
   const [outcome, setOutcome] = useState<Outcome>({ kind: "idle" });
   const [result, setResult] = useState<ResultOf<M> | undefined>(undefined);
+  const worded = opts.words;
+  /** A held change that failed after your OK: Core's message, unless the caller words its own. */
+  const heldFailure = useCallback((coreWords: string): Outcome => ({ kind: "failed", why: worded ? worded(new CoreError("apply_failed", "")) : copy.notChanged(coreWords), code: "" }), [worded]);
+  const onEnd = useRef(opts.onEnd);
+  useEffect(() => {
+    onEnd.current = opts.onEnd;
+  }, [opts.onEnd]);
+  /** Says how a change ended, and tells the caller. */
+  const end = useCallback((o: Outcome) => {
+    setOutcome(o);
+    onEnd.current?.(o);
+  }, []);
   const last = useRef<ParamsOf<M> | undefined>(undefined);
   const keys = useRef(reread);
   useEffect(() => {
@@ -202,34 +219,34 @@ export function useChange<M extends MethodName>(method: M, reread: readonly Key[
       if (d.approval_id !== waitingId) return;
       if (e.event === "security.configuration_applied") {
         if (d.ok === true) {
-          setOutcome({ kind: "saved" });
+          end({ kind: "saved" });
           readAgain();
-        } else setOutcome({ kind: "failed", why: copy.notChanged(typeof d.error === "string" ? d.error : ""), code: "" });
+        } else end(heldFailure(typeof d.error === "string" ? d.error : ""));
         return;
       }
       if (e.event !== "approval.resolved") return;
       const decision = typeof d.decision === "string" ? d.decision.toLowerCase() : "";
       const applyError = typeof d.apply_error === "string" ? d.apply_error : "";
       if (decision.startsWith("allow") || decision.startsWith("approve")) {
-        if (applyError) setOutcome({ kind: "failed", why: copy.notChanged(applyError), code: "" });
+        if (applyError) end(heldFailure(applyError));
         else {
-          setOutcome({ kind: "saved" });
+          end({ kind: "saved" });
           readAgain();
         }
-      } else if (decision === "cancelled" || decision === "canceled") setOutcome({ kind: "withdrawn" });
-      else if (decision === "expired") setOutcome({ kind: "ranOut" });
-      else setOutcome({ kind: "saidNo" });
+      } else if (decision === "cancelled" || decision === "canceled") end({ kind: "withdrawn" });
+      else if (decision === "expired") end({ kind: "ranOut" });
+      else end({ kind: "saidNo" });
     });
-  }, [link, waitingId, readAgain]);
+  }, [link, waitingId, readAgain, end, heldFailure]);
 
   // Core erases an expired ask without an event.
   const startedAt = useRef(0);
   useEffect(() => {
     if (!waitingId) return;
-    const end = expiresAt ?? startedAt.current + holdMs;
-    const t = setTimeout(() => { setOutcome((o) => (o.kind === "waiting" && o.id === waitingId ? { kind: "ranOut" } : o)); }, Math.max(0, end - Date.now()));
+    const until = expiresAt ?? startedAt.current + holdMs;
+    const t = setTimeout(() => { end({ kind: "ranOut" }); }, Math.max(0, until - Date.now()));
     return () => { clearTimeout(t); };
-  }, [waitingId, expiresAt, holdMs]);
+  }, [waitingId, expiresAt, holdMs, end]);
 
   const run = useCallback(
     async (params: ParamsOf<M>): Promise<ResultOf<M> | undefined> => {
@@ -249,15 +266,15 @@ export function useChange<M extends MethodName>(method: M, reread: readonly Key[
           return r;
         }
         setResult(r);
-        setOutcome({ kind: "saved" });
+        end({ kind: "saved" });
         readAgain();
         return r;
       } catch (e) {
-        setOutcome({ kind: "failed", why: words(e), code: e instanceof CoreError ? e.code : "" });
+        end({ kind: "failed", why: words(e), code: e instanceof CoreError ? e.code : "" });
         return undefined;
       }
     },
-    [link, app, method, readAgain, secure, words],
+    [link, app, method, readAgain, secure, words, end],
   );
   const again = useCallback(() => {
     if (last.current !== undefined) void run(last.current);
