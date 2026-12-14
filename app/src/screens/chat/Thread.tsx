@@ -33,7 +33,7 @@ export interface ThreadProps {
   working: boolean;
   streaming: string;
   offers: readonly FileOffer[];
-  /** Each job card's Core job, by its call id (S07 `bindJobs`). */
+  /** Each job card's Core job, by its row key (S07 `bindJobs`). */
   jobIds: ReadonlyMap<string, string>;
   /** Approvals, questions, their ghosts and receipts (S06), after the rows. */
   cards: readonly ChatCard[];
@@ -185,7 +185,7 @@ function ItemView({ item, botName, sessionId, working, pending, onReply, jobIds,
         </div>
       );
     case "job":
-      return <JobCard item={item} jobId={jobIds.get(item.callId)} detail={detail} />;
+      return <JobCard item={item} jobId={jobIds.get(item.key)} detail={detail} />;
     case "card":
       return (
         <div className={s.meta}>

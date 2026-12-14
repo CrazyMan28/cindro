@@ -39,17 +39,18 @@ interface Props {
 export function JobCard({ item, jobId, detail }: Props) {
   const job = useJob(jobId);
   const reducedMotion = useReducedMotion();
-  const [since] = useState(() => sharedClock().now());
+  // From the call (Core logged it), so a card scrolled back into view or a reload never restarts the wait.
+  const [since] = useState(() => Math.min(item.at, sharedClock().now()));
   const state = job ? str(job.state) : "";
   const known = STATES.has(state) ? (state as State) : undefined;
   const ghost = known === undefined;
-  const expired = useGhostExpired(since, ghost && !item.failed);
-  const didntStart = ghost && (item.failed || expired);
+  const expired = useGhostExpired(since, ghost && !item.failed && !item.ended);
+  const didntStart = ghost && (item.failed || item.ended || expired);
   const title = str(job?.title) || item.title;
   const coding = item.coding || str(job?.agent) !== "";
   return (
     <m.article
-      layoutId={`job:${item.callId}`}
+      layoutId={`job:${item.key}`}
       className={s.job}
       aria-label={title || t.task}
       aria-busy={ghost && !didntStart}

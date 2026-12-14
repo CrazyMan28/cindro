@@ -59,6 +59,10 @@ export interface JobItem extends Base {
   failed: boolean;
   /** Core's words when it didn't start (its result text), if any. */
   reason: string | undefined;
+  /** Its turn ended with no result: Core never made the job. */
+  ended: boolean;
+  /** When Core logged the call (its clock, as the job's `created` is). */
+  at: number;
   /** It runs a coding agent on a laptop. */
   coding: boolean;
 }
@@ -149,6 +153,8 @@ export function allItems(rows: readonly Row[]): Item[] {
   const items: Item[] = [];
   const tools = new Map<string, ToolItem>();
   const jobs = new Map<string, JobItem>();
+  /** This turn's start_job calls still waiting for their result. */
+  let unsettled: JobItem[] = [];
   let thinking: ThinkingItem | undefined;
   for (const r of rows) {
     const ev = r.ev;
@@ -183,11 +189,16 @@ export function allItems(rows: readonly Row[]): Item[] {
         break;
       }
       case "tool_call": {
-        const callId = str(ev.call_id) ?? key;
+        // An empty id is no id: two calls must never share one.
+        const callId = str(ev.call_id) || key;
         if (ev.name === "start_job") {
           const args = typeof ev.args === "object" && ev.args !== null ? (ev.args as Obj) : {};
-          const j: JobItem = { type: "job", key, seq: r.seq, callId, title: str(args.title) ?? "", jobId: undefined, failed: false, reason: undefined, coding: typeof args.agent === "string" && args.agent !== "" };
+          const j: JobItem = {
+            type: "job", key, seq: r.seq, callId, title: str(args.title) ?? "", jobId: undefined, failed: false, reason: undefined, ended: false, at: r.ts,
+            coding: typeof args.agent === "string" && args.agent !== "",
+          };
           jobs.set(callId, j);
+          unsettled.push(j);
           items.push(j);
           break;
         }
@@ -200,6 +211,7 @@ export function allItems(rows: readonly Row[]): Item[] {
         const j = jobs.get(str(ev.call_id) ?? "");
         if (j) {
           settleJob(j, ev);
+          unsettled = unsettled.filter((u) => u !== j);
           break;
         }
         const t = tools.get(str(ev.call_id) ?? "");
@@ -225,6 +237,8 @@ export function allItems(rows: readonly Row[]): Item[] {
         break;
       case "final":
         thinking = undefined;
+        for (const u of unsettled) u.ended = true;
+        unsettled = [];
         if (ev.cancelled === true) items.push({ type: "stopped", key, seq: r.seq });
         break;
       default:

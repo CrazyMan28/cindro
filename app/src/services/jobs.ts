@@ -19,24 +19,39 @@ export const GHOST_WAIT_MS = 20_000;
 
 type Obj = Record<string, unknown>;
 
+/** A title as Core stores it: spaces collapsed, trimmed, at most 80 characters. */
+export const normTitle = (t: string): string => t.replace(/\s+/g, " ").trim().slice(0, 80);
+
+const num = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : undefined);
+
 /**
- * Each job card's job id. The call's result names it; before the result, the job Core announced
- * for this chat with the same title that no other card has, oldest first.
+ * Each job card's job id, by the card's row key. The call's result names it; before the result,
+ * the oldest job (by Core's `created`) of this chat with the same title that no other card has,
+ * and that Core made at or after the call (Core's clock on both sides). So a retry never takes
+ * the failed job of the call before it, and a new call never takes an older job whose own call
+ * is paged out.
  */
 export function bindJobs(items: readonly JobItem[], jobs: Readonly<Record<string, Job>>, sid: string | undefined): Map<string, string> {
   const out = new Map<string, string>();
   const taken = new Set<string>();
   for (const i of items) {
     if (i.jobId === undefined) continue;
-    out.set(i.callId, i.jobId);
+    out.set(i.key, i.jobId);
     taken.add(i.jobId);
   }
-  const mine = Object.values(jobs).filter((j) => j.session_id === sid).sort((a, b) => a.since - b.since || a.seenAt - b.seenAt);
+  const created = (j: Job) => num(j.created) ?? j.since;
+  const mine = Object.values(jobs).filter((j) => j.session_id === sid).sort((a, b) => created(a) - created(b) || a.seenAt - b.seenAt);
   for (const i of items) {
     if (i.jobId !== undefined || i.failed) continue;
-    const j = mine.find((x) => x.title === i.title && !taken.has(x.id));
+    const title = normTitle(i.title);
+    const j = mine.find((x) => {
+      if (taken.has(x.id) || normTitle(x.title) !== title) return false;
+      const made = num(x.created);
+      const ended = num(x.ended);
+      return (made === undefined || made >= i.at) && (ended === undefined || ended >= i.at);
+    });
     if (!j) continue;
-    out.set(i.callId, j.id);
+    out.set(i.key, j.id);
     taken.add(j.id);
   }
   return out;
