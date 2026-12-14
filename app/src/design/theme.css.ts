@@ -3,7 +3,7 @@
  * Components style with `style({ background: vars.color.s2 })`.
  */
 import { createGlobalThemeContract } from "@vanilla-extract/css";
-import { tokens } from "./tokens";
+import { type DurationToken, tokens } from "./tokens";
 
 const kebab = (k: string) => k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
 const map = <T extends object>(o: T, name: (k: string) => string) =>
@@ -18,23 +18,33 @@ const typeVars = Object.fromEntries(
       weight: `type-${kebab(t)}-weight`,
       tracking: `type-${kebab(t)}-tracking`,
       line: `type-${kebab(t)}-line`,
+      /** uppercase for caps styles (label), else none. */
+      transform: `type-${kebab(t)}-transform`,
+      /** tabular-nums for tabular styles (timer), else normal. */
+      numeric: `type-${kebab(t)}-numeric`,
     },
   ]),
-) as { [K in keyof typeof tokens.type]: { family: string; size: string; weight: string; tracking: string; line: string } };
+) as {
+  [K in keyof typeof tokens.type]: {
+    family: string;
+    size: string;
+    weight: string;
+    tracking: string;
+    line: string;
+    transform: string;
+    numeric: string;
+  };
+};
 
 const levels = ["e0", "e1", "e2", "e3", "e4", "glass"] as const;
 const elevationVars = Object.fromEntries(
   levels.map((l) => [l, { bg: `${l}-bg`, border: `${l}-border`, shadow: `${l}-shadow` }]),
 ) as { [K in (typeof levels)[number]]: { bg: string; border: string; shadow: string } };
 
-type Motion = typeof tokens.motion;
-type DurationKey = { [K in keyof Motion]: Motion[K] extends number ? K : never }[keyof Motion];
-// Only scalars of 100 or more are durations in tokens.css (the rest are scales and offsets).
-const durationVars = Object.fromEntries(
-  Object.entries(tokens.motion)
-    .filter(([, v]) => typeof v === "number" && v >= 100)
-    .map(([k]) => [k, `dur-${kebab(k)}`]),
-) as { [K in DurationKey]: string };
+// Exactly the durations tokens.json names (the generator writes one --dur-* for each).
+const durationVars = Object.fromEntries(tokens.durations.map((k) => [k, `dur-${kebab(k)}`])) as {
+  [K in DurationToken]: string;
+};
 
 export const vars = createGlobalThemeContract({
   color: map(tokens.color, kebab),
@@ -46,6 +56,9 @@ export const vars = createGlobalThemeContract({
   font: { sans: "font-sans", serif: "font-serif", mono: "font-mono", sizeBase: "font-size-base", lineHeight: "line-height", weightBold: "font-weight-bold" },
   radius: map(tokens.radius, (k) => `radius-${kebab(k)}`),
   space: map(tokens.space, (k) => `space-${kebab(k)}`),
+  size: map(tokens.size, (k) => `size-${kebab(k)}`),
+  opacity: map(tokens.opacity, (k) => `opacity-${kebab(k)}`),
+  weight: map(tokens.weight, (k) => `weight-${kebab(k)}`),
   type: typeVars,
   curve: { ease: "ease", out: "out", soft: "soft" },
   pressScale: "press-scale",

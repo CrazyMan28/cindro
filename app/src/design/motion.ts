@@ -3,18 +3,18 @@
  * curves or springs; they use these names: tap, fade, card, big, land, and stagger().
  * Timers that are not motion (a debounce, a native push) use wait() over the timing tokens.
  */
-import { type MotionToken, type SpringToken, type TimingToken, tokens } from "./tokens";
+import { type DurationToken, type SpringToken, type TimingToken, tokens } from "./tokens";
 
 type Curve = readonly [number, number, number, number];
 type Motion = typeof tokens.motion;
-type DurationKey = { [K in MotionToken]: Motion[K] extends number ? K : never }[MotionToken];
 
-export const durations = Object.fromEntries(
-  Object.entries(tokens.motion).filter(([, v]) => typeof v === "number"),
-) as { readonly [K in DurationKey]: Motion[K] };
+/** Exactly the durations tokens.json names, in ms. Counts and scales (staggerMax, pressScale) are not here. */
+export const durations = Object.fromEntries(tokens.durations.map((k) => [k, tokens.motion[k]])) as {
+  readonly [K in DurationToken]: Motion[K];
+};
 
-export const ms = (name: DurationKey): number => durations[name];
-export const seconds = (name: DurationKey): number => durations[name] / 1000;
+export const ms = (name: DurationToken): number => durations[name];
+export const seconds = (name: DurationToken): number => durations[name] / 1000;
 
 export interface SpringTransition {
   type: "spring";
@@ -48,12 +48,12 @@ export const motion = {
   land: springs.land,
 } as const satisfies Record<string, Transition>;
 
-/** Delay for the i-th item of a list on first appearance: 40 ms each, capped at 8 items. */
+/** Delay for the i-th item of a list on first appearance: 40 ms each for the first 8 items; the rest arrive with the 8th. */
 export const stagger = (i: number): number =>
-  (Math.min(Math.max(i, 0), ms("staggerMax")) * ms("stagger")) / 1000;
+  (Math.min(Math.max(i, 0), tokens.motion.staggerMax - 1) * ms("stagger")) / 1000;
 
-/** Reduced motion turns every move into a fade. Pass the current preference. */
-export const reduced = (t: Transition, prefersReduced = true): Transition => (prefersReduced ? motion.fade : t);
+/** Reduced motion turns every move into a fade. The caller passes the current preference. */
+export const reduced = (t: Transition, prefersReduced: boolean): Transition => (prefersReduced ? motion.fade : t);
 
 /** A non-motion delay in ms, for setTimeout: debounce, nativePush, clockHidden, stillWorking. */
 export const wait = (name: TimingToken): number => tokens.timing[name];

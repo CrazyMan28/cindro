@@ -121,6 +121,9 @@ the build order (milestones → epics → issues) is [`docs/redesign/IMPLEMENTAT
   its `state` as input (daemon `session.list` `face_state` from core `BotFaceState`, plus offline/listening/talking
   that only the client knows) and never invents one. `cindro-sidebar --page faces` opens the face gallery;
   `--reduced-motion` or `CINDRO_REDUCED_MOTION=1` stops loops and tricks. `AgentPointer.qml` replaced `GlowCursor`.
+  The new React app (`app/src/face/`, PLAN F03) is a third renderer of the same spec and fixtures. That is the one
+  exception to the app's Rule 0 (its look never comes from root `design/`): the face spec is a Core behaviour
+  contract with no colour values or fonts, and the app's face colours are its own tokens (`app/docs/DESIGN.md`).
 - **Qt 6.8 desktop gotchas from E01:** a `layer.effect: MultiEffect` inside a singleton's inline component (the old
   `Widgets.qml` glows) segfaults at creation — don't put effects there. Qt 6.8 can't select weights from a variable
   application font, so `desktop/fonts/` ships fixed-weight Geist files (`make_static_fonts.py`). A new `.js` in
@@ -136,6 +139,11 @@ the build order (milestones → epics → issues) is [`docs/redesign/IMPLEMENTAT
 
 - Run **all** Python/builds with `env -u PYTHONPATH` — a user `PYTHONPATH` leaks system PIL and breaks
   the venv.
+- In `linux-ci.yml`, a smoke that starts a scoped worker or a sandboxed hook (bubblewrap) runs as
+  `runuser -u cindro-test -- env -u PYTHONPATH python3 …`, never as container root. Root there has no
+  CAP_SYS_ADMIN, so `PluginSandbox::bwrapAvailable()` fails. A worker then fails closed with
+  "bubblewrap is required to launch a scoped server worker" and never asks for approval. A hook is
+  skipped: "no hook sandbox available".
 - **Never** broad-kill `foot` / `sway` / `kwin` / a running `cindro-sidebar`/`jarvisd`. Stop by
   PID or systemd unit only.
 - Secrets live in `~/.config/jarvis/` (0600) — `admin/admin_token` (dir 0700), `control_token`

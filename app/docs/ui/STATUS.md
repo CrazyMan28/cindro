@@ -14,7 +14,10 @@ workflow or doc, check this list. Reuse; never regenerate.**
 | **Architecture and protocol** | `app/docs/ARCHITECTURE.md` | Earlier workflow |
 | **Ripping out QML and Compose**: already planned as PLAN.md **M7 (R01–R04)**, gated on parity (V01). **The owner waived the sign-off (2026-12-13): delete it from main when M7 comes; the old code stays on old branches.** | `app/docs/PLAN.md` §4 M7, §5 | Earlier workflow |
 | **F01 scaffold**: React root, Tauri shell with `--selftest`, Android project, CI | `app/`, `.github/workflows/app-ci.yml` | Done, reviewed |
-| **F02 tokens and primitives**: tokens, theme, motion, contrast, and 13 primitives (Button, HoldButton, CommitButton, Skeleton, EmptyState, ErrorState, CopyButton, IntentChip, ReceiptPill, Toggle3, AskCindro, NextLane, HostOnlyNote) plus the gallery, with tests | `app/src/design`, `app/src/ui`, `app/src/gallery` | Done (placeholder values; re-skin to B+ only) |
+| **F02 tokens and primitives**: the app's own B+ tokens and generator (`app/design/`), theme, motion (MOTION.md §2), contrast, bundled fonts, and 13 primitives (Button, HoldButton, CommitButton, Skeleton, EmptyState, ErrorState, CopyButton, IntentChip, ReceiptPill, Toggle3, AskCindro, NextLane, HostOnlyNote) plus the gallery, with tests | `app/design`, `app/src/design`, `app/src/ui`, `app/src/gallery` | **Done (B+)**, branch `app/F02-bplus` |
+| **F11 desktop bootstrap**: the launch flag parser (QCommandLineParser parity, `--help`, Qt-only flags ignored), one instance per user and per product (Linux socket + 0600 `flock`, Windows mutex + user-only pipe; wire-compatible with the Qt shell; `cindro-preview` for the Preview), commands queued until the UI calls `instance_ready`, `launch_flags` + `instance://command` (toggle carries `shown`), `--hotkey` saved to `hotkey.json`, `--selftest` printing `core=connected|unreachable` (live against jarvisd in app-contract), the link retrying until the admin key appears; live double launch and relaunch in app-rust on Linux (xvfb) and Windows | `app/src-tauri/src/desktop`, `app/src-tauri/src/lib.rs`, `app/src/native/`, branch `claude/app-f11-desktop-boot` | Done; review fixes landed. Left for other units: `--shot` (N09), `--sync-once`/`--pair-once` (N06) exit 64 until then; registering the saved hotkey (N02). Windows code is checked here only by a cross-target clippy; its live test runs in CI |
+| **F03 face renderer**: the living bot face from the shared face spec. It has 7 bodies, 13 states, 7 personalities and 17 tricks. It shows Core's `face_state`; the client adds only offline, listening and talking. Loops and tricks are Web Animations on the compositor, with no per-frame React. It also has blinks, glances, pointer tracking, hover and press, and taps. It holds a still pose under reduced motion, under 22 px and when offline. The fixtures match within 1e-3 in Vitest and in the browser, and ten idle faces run at 60 fps. The live test is in F04's contract file (PLAN.md F03). Hooks for later units: `FaceHandle.play` and `blink`. The wake, glow and born animations are not F03 (PLAN.md F03, "Not in F03") | `app/src/face/`, `app/tests/e2e/face*.spec.ts`, the gallery's Face stories, face tokens in `app/design/tokens.json` | **Done**, branch `app/F03-face` (pushed as `claude/app-f03-face`) |
+| **F04 Contract A link**: CoreLink with WsLink, FakeLink and TauriLink on one conformance suite; the Rust ControlConn and app-wide Link (reconnect loop, window refcount, ping handshake); config resolution; error copy; the method inventory; the live jarvisd harness and contract tests | `app/src/protocol`, `app/src-tauri/src/{config.rs,link/}`, `app/tests/contract`, branch `claude/app-f04-link` | Done, in review |
 | **F00 looks**: five clickable prototypes; the owner picked B+ | `app/docs/looks/sim/`, artifacts | Done |
 | **Setup mockups** | `app/docs/reference/firstrun-mockup/` | Done |
 | **Owner decisions**: B+, the four rules, the new map, motion, setup | `app/docs/ui/BRIEF.md`, `MOTION.md`, `SETUP-CHAT.md` | Done |
@@ -22,8 +25,27 @@ workflow or doc, check this list. Reuse; never regenerate.**
 
 ## What the new decisions change in PLAN.md (small edits, not a rewrite)
 
-- **F02:** swap the placeholder token values for B+ (`looks/b/look.css`), and the motion values for
-  MOTION.md §2. The primitives stay; only their skin changes.
+- **F02:** done. The token values are B+ (`looks/sim/looks/b/look.css`) and the motion values
+  MOTION.md §2. The primitives stayed; only their skin changed.
+- **Rule 0, exactly:** the app's look (tokens, fonts, generator) never comes from the repo-root
+  `design/` folder (a unit test checks it). **The one exception** is the shared face spec
+  (`design/face-spec.json`, `face-fixtures.json`). It is a Core behaviour contract shared by
+  Android, QML and the app (Core's `face_state` follows it), and F03 reads it on purpose. It holds
+  no colour values, fonts or UI tokens, and every face colour comes from the app's tokens, so it
+  is not a look leak (DESIGN.md Rule 0).
+- **The shared face spec changed in F03** (`design/face-spec.json`; every copy regenerated):
+  - `stateDecor` orbits (working, using_tool) are now cartesian `[cx, cy, r]` points on a
+    50-unit circle about `center` [50, 52]. They were the prototype's `[radius, deg, r]`, which
+    every renderer misread, so using_tool's second satellite drew far outside the face.
+  - The badges have glyphs: blocked `?`, alert `!`, approval `!`.
+  - New size floors and decor edge: `timers.minDecorSizePx` 32 (busy decor only at 32 px and
+    up), `details.badgeMinPx` 40 (a badge never smaller than on a 40 px face), `details.badgeGlyph`,
+    and `details.edge` (a thin ink edge on decor).
+  - The Android copy (`android/app/src/main/assets/face-spec.json`) and `desktop/qml/FaceSpec.js`
+    were regenerated. Android `versionCode` was bumped to 109.
+  - Known and left alone: QML `BotFace.qml` still rotates the orbit about (50, 50), not the
+    spec's `center` [50, 52], so its orbit is 2 units off-centre. It is a small error, and QML
+    is deleted in M7.
 - **S12 Settings shell and P01–P09 Settings pages:** replaced by the Cindro sheet (You, Connected,
   Safety, About) and the bot page (BRIEF §3). The features stay the same; the inventory says
   where each one goes.
@@ -40,5 +62,6 @@ workflow or doc, check this list. Reuse; never regenerate.**
 
 ## Next real work
 
-PLAN.md order, from where it stopped: re-skin F02 to B+, then F03 onward. Each unit is TDD, with
-its own PR, merged when green. CI runs in the background.
+PLAN.md order, from where it stopped: F02 (B+) and F03 (face) are done; **F04** (Contract A
+link) is in review; next F05 onward. Each unit is TDD, with its own PR, merged when green. CI
+runs in the background.

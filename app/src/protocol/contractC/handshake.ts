@@ -53,11 +53,17 @@ export async function deviceIdFor(publicKey: Uint8Array): Promise<string> {
     .slice(0, 16);
 }
 
-/** A signer for a raw 32-byte seed (tests and the dev link; the apps sign in Rust). */
+/**
+ * A signer for a raw 32-byte seed (tests and the dev link; the apps sign in Rust). The key is
+ * imported once as extractable only to read its public half, then again as non-extractable
+ * for signing, so the signer holds nothing the seed can be exported back from.
+ */
 export async function signerFromSeed(seed: Uint8Array): Promise<Signer> {
-  const key = await crypto.subtle.importKey("pkcs8", concat(PKCS8_ED25519, seed), ED25519, true, ["sign"]);
-  const { x } = await crypto.subtle.exportKey("jwk", key);
+  const pkcs8 = concat(PKCS8_ED25519, seed);
+  const { x } = await crypto.subtle.exportKey("jwk", await crypto.subtle.importKey("pkcs8", pkcs8, ED25519, true, ["sign"]));
   if (!x) throw new Error("Ed25519 key without a public part");
+  const key = await crypto.subtle.importKey("pkcs8", pkcs8, ED25519, false, ["sign"]);
+  pkcs8.fill(0);
   return {
     publicKey: unb64url(x),
     sign: async (m) => new Uint8Array(await crypto.subtle.sign(ED25519, key, own(m))),
@@ -112,8 +118,76 @@ export async function verifyServer(frame: Readonly<Record<string, unknown>>, pin
   }
 }
 
+/**
+ * Checks the server proof against the key the server presents, whatever was pinned. A phone
+ * that accepts a changed key with a warning still needs this: the server must hold the key it
+ * shows, or the connection is refused (`bad_server_sig`).
+ */
+export async function verifyPresented(frame: Readonly<Record<string, unknown>>, clientNonce: Uint8Array): Promise<boolean> {
+  const { challenge, server_sig: sig, server_pk: pk } = frame;
+  if (typeof challenge !== "string" || typeof sig !== "string" || typeof pk !== "string") return false;
+  try {
+    return await verifyEd25519(unb64(pk), concat(utf8(SERVER_AUTH), clientNonce, unb64(challenge)), unb64(sig));
+  } catch {
+    return false;
+  }
+}
+
 /** A desktop client refuses a server that changed key; a phone warns (FEATURES C.reconnect-auth). */
 export const fpMismatchAction = (role: Role): "blocked" | "warn" => (role === "client" ? "blocked" : "warn");
+
+/** A decoded `jarvis://pair?host=<host:port>&code=<code>&fp=<fp>` QR (core PairingManager). */
+export interface PairPayload {
+  host: string;
+  code: string;
+  /** The server fp: the trust anchor at pairing. `null` when the QR has none. */
+  fp: string | null;
+}
+
+/** Parses the QR text `devices.pair_start` returns as `payload` (like Android's PairPayload). */
+export function parsePairPayload(raw: string): PairPayload | null {
+  const t = raw.trim();
+  if (!t.toLowerCase().startsWith("jarvis://pair")) return null;
+  const q = t.indexOf("?");
+  if (q < 0) return null;
+  let params: URLSearchParams;
+  try {
+    params = new URLSearchParams(t.slice(q + 1).split("#")[0]);
+  } catch {
+    return null;
+  }
+  const field = (k: string) => {
+    const value = params.get(k)?.trim();
+    return value ? value : null;
+  };
+  const [host, code] = [field("host"), field("code")];
+  return host && code ? { host, code, fp: field("fp") } : null;
+}
+
+export type PairResult =
+  | { ok: true; pin: Pin; deviceId: string; fpWarning: boolean }
+  | { ok: false; reason: "fp_mismatch" | "protocol" };
+
+/**
+ * Checks a pairing ack against the QR fp (`expectedFp`), the trust anchor: the ack is
+ * plaintext, so its own fp is never trusted over the QR. A client refuses a mismatch; a phone
+ * keeps the QR pin and is warned (Android PairingViewModel). No QR fp (a code typed by hand)
+ * means trust on first use, but the ack's fp must still be its key's.
+ */
+export async function acceptPairAck(ack: Readonly<Record<string, unknown>>, opts: { expectedFp: string | null; role: Role }): Promise<PairResult> {
+  const { paired, fp, server_pk: serverPk, device_id: deviceId } = ack;
+  if (paired !== true || typeof fp !== "string" || typeof serverPk !== "string" || typeof deviceId !== "string") return { ok: false, reason: "protocol" };
+  let keyFp: string;
+  try {
+    keyFp = await deviceIdFor(unb64(serverPk));
+  } catch {
+    return { ok: false, reason: "protocol" };
+  }
+  const anchor = opts.expectedFp ?? fp;
+  const agrees = fp === anchor && keyFp === anchor;
+  if (!agrees && fpMismatchAction(opts.role) === "blocked") return { ok: false, reason: "fp_mismatch" };
+  return { ok: true, pin: { fp: anchor, serverPk }, deviceId, fpWarning: !agrees };
+}
 
 export interface CloseKind {
   /** Do not reconnect: the user must act (re-pair, turn the device back on). */
@@ -122,9 +196,17 @@ export interface CloseKind {
   wipePreviews: boolean;
 }
 
-/** Close reasons from DeviceServer (closeDeviceSockets and the handshake). */
-const WIPING_CLOSES = new Set(["device revoked", "device stopped by a kill switch", "not paired", "bad signature"]);
-const TERMINAL_CLOSES = new Set([...WIPING_CLOSES, "bad pair code", "bad pubkey", "provider protocol required"]);
+/**
+ * Close reasons from DeviceServer (closeDeviceSockets and the handshake). Core closes every
+ * device socket with 1008, missed heartbeats too, so only the reason decides.
+ * - Revoked, not paired, bad signature: terminal, and launcher previews are wiped.
+ * - Kill switch: previews are wiped, but the device stays paired (E11.02) and retries, like Android.
+ * - "the same machine came online as another OS" (E04.09): terminal, so two apps on one machine
+ *   with different identities never kick each other in a loop.
+ */
+const TERMINAL_WIPING_CLOSES = ["device revoked", "not paired", "bad signature"];
+const WIPING_CLOSES = new Set([...TERMINAL_WIPING_CLOSES, "device stopped by a kill switch"]);
+const TERMINAL_CLOSES = new Set([...TERMINAL_WIPING_CLOSES, "bad pair code", "bad pubkey", "provider protocol required", "the same machine came online as another OS"]);
 const WIPING_ERRORS = new Set(["not_paired", "bad_signature"]);
 const TERMINAL_ERRORS = new Set([...WIPING_ERRORS, "bad_pair_code", "bad_pubkey"]);
 

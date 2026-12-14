@@ -1,7 +1,14 @@
 import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import { ui } from "../copy/strings";
 import { ms } from "../design/motion";
+import { prefersReducedMotion } from "../design/reducedMotion";
+import { sharedClock } from "../store/clock";
 import * as s from "./ui.css";
+
+/** The reduced-motion countdown shows tenths of a second. */
+const COUNTDOWN_STEP_MS = 100;
+/** Rounded to the shown tenth, so a frame that changes nothing on screen re-renders nothing. */
+const toStep = (msLeft: number) => Math.round(msLeft / COUNTDOWN_STEP_MS) * COUNTDOWN_STEP_MS;
 
 export interface HoldButtonProps {
   onHold: () => void;
@@ -14,19 +21,38 @@ export interface HoldButtonProps {
 export function HoldButton({ onHold, holdMs = ms("hold"), children }: HoldButtonProps) {
   const id = useId();
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const tick = useRef<(() => void) | null>(null);
   const [holding, setHolding] = useState(false);
+  /** Ms left, shown only under reduced motion (DESIGN §7.5); null otherwise. */
+  const [left, setLeft] = useState<number | null>(null);
+
+  const stopTick = () => {
+    tick.current?.();
+    tick.current = null;
+    setLeft(null);
+  };
 
   const cancel = useCallback(() => {
     if (timer.current) clearTimeout(timer.current);
     timer.current = null;
+    stopTick();
     setHolding(false);
   }, []);
 
   const start = useCallback(() => {
     if (timer.current) return;
     setHolding(true);
+    if (prefersReducedMotion()) {
+      const clock = sharedClock();
+      const startedAt = clock.now();
+      setLeft(holdMs);
+      tick.current = clock.subscribe((now) => {
+        setLeft(toStep(Math.max(0, holdMs - (now - startedAt))));
+      });
+    }
     timer.current = setTimeout(() => {
       timer.current = null;
+      stopTick();
       setHolding(false);
       onHold();
     }, holdMs);
@@ -61,6 +87,7 @@ export function HoldButton({ onHold, holdMs = ms("hold"), children }: HoldButton
         <circle cx="18" cy="18" r="15.9" pathLength={100} />
       </svg>
       {children}
+      {left !== null && <span className={s.holdCount}>{ui.holdCountdown((left / 1000).toFixed(1))}</span>}
       <span id={id} className={s.srOnly}>
         {ui.holdToConfirm}
       </span>

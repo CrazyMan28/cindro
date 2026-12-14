@@ -79,6 +79,26 @@ namespace jarvis {
 
 namespace {
 
+// How long a refused control socket may take to answer our close frame before
+// its TCP connection is aborted.
+constexpr int kRefusedSocketGraceMs = 500;
+
+// Refuses a control socket: sends the close frame, then really ends the TCP
+// connection. close() only queues the close; the old close() + deleteLater()
+// left the TCP connection up until jarvisd exited, so a browser-style client
+// (Node's undici, Chromium) sat in CLOSING and never learnt it was refused.
+// The socket is deleted once it disconnects, or aborted after a short grace
+// when the peer never answers the close.
+void refuseSocket(QWebSocket *client, QWebSocketProtocol::CloseCode code, const QString &reason)
+{
+    QObject::connect(client, &QWebSocket::disconnected, client, &QObject::deleteLater);
+    client->close(code, reason);
+    QTimer::singleShot(kRefusedSocketGraceMs, client, [client] {
+        client->abort();
+        client->deleteLater();
+    });
+}
+
 constexpr int kJudgeTimeoutMs = 25000;
 constexpr int kJudgeFailureBackoffMs = 30000;
 constexpr int kJudgeAllowCacheMs = 5 * 60 * 1000;
@@ -725,9 +745,8 @@ void ControlServer::onNewConnection()
         const QHostAddress peer = client->peerAddress();
         if (peer != QHostAddress(QHostAddress::LocalHost) &&
             peer != QHostAddress(QHostAddress::LocalHostIPv6)) {
-            client->close(QWebSocketProtocol::CloseCodePolicyViolated,
-                          QStringLiteral("loopback only"));
-            client->deleteLater();
+            refuseSocket(client, QWebSocketProtocol::CloseCodePolicyViolated,
+                         QStringLiteral("loopback only"));
             continue;
         }
 
@@ -771,9 +790,8 @@ void ControlServer::onNewConnection()
         const bool isAdmin = ControlTokens::equals(token, m_controlToken);
         const bool isEngine = !isAdmin && ControlTokens::equals(token, m_engineToken);
         if (url.path() != QStringLiteral("/control/ws") || (!isAdmin && !isEngine)) {
-            client->close(QWebSocketProtocol::CloseCodePolicyViolated,
-                          QStringLiteral("unauthorized"));
-            client->deleteLater();
+            refuseSocket(client, QWebSocketProtocol::CloseCodePolicyViolated,
+                         QStringLiteral("unauthorized"));
             continue;
         }
         if (isAdmin)
@@ -3526,6 +3544,8 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
             opts.effort = profile->effort;
         }
         opts.systemPrompt = memorySystemBlock();
+        // Live app tests point sessions at a local mock model (loopback only; see ApiBrain).
+        opts.baseUrl = ApiBrain::loopbackBaseUrlOverride(qEnvironmentVariable("JARVIS_API_BASE_URL"));
         // Resolve a key (or pool of keys — jarvis#76 item 5) for the model's
         // provider from secrets.json. Ollama needs none; every other provider
         // family (incl. gemini/xai/deepseek — jarvis#76 item 11) reads its own

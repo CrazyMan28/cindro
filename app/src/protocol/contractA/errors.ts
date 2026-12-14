@@ -8,11 +8,16 @@ export type FixAction =
   | "refresh"
   | "confirm"
   | "recovery_pin.set"
-  | "emergency.resume";
+  | "emergency.resume"
+  | "go_back"
+  | "open_settings"
+  | "pair_again";
 
+/** What happened, why, and the one fix (DESIGN §5; `ErrorState` takes these). */
 export interface ErrorCopy {
-  title: string;
-  fix?: { label: string; action: FixAction };
+  what: string;
+  why: string;
+  fix: { label: string; action: FixAction };
 }
 
 /** Every code Core sends (FEATURES X3). */
@@ -23,8 +28,17 @@ export const KNOWN_CODES = [
 ] as const;
 export type KnownCode = (typeof KNOWN_CODES)[number];
 
-const ACTIONS: Partial<Record<keyof typeof words, FixAction>> = {
+const ACTIONS: Record<keyof typeof words, FixAction> = {
   forbidden: "repair_admin_key",
+  forbidden_client: "go_back",
+  bad_request: "go_back",
+  not_found: "go_back",
+  no_session: "go_back",
+  in_progress: "retry",
+  locked_out: "retry",
+  channel_not_allowed: "open_settings",
+  no_token: "repair_admin_key",
+  no_admin_key: "repair_admin_key",
   unknown_method: "update_core",
   unavailable: "retry",
   stale: "refresh",
@@ -32,6 +46,11 @@ const ACTIONS: Partial<Record<keyof typeof words, FixAction>> = {
   bad_proof: "confirm",
   bad_pin: "confirm",
   not_confirmed: "confirm",
+  fp_mismatch: "pair_again",
+  bad_server_sig: "pair_again",
+  no_server_proof: "pair_again",
+  not_paired: "pair_again",
+  bad_signature: "pair_again",
   independent_authorization_required: "recovery_pin.set",
   emergency_stop: "emergency.resume",
   timeout: "retry",
@@ -41,11 +60,20 @@ const ACTIONS: Partial<Record<keyof typeof words, FixAction>> = {
 
 const isWord = (code: string): code is keyof typeof words => Object.hasOwn(words, code);
 
-export function errorCopy(code: string): ErrorCopy {
-  const key = isWord(code) ? code : "unknown";
-  const w: { title: string; fix?: string } = words[key];
-  const action = ACTIONS[key];
-  return w.fix && action ? { title: w.title, fix: { label: w.fix, action } } : { title: w.title };
+/** Who a link speaks as: the admin app (Contract A) or a paired device (Contract C). */
+export type LinkRole = "admin" | "client" | "phone";
+
+export interface CopyOpts {
+  /** Who is asking: `forbidden` means a missing admin key only for the admin app. */
+  role?: LinkRole;
+}
+
+export function errorCopy(code: string, opts: CopyOpts = {}): ErrorCopy {
+  const remote = opts.role === "client" || opts.role === "phone";
+  const named = code === "forbidden" && remote ? "forbidden_client" : code;
+  const key = isWord(named) ? named : "unknown";
+  const w: { what: string; why: string; fix: string } = words[key];
+  return { what: w.what, why: w.why, fix: { label: w.fix, action: ACTIONS[key] } };
 }
 
 /** An error reply from Core: `{code, message}` plus the plain words to show. */
@@ -55,14 +83,15 @@ export class CoreError extends Error {
   constructor(
     readonly code: string,
     message: string,
+    opts: CopyOpts = {},
   ) {
     super(message);
-    this.copy = errorCopy(code);
+    this.copy = errorCopy(code, opts);
   }
 }
 
-export function toCoreError(e: { code: string; message: string }): CoreError {
-  return new CoreError(e.code, e.message);
+export function toCoreError(e: { code: string; message: string }, opts: CopyOpts = {}): CoreError {
+  return new CoreError(e.code, e.message, opts);
 }
 
 /** Core did not answer in time. A late answer still reaches the diagnostics log. */

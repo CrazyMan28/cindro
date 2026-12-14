@@ -13,7 +13,6 @@ the Linux + Windows desktop app (QML) and Android (Compose). web/, tui/ and cli/
   android/app/src/main/assets/face-spec.json              face spec for Compose
   android/app/src/main/java/com/cindro/app/ui/design/CindroIconPaths.kt  line-icon paths from
                                                           desktop/qml/Icons.js for Compose
-
 """
 from __future__ import annotations
 

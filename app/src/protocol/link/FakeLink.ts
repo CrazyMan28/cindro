@@ -3,7 +3,8 @@
  * emits events; FakeLink talks to it in-process. tests/contract/fakeDaemon and fakeTauri put the
  * same FakeCore behind a real WebSocket and a fake Tauri IPC, so one script drives all links.
  */
-import { OfflineError, toCoreError } from "../contractA/errors";
+import { controlBackoff } from "../backoff";
+import { CoreError, OfflineError, toCoreError } from "../contractA/errors";
 import { BaseLink, type CoreEvent, type Params } from "./CoreLink";
 
 export type Reply = { ok: true; result: unknown } | { ok: false; error: { code: string; message: string } };
@@ -33,6 +34,15 @@ export class FakeCore {
   private readonly parked = new Map<string, ((r: Reply) => void)[]>();
   private readonly eventFns = new Set<(e: CoreEvent) => void>();
   private readonly dropFns = new Set<() => void>();
+  private refused = false;
+
+  /** While on, every link is refused as if its key were wrong (close 1008 "unauthorized"). */
+  refuseKeys(on = true) {
+    this.refused = on;
+  }
+  get refusing(): boolean {
+    return this.refused;
+  }
 
   /** Scripts a method. Return a result, `{error: {code, message}}`, or `core.defer()`. */
   handle(method: string, fn: Handler) {
@@ -79,6 +89,7 @@ export class FakeCore {
 export class FakeLink extends BaseLink {
   private offs: (() => void)[] = [];
   private readonly pending = new Set<(e: Error) => void>();
+  private retryTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(private readonly core: FakeCore) {
     super();
@@ -86,20 +97,40 @@ export class FakeLink extends BaseLink {
 
   connect(): Promise<void> {
     if (this.state === "connected") return Promise.resolve();
+    this.cancelRetry();
+    if (this.core.refusing) {
+      this.setState("no_token");
+      return Promise.reject(new CoreError("no_token", "Cindro Core refused the key"));
+    }
     this.offs = [
       this.core.subscribe((e) => { this.emitEvent(e); }),
       this.core.onDrop(() => {
         this.detach();
+        const ms = controlBackoff(0, Math.random);
+        this.setRetry(1, Date.now() + ms);
+        this.retryTimer = setTimeout(() => { this.connect().catch(() => undefined); }, ms);
         this.setState("offline");
       }),
     ];
+    this.setRetry(0, undefined);
     this.setState("connected");
     return Promise.resolve();
   }
 
+  retryNow(): Promise<void> {
+    return this.connect();
+  }
+
   close() {
+    this.cancelRetry();
+    this.setRetry(0, undefined);
     this.detach();
     this.setState("idle");
+  }
+
+  private cancelRetry() {
+    clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
   }
 
   private detach() {

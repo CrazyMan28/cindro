@@ -3,7 +3,8 @@
  * known Core gap in docs/FEATURES.md. This reads Core's dispatch chains straight from the C++.
  */
 import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const DISPATCH = /\b(?:m|method|req\.method)\s*==\s*QStringLiteral\("([a-z0-9_.]+)"\)/g;
 
@@ -38,4 +39,27 @@ const covered = (name: string, gaps: Set<string>) =>
 /** App method names that Core does not handle and FEATURES.md does not list as a gap. */
 export function checkRegistry(names: readonly string[], core: Set<string>, gaps: Set<string>): string[] {
   return names.filter((n) => !core.has(n) && !covered(n, gaps));
+}
+
+/**
+ * CLI (app-lint runs it): `bun tools/method-inventory.ts [--repo <path>]`. Exits non-zero and
+ * names every app method Core does not handle and FEATURES.md does not list as a gap.
+ */
+async function main(argv: readonly string[]): Promise<number> {
+  const at = argv.indexOf("--repo");
+  const repo = at >= 0 && argv[at + 1] ? resolve(argv[at + 1] ?? "") : join(import.meta.dirname, "..", "..");
+  await import("../src/protocol/contractA/methods");
+  const { methodNames } = await import("../src/protocol/contractA/registry");
+  const names = methodNames().filter((n) => !n.startsWith("test."));
+  const drift = checkRegistry(names, coreMethods(repo), coreGaps(repo));
+  if (drift.length > 0) {
+    process.stderr.write(`method inventory: Core does not handle ${drift.join(", ")} (add it to Core or to FEATURES.md's Core gaps)\n`);
+    return 1;
+  }
+  process.stdout.write(`method inventory: ${String(names.length)} app methods, all handled by Core or listed as gaps\n`);
+  return 0;
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  process.exitCode = await main(process.argv.slice(2));
 }

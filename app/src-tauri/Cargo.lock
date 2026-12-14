@@ -470,10 +470,12 @@ name = "cindro-sidebar"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "dirs",
  "ed25519-dalek",
  "futures-util",
  "getrandom 0.3.4",
  "keyring",
+ "libc",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -482,6 +484,8 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "toml",
+ "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]
@@ -3083,6 +3087,8 @@ version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
+ "foldhash",
+ "indexmap",
  "itoa",
  "memchr",
  "serde",

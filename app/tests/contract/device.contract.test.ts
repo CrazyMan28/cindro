@@ -6,17 +6,20 @@
 import WebSocket from "ws";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+  acceptPairAck,
   challengeResponse,
   classifyClose,
   classifyHandshakeError,
   deviceIdFor,
   pairHello,
+  parsePairPayload,
   reconnectHello,
   signerFromSeed,
   unb64,
   verifyServer,
 } from "../../src/protocol/contractC/handshake";
 import { verifyLauncherGrant } from "../../src/protocol/contractC/launcherGrant";
+import { CoreError, errorCopy } from "../../src/protocol/contractA/errors";
 import { WsLink } from "../../src/protocol/link/WsLink";
 import { startJarvisd, type Jarvisd } from "./harness/jarvisd";
 import { rawText } from "./text";
@@ -100,15 +103,24 @@ describe.each(["client", "phone"] as const)("Contract C as a %s, against a live 
     const { admin } = live();
     const signer = await signerFromSeed(random32());
     const deviceId = await deviceIdFor(signer.publicKey);
-    const code = ((await admin.callRaw("devices.pair_start", { role })) as { code: string }).code;
-    const info = { name: `contract ${role}`, kind: role === "phone" ? "phone" : "desktop", platform: "linux", machineId: `m-${role}` };
+    const started = (await admin.callRaw("devices.pair_start", { role })) as { code: string; payload: string };
+    const code = started.code;
+    // The QR carries the fp: it is the trust anchor, not the plaintext ack.
+    const qr = parsePairPayload(started.payload);
+    expect(qr?.code).toBe(code);
+    expect(qr?.fp).toMatch(/^[0-9a-f]{16}$/);
+    const info = { name: `contract ${role}`, kind: role === "phone" ? "phone" : "laptop", platform: "linux", machineId: `m-${role}` };
 
     // Pair.
     const p = await socket();
     p.send(pairHello(signer, { ...info, pairCode: code }));
     const paired = await p.next();
     expect(paired).toMatchObject({ ok: true, paired: true, device_id: deviceId });
-    const pin = { fp: paired.fp as string, serverPk: paired.server_pk as string };
+    const accepted = await acceptPairAck(paired, { expectedFp: qr?.fp ?? null, role });
+    if (!accepted.ok) throw new Error(`pairing refused: ${accepted.reason}`);
+    expect(accepted.fpWarning).toBe(false);
+    const pin = accepted.pin;
+    expect(pin.fp).toBe(qr?.fp);
     expect(await deviceIdFor(unb64(pin.serverPk))).toBe(pin.fp);
     expect(Object.keys(paired.capabilities as object).length).toBeGreaterThan(10);
     p.close();
@@ -124,10 +136,11 @@ describe.each(["client", "phone"] as const)("Contract C as a %s, against a live 
     const ack = await s.next();
     expect(ack).toMatchObject({ ok: true, authed: true, device_id: deviceId, fp: pin.fp, heartbeat_ms: 1000 });
     expect((ack.capabilities as Record<string, string>)["device.heartbeat"]).toBeDefined();
-    if (typeof ack.launcher_preview_sig === "string") {
-      const grant = { serverPk: pin.serverPk, fp: pin.fp, clientNonce: b64(nonce), challenge: ch.challenge as string, deviceId, sig: ack.launcher_preview_sig };
-      await expect(verifyLauncherGrant(grant)).resolves.toBe(true);
-    }
+    // A normal reconnect is granted launcher previews, for both roles (DeviceServer issues it
+    // whenever allowsLauncherPreview holds).
+    expect(typeof ack.launcher_preview_sig).toBe("string");
+    const grant = { serverPk: pin.serverPk, fp: pin.fp, clientNonce: b64(nonce), challenge: ch.challenge as string, deviceId, sig: ack.launcher_preview_sig as string };
+    await expect(verifyLauncherGrant(grant)).resolves.toBe(true);
 
     // After auth the envelope is Contract A.
     s.send({ v: 1, id: 1, method: "device.heartbeat", params: {} });
@@ -152,5 +165,115 @@ describe.each(["client", "phone"] as const)("Contract C as a %s, against a live 
     expect(refused).toMatchObject({ id: 0, ok: false, error: { code: "not_paired" } });
     expect(classifyHandshakeError("not_paired")).toEqual({ terminal: true, wipePreviews: true });
     await again.closed;
+  }, 30_000);
+});
+
+/** Pairs a fresh device of `role` over a raw socket and returns its signer, pin and id. */
+async function pairFresh(role: "client" | "phone") {
+  const { admin } = live();
+  const signer = await signerFromSeed(random32());
+  const started = (await admin.callRaw("devices.pair_start", { role })) as { code: string; payload: string };
+  const qr = parsePairPayload(started.payload);
+  const info = { name: `wslink ${role}`, kind: role === "phone" ? "phone" : "laptop", platform: "linux", machineId: `w-${role}-${String(Math.random())}` };
+  const p = await socket();
+  p.send(pairHello(signer, { ...info, pairCode: started.code }));
+  const accepted = await acceptPairAck(await p.next(), { expectedFp: qr?.fp ?? null, role });
+  p.close();
+  await p.closed;
+  if (!accepted.ok) throw new Error(`pairing refused: ${accepted.reason}`);
+  return { signer, pin: accepted.pin, info, deviceId: accepted.deviceId };
+}
+
+const deviceUrl = () => `ws://127.0.0.1:${String(live().d.devicePort)}/device/ws`;
+
+describe("WsLink device mode against a live jarvisd", () => {
+  it("a client: signed handshake, role and map, Contract A, host-only copy, grant, then blocked on revoke", async () => {
+    const { admin } = live();
+    const { signer, pin, info, deviceId } = await pairFresh("client");
+    const link = new WsLink({ url: deviceUrl(), device: { signer, pin, info, role: "client" } });
+    try {
+      await link.connect();
+      expect(link.state).toBe("connected");
+      expect(link.role).toBe("client");
+      expect(link.capabilities?.get("device.heartbeat")).toBeDefined();
+      await expect(link.callRaw("ping")).resolves.toBeDefined();
+      // Heartbeat caps go as an object, and Core keeps them (devices.list).
+      const caps = { claude_version: "2.1.0", claude_models: ["sonnet"], claude_auth: { ok: true, account_fingerprint: "ab12", detail: "" } };
+      await link.callRaw("device.heartbeat", { caps });
+      const listed = (await admin.callRaw("devices.list", {})) as { devices: { id: string; caps: unknown }[] };
+      expect(listed.devices.find((x) => x.id === deviceId)?.caps).toEqual(caps);
+      // A host-only method: Core says forbidden, and the words fit a remote device.
+      const err = (await link.callRaw("auth.approve", { challenge_id: "none" }).catch((e: unknown) => e)) as CoreError;
+      expect(err.code).toBe("forbidden");
+      expect(err.copy).toEqual(errorCopy("forbidden", { role: "client" }));
+      await expect.poll(() => link.launcherGrant.valid).toBe(true);
+      // It heartbeats on its own: with a 1 s heartbeat Core would close a silent socket in ~3 s.
+      await new Promise((r) => setTimeout(r, 4000));
+      expect(link.state).toBe("connected");
+      await admin.callRaw("devices.revoke", { id: deviceId });
+      await expect.poll(() => link.state, { timeout: 10_000 }).toBe("blocked");
+      expect(link.blockedReason).toBe("revoked");
+      expect(link.launcherGrant.valid).toBe(false);
+    } finally {
+      link.close();
+    }
+  }, 30_000);
+
+  it("a phone: a biometric call it does not confirm is never sent", async () => {
+    const { signer, pin, info } = await pairFresh("phone");
+    const reasons: string[] = [];
+    const link = new WsLink({
+      url: deviceUrl(),
+      device: { signer, pin, info, role: "phone", confirm: (r) => { reasons.push(r); return Promise.resolve(false); } },
+    });
+    try {
+      await link.connect();
+      expect(link.role).toBe("phone");
+      const biometric = [...(link.capabilities ?? new Map<string, string>()).entries()].find(([, t]) => t === "biometric")?.[0];
+      expect(biometric).toBeDefined();
+      const err = (await link.callRaw(biometric ?? "", {}, { reason: "Confirm it" }).catch((e: unknown) => e)) as CoreError;
+      expect(err.code).toBe("not_confirmed");
+      expect(reasons).toEqual(["Confirm it"]);
+    } finally {
+      link.close();
+    }
+  }, 30_000);
+});
+
+describe("Contract C edges against a live jarvisd", () => {
+  it("signing the wrong bytes gets a terminal bad_signature that wipes previews", async () => {
+    const { signer, info } = await pairFresh("client");
+    const s = await socket();
+    s.send(reconnectHello(signer, { ...info, clientNonce: random32() }));
+    const ch = await s.next();
+    expect(typeof ch.challenge).toBe("string");
+    s.send({ sig: b64(await signer.sign(new TextEncoder().encode("not the challenge"))) });
+    expect(await s.next()).toMatchObject({ id: 0, ok: false, error: { code: "bad_signature" } });
+    expect(classifyHandshakeError("bad_signature")).toEqual({ terminal: true, wipePreviews: true });
+    const end = await s.closed;
+    expect(end.reason).toBe("bad signature");
+    expect(classifyClose(end.reason)).toEqual({ terminal: true, wipePreviews: true });
+  }, 30_000);
+
+  it("a kill switch wipes previews but is not terminal: the device reconnects, without a grant until cleared", async () => {
+    const { admin } = live();
+    const { signer, pin, info, deviceId } = await pairFresh("client");
+    const link = new WsLink({ url: deviceUrl(), device: { signer, pin, info, role: "client" }, random: () => 0 });
+    try {
+      await link.connect();
+      await expect.poll(() => link.launcherGrant.valid).toBe(true);
+      await admin.callRaw("killswitch.set", { scope: "device", id: deviceId, reason: "contract test" });
+      await expect.poll(() => link.launcherGrant.valid, { timeout: 10_000 }).toBe(false);
+      expect(classifyClose("device stopped by a kill switch")).toEqual({ terminal: false, wipePreviews: true });
+      // Not terminal: it comes back by itself (still stopped, so no grant).
+      await expect.poll(() => link.state, { timeout: 10_000 }).toBe("connected");
+      expect(link.launcherGrant.valid).toBe(false);
+      await admin.callRaw("killswitch.clear", { scope: "device", id: deviceId });
+      link.close();
+      await link.connect();
+      await expect.poll(() => link.launcherGrant.valid).toBe(true);
+    } finally {
+      link.close();
+    }
   }, 30_000);
 });
