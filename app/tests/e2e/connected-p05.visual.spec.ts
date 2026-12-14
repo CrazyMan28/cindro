@@ -3,7 +3,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 // P05 review fixes: the new states of Folders, Remote machines and Virtual machines, dark and
 // light, at the phone and the desktop size. Core is played by `page.routeWebSocket` (an admin
 // link needs only a reply to its first ping), so no jarvisd runs. The live lines' seconds and the
-// pairing code's countdown are masked; reduced motion so nothing is mid-animation.
+// pairing code's countdown (always m:ss, so the mask keeps its size) are masked; reduced motion so nothing is mid-animation.
 
 type Obj = Record<string, unknown>;
 type Answer = { result: unknown } | { error: { code: string; message: string } } | "never";
@@ -67,7 +67,7 @@ function answers(scene: string, now: number): Record<string, (p: Obj) => Answer>
     "workspace.retention.list": () => ({ result: { entries: [], retention_days: 30 } }),
     "outpost.list": () =>
       scene === "not-running" ? { error: { code: "outpost_unreachable", message: "unreachable" } } : { result: { machines: MACHINES } },
-    "outpost.pair_start": () => ({ result: { pairing_code: "482913", bootstrap_id: "b1", expires_at: now + 10 * MIN, install_cmd_linux: LINUX, install_cmd_windows: LINUX } }),
+    "outpost.pair_start": () => ({ result: { pairing_code: "482913", bootstrap_id: "b1", expires_at: now + 5 * MIN, install_cmd_linux: LINUX, install_cmd_windows: LINUX } }),
     "outpost.pair_status": () => ({ result: { status: "pending" } }),
     "outpost.exec": () => "never",
     "proxmox.status": () => ({ result: { vms: VMS } }),
@@ -96,15 +96,14 @@ async function openConnected(page: Page, theme: string, scene: string) {
 
 const live = (page: Page) => [page.getByRole("status").filter({ hasText: /· \d+:\d\d$/ }), page.getByRole("timer")];
 
-/** The state at the top of the sheet's scroll, then the whole window (the sheet scrolls inside it). */
-async function shoot(page: Page, top: Locator, name: string) {
-  await top.evaluate((el) => { el.scrollIntoView({ block: "start" }); });
+/** Just the state, wherever the sheet has scrolled to (the tiles above settle in their own time). */
+async function shoot(page: Page, part: Locator, name: string) {
   await page.evaluate(() => document.fonts.ready);
-  await expect(page).toHaveScreenshot(name, { mask: live(page) });
+  await expect(part).toHaveScreenshot(name, { mask: live(page) });
 }
 
 for (const theme of ["dark", "light"] as const) {
-  for (const [size, width, height] of [["compact", 412, 915], ["expanded", 1280, 800]] as const) {
+  for (const [size, width, height] of [["compact", 412, 1600], ["expanded", 1280, 1600]] as const) {
     test.describe(`P05 ${theme} ${size}`, () => {
       test.beforeEach(async ({ page }) => {
         await page.setViewportSize({ width, height });
@@ -138,7 +137,7 @@ for (const theme of ["dark", "light"] as const) {
         const g = r.getByRole("group", { name: "pve-1" });
         await g.getByRole("button", { name: "Check pve-1 for virtual machines" }).click();
         await expect(g.getByRole("list", { name: "Virtual machines on pve-1" })).toBeVisible();
-        await shoot(page, g.getByText("Virtual machines on pve-1", { exact: true }).first(), `p05-machine-vms-${theme}-${size}.png`);
+        await shoot(page, g, `p05-machine-vms-${theme}-${size}.png`);
       });
 
       test("Remote machines: Add a machine", async ({ page }) => {
