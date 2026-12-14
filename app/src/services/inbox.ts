@@ -12,6 +12,7 @@ import { inbox as t } from "../copy/strings";
 import type { InboxMessage, ItemAction, Notification, ProactiveItem, Proposal, RecentCall } from "../protocol/contractA/methods/inbox";
 import { CoreError } from "../protocol/contractA/errors";
 import { ms } from "../design/motion";
+import { prefersReducedMotion } from "../design/reducedMotion";
 import { qk } from "../query/keys";
 import type { AppSearch } from "../routes/search";
 import type { BotRow } from "../screens/bots/model";
@@ -741,11 +742,48 @@ export function useChatWork(sessionId: string | undefined): string | undefined {
 // ------------------------------------------------------------------ deep link (#10)
 
 /** Whether `?row=` names this row; if so it is scrolled into view once it shows. */
-export function useRowPulse(key: string): { pulse: boolean; ref: (el: HTMLElement | null) => void } {
+/** How a deep-linked row is marked: two amber beats, a still ring under reduced motion, or none. */
+export type PulseMark = "true" | "still" | "false";
+
+/**
+ * #10: the row the URL names (`?row=`) scrolls into view and, once the scroll has settled, rings
+ * twice (DESIGN §7.4); under reduced motion it jumps there and holds a still ring instead. Then
+ * the row leaves the URL, so it rings once per arrival, not again on a refetch or filter change.
+ */
+export function useRowPulse(key: string): { pulse: PulseMark; ref: (el: HTMLElement | null) => void } {
   const search: AppSearch = useSearch({ strict: false });
-  const pulse = search.row === key;
-  const ref = useCallback((el: HTMLElement | null) => {
-    if (pulse && el) el.scrollIntoView({ block: "center", behavior: "smooth" });
-  }, [pulse]);
-  return { pulse, ref };
+  const navigate = useNavigate();
+  const here = search.row === key;
+  const [el, setEl] = useState<HTMLElement | null>(null);
+  const [pulse, setPulse] = useState<PulseMark>("false");
+  useEffect(() => {
+    if (!here || !el) return;
+    const still = prefersReducedMotion();
+    const region = el.closest<HTMLElement>('[data-region="center"]');
+    const timers: number[] = [];
+    let rung = false;
+    const ring = () => {
+      if (rung) return;
+      rung = true;
+      setPulse(still ? "still" : "true");
+      timers.push(window.setTimeout(() => {
+        setPulse("false");
+        void navigate({
+          to: ".",
+          replace: true,
+          search: (prev) => Object.fromEntries(Object.entries(prev).filter(([k]) => k !== "row")),
+        });
+      }, still ? ms("doneHold") : ms("pulse") * 2));
+    };
+    el.scrollIntoView({ block: "center", behavior: still ? "auto" : "smooth" });
+    region?.addEventListener("scrollend", ring, { once: true });
+    // No scrollend when nothing had to move (or the browser lacks it): ring after the longest glide.
+    timers.push(window.setTimeout(ring, still ? 0 : ms("big")));
+    return () => {
+      region?.removeEventListener("scrollend", ring);
+      for (const id of timers) window.clearTimeout(id);
+      setPulse("false");
+    };
+  }, [here, el, navigate]);
+  return { pulse, ref: setEl };
 }

@@ -1,11 +1,12 @@
 /**
  * S09: the Inbox in B+ "Paper plus". Segments are a quiet pill bar; filters are small chips; each
  * row is paper with the bot's face, a source line, its words and a time. Amber marks what waits
- * on you (BRIEF §1). A deep-linked row pulses once so the eye finds it (#10).
+ * on you (BRIEF §1). A deep-linked row rings once so the eye finds it (#10).
  */
 import { globalStyle, keyframes, style } from "@vanilla-extract/css";
 import { vars } from "../../design/theme.css";
 import { tokens } from "../../design/tokens";
+import { FLOAT_CLEARANCE } from "../../shell/shell.css";
 import * as ui from "../../ui/ui.css";
 
 const focusRing = { outline: `${vars.size.focus} solid ${vars.color.focus}`, outlineOffset: vars.size.focusGap } as const;
@@ -75,12 +76,6 @@ export const filter = style({
 
 export const list = style({ margin: 0, padding: 0, listStyle: "none", display: "flex", flexDirection: "column", gap: vars.space.s2 });
 
-const pulse = keyframes({
-  "0%": { boxShadow: `0 0 0 0 ${vars.color.amberDim}` },
-  "40%": { boxShadow: `0 0 0 ${vars.space.s2} ${vars.color.amberDim}` },
-  "100%": { boxShadow: `0 0 0 0 transparent` },
-});
-
 export const row = style({
   display: "grid",
   gridTemplateColumns: "auto 1fr auto",
@@ -92,11 +87,12 @@ export const row = style({
   background: vars.color.s1,
   border: `${vars.size.hairline} solid ${vars.color.line}`,
   color: vars.color.text,
-  scrollMarginBlock: vars.space.s8,
+  scrollMarginTop: vars.space.s8,
+  // Clear of the floating ask layer on compact (S09 B2); it costs nothing wider up.
+  scrollMarginBottom: FLOAT_CLEARANCE,
   transition: `border-color ${vars.duration.card} ${vars.curve.out}`,
   selectors: {
     '&[data-new="true"]': { borderColor: vars.color.line2 },
-    '&[data-pulse="true"]': { animation: `${pulse} ${vars.duration.big} ${vars.curve.out} 2` },
   },
 });
 const breathe = keyframes({ "0%": { opacity: 0.45 }, "50%": { opacity: 1 }, "100%": { opacity: 0.45 } });

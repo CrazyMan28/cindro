@@ -10,6 +10,9 @@ import { SIZES, Z } from "./layout";
 
 const px = (n: number) => `${String(n)}px`;
 
+/** How much of a compact page's foot the floating ask layer covers (see `page`). */
+export const FLOAT_CLEARANCE = `calc(${vars.size.control} + ${vars.size.chip} + ${vars.space.s7} + ${vars.space.s5} * 2)`;
+
 /** Keyboard focus: a real outline, so it survives forced colours and never paints a halo. */
 const focusRing = {
   outline: `${vars.size.focus} solid ${vars.color.focus}`,
@@ -54,9 +57,10 @@ export const page = style({
   flexDirection: "column",
   gap: vars.space.s3,
   selectors: {
-    // Room under the last section for the floating ask bar (compact).
+    // Room under the last section for the floating ask layer (compact): the ask bar, the Now pill
+    // above it and the gradient it fades in on (S09 B2), so the last row can scroll clear.
     [at("compact")]: {
-      padding: `${vars.space.s5} ${vars.space.s6} calc(${vars.size.control} + ${vars.space.s5} * 3)`,
+      padding: `${vars.space.s5} ${vars.space.s6} ${FLOAT_CLEARANCE}`,
     },
   },
 });

@@ -1,7 +1,7 @@
 /**
  * One Inbox row (S09): the bot's face, a source line ("Forge · Approval"), the row's words and
  * actions, its time, and an amber dot when it waits on you or is new. A row the URL names
- * (`?row=`) scrolls into view and pulses (#10).
+ * (`?row=`) scrolls into view and rings once (#10).
  */
 import { motion as m } from "motion/react";
 import type { ReactNode } from "react";
@@ -13,6 +13,7 @@ import { clientFaceState } from "../../face/faceState";
 import { useRowPulse } from "../../services/inbox";
 import { useConnection } from "../../services/services";
 import { useReducedMotion } from "../../shell/useReducedMotion";
+import { pulseRing } from "../../ui/ui.css";
 import type { BotRow } from "../bots/model";
 import * as s from "./inbox.css";
 
@@ -51,11 +52,11 @@ export function Row({ rowKey, index = 0, bot, fallbackName, icon, source, time, 
     <m.li
       initial={{ opacity: 0, y: still ? 0 : tokens.space.s3 }}
       animate={rollback && !still ? { opacity: 1, y: 0, x: [0, NUDGE, -NUDGE, NUDGE, 0] } : { opacity: 1, y: 0, x: 0 }}
-      transition={{ ...reduced(motion.card, still), delay: stagger(index), x: motion.tap }}
+      transition={{ ...reduced(motion.card, still), delay: pulse === "false" ? stagger(index) : 0, x: motion.tap }}
       ref={ref}
-      className={s.row}
+      className={`${s.row} ${pulseRing}`}
       data-row={rowKey}
-      data-pulse={pulse ? "true" : "false"}
+      data-pulse={pulse}
       {...(tone ? { "data-tone": tone } : {})}
       {...(rollback ? { "data-rollback": "true" } : {})}
       {...(isNew !== undefined ? { "data-new": isNew ? "true" : "false" } : {})}

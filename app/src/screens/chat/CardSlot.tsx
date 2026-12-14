@@ -43,7 +43,7 @@ export function CardSlot({ card, botName, detail }: { card: ChatCard; botName: s
 /** A card the Inbox sent you to (`?row=`): scrolled to and marked with the #10 ring. */
 function Marked({ rowKey, children }: { rowKey: string; children: ReactNode }) {
   const { pulse, ref } = useRowPulse(rowKey);
-  return <div ref={ref} className={pulseRing} data-row={rowKey} data-pulse={pulse ? "true" : "false"}>{children}</div>;
+  return <div ref={ref} className={pulseRing} data-row={rowKey} data-pulse={pulse}>{children}</div>;
 }
 
 function LiveApproval({ approval, botName, detail }: { approval: Approval; botName: string; detail: "simple" | "detailed" }) {
