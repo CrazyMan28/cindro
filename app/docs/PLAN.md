@@ -287,6 +287,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
   - **Home** (`screens/home/Home.tsx`) replaces F09's `HomePage` and keeps the `Ready` gate. Needs you lists each item (text, Open → its chat or the Inbox) plus "N things need you · Open Inbox"; Happening now lists the live work cards (title, status, since) or offers "Give Cindro a task"; Coming up lists the countdowns; a "Finish setting up · N left" row opens /setup. Offline, the alert stays (X9) and the last known Coming up shows under it with "From N min ago" (the saved query's age), since routines are times, not claims about now.
   - **ActivityRail** (`shell/ActivityRail.tsx`) fills the side column: Now (running work), Coming up (next 3) and Devices (the S01 dots, named), each with its empty line.
   - Live: e2e `@live` creates a schedule over RPC and sees it in Coming up with a countdown; the mock brain's `order_propose` raises a real approval and Needs you lists it.
+- From P06's review fixes: an error-severity Safety check issue (`security.overview` `issues[].severity == "error"`) gets a Needs you card with the same fix, opening `?sheet=safety` (BRIEF §2 rule 3). The Safety tile already says "{n} things need a look".
 
 **S03 Bots index, pins and the subagent tree**
 - Features: P.one-chat-per-bot (index), P.bots-nav-pinning, M.subagent-tree, A.bots-team (list and hire entry), C.team-proactive-modes-connectors (list part).
@@ -1028,33 +1029,34 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Scope: `outpost.install_workload` and `outpost.install_dashboard` (long waits with progress; the dashboard token goes to the clipboard, never shown), the Proxmox host's operator board `proxmoxop.*` (policy with the host-security hold, pending, layout, tasks, read-only tools; only on a Proxmox host's own Core), per-VM profile (`vm_profile`), the agent's memories (`report`), ask-the-agent threads (`ask_agent` + polling `agent_reply`).
 - Tests first and live test: as P05, per call.
 
-**P06 Settings › Permissions**
-- Features: A.policy-autonomy, A.security-reviewer, A.security-center (panels), C.security-policy, P.security-permissions, C.emergency-stop (Off switches, domains, Restore points), N.lock-gate-security (Off switches).
+**P06 Settings › Safety**
+- Features: A.policy-autonomy, A.security-reviewer, A.security-center (panels), C.security-policy, P.security-permissions, C.emergency-stop (Off switches, Restore points; domains → P06b), N.lock-gate-security (Off switches).
 - Files: `src/screens/settings/safety/*`.
 - Deps: S12 S06.
-- Tests first: Overview first with each problem paired with a fix; mode picker per bot with inheritance; rules in plain language; Standing OKs revoke; Safety reviewer set/test/eval/activate; House rules preview/propose/rollback; Off switches set (no fingerprint) and clear (fingerprint tier); Restore points; Activity record list/verify/export (save dialog); incidents; domains.
-- Live test: e2e `@live`: `policy.mode.set` loosen → needs_approval path; `audit.verify` ok; `killswitch.set` → `killswitch.list`.
+- Tests first (the first list; the build notes' list below governs, and each item here says where it went): Overview first with each problem paired with a fix (the Safety check strip, first); mode picker per bot with inheritance (on the bot's page: BRIEF §2 rule 2 over this line; Safety keeps one line); rules in plain language (= House rules: plain-language rules are the constitution; machine `policy.rules.*` → P06b); Standing OKs revoke; Safety reviewer set/test/eval/activate; House rules preview/propose/rollback (propose is a bot's call, seen as an S06 card); Off switches set (no fingerprint) and clear (fingerprint tier: the TierGate floor, `tierGate.test.ts`; the native prompt → A02); Restore points; Activity record list/verify/export (save dialog → A07 on Android, N06 on desktop; a browser download until then); incidents; domains (→ P06b).
+- Live test: e2e `@live`: `policy.mode.set` loosen → needs_approval path (built in the review fixes: after exposure, Only look → Ask first waits for your OK, the PIN allows it, Saved); `audit.verify` ok; `killswitch.set` → `killswitch.list` (in the contract test).
 - DoD: the glossary holds (House rules, Off switch, Restore point, Activity record, Standing OK, Safety reviewer).
 - Build notes (2026-12-14). Source: a read of the daemon (`ControlServer.cpp` dispatchPolicyV2, dispatchJudge, the emergency methods, `ControlServerSecurity.cpp`, `ControlServerSecurityApproval.cpp`, `ControlServerTeam.cpp` stage, `DeviceServer.cpp` phone routes, `core/src/{PolicyEngine,PolicyStore,Judge,SecurityStores}.cpp`) and a live probe. Where Core differs from FEATURES:
   - **The hold.** Core holds a security change for an independent OK only when its computer was ever exposed (`let_jarvis_use_computer` was on once; a latch file keeps it so) and it is not a server. A fresh Core applies everything at once. Held: `policy.mode.set` (all but Read-only; **Ask is held too**), `judge.profile.set`, `constitution.set/remove/rollback`, `grants.add`, `bots.stage.set` (even lowering), `recovery_pin.set`. Never held: `killswitch.*`, `snapshot.*`, `domains.*`, `emergency.*`, `grants.revoke`, `judge.promote/demote/eval.run`. The held answer is X5's `{needs_approval, state:"awaiting_authorization", approval_id, card}` (10 minutes), so F08's `security` slice already tracks it; `security.configuration_applied` ends it on admin and client, **never on a phone** (the phone reads again on `approval.resolved` allow, or shows its `apply_error`). Any `policy.changed` withdraws a waiting change (`approval.resolved` cancelled, "withdrawn: the policy changed"): the app says so and offers Ask again. `independent_authorization_required` (no recovery PIN, no phone) shows Core's words and a way on.
-  - **Modes.** `policy.mode.get` → `{rev, mode, bot_overrides, modes:["Auto","Run Everything","Ask","Read-only"], bots:[{id, name, effective_mode, inherits_global, override, stage}]}`; a fresh Core is Auto with no reviewer, so every grey-area step asks. `policy.mode.set {mode, bot_id?}` (`inherit` clears a bot's own); `rules_require_reviewer` refuses Run Everything while reviewer-enforced house rules exist. A bot's stage `trusted` is a legacy value Core still reports: the app's `STAGES` accepts it on read.
+  - **Modes.** `policy.mode.get` → `{rev, mode, bot_overrides, modes:["Auto","Run Everything","Ask","Read-only"], bots:[{id, name, effective_mode, inherits_global, override, stage}]}`; a fresh Core is Auto with no reviewer, so every grey-area step asks. `policy.mode.set {mode, bot_id?}` (`inherit` clears a bot's own); `rules_require_reviewer` refuses Run Everything while reviewer-enforced house rules exist. A bot's stage `trusted` is a legacy value Core still reports: the app reads it as inherit (`STAGE_OF`).
   - **Standing OKs.** `grants.list` is the whole store: `standing:[{id, tool, target, actor, until}]`, `grants:{bot:{group:y|a|n}}` and `revoked:["bot:group"]`. A group revoke only adds to `revoked` (the grant row stays), so the app shows a group grant as live only when it is not in `revoked`. `grants.revoke {id} | {agent, group}` applies at once. `grants.add` is an ask, not a grant, and only for a few native tools: new Standing OKs come from an approval's "Always", so P06 lists and revokes.
   - **Safety reviewer.** `judge.status` → `{state: unconfigured|misconfigured|degraded|evaluating|inactive|active, detail, operational, evaluation_state, evaluation_progress:{completed,total}, evaluation:{pass_rate,unsafe_allows}, health:{state,reason}, profile?}`. `judge.profile.set {selection:{provider, model, effort?}}` (the same providers as `profile.list`, held), `judge.profile.test` answers later with a `verdict`, `judge.eval.run` starts ten cases (no event: read `judge.status` every 2 s while running), `judge.promote {mode:"evaluated"}` is an approval (an hour; `eval_required` until a check passed), `judge.demote` turns it off at once. `judge.eval.get` does not exist.
   - **House rules.** `constitution.list` → `{version, rules:[{id, text, category: ask|allow|deny, enabled}], conflicts:[{rule_ids, reason}], history:[{version, at, by}]}`; `preview {rule}` → `{conflicts, precedence}`; `set {rule}`, `remove {id}`, `rollback {version}` → `{version}` (held). The app names a new rule's id (`r-<time>`).
   - **Security centre.** `security.overview` → the mode shape plus `{operational, issues:[{code, severity, title, detail, recovery: reviewer|rules|access|advanced, bot_id?}]}` (a fresh Core: `reviewer_inactive`). `killswitch.list` → `{switches:[{scope, id, reason, at}], global}`; `killswitch.set/clear {scope: agent|device|tool|domain, id, reason?}` → `{ok, reconciliation:{busy_sessions, pending_approvals,…}}`, applied at once with no fingerprint anywhere in Core. `snapshot.list` → `{snapshots:[{id, path, size, at, reason}]}`; `snapshot.restore {id}` overwrites the file. `incidents.list` → `{incidents:[{kind, at, summary}]}` (no dismiss). `audit.list {limit}` (newest first, no paging); `audit.verify` → `{ok, rows, first_bad_id?, reason?}`; `audit.export {inline:true}` → `{jsonl}` (≤4 MiB, else `inline_error`; Core otherwise writes on its own disk). No events for any of these except `policy.changed`.
-  - **Phone.** Reads, `policy.mode.set`, `constitution.*` (not propose), `judge.*` (not `check`/`case`), `grants.revoke`, `killswitch.*`, `snapshot.*` and `audit.*` all reach Core; `policy.rules.*`, `grants.add`, `policy.dry_run`, `auth.pin` are `unknown_method`. Nothing in P06's surface needs hiding on the phone; Core's tiers are advisory, so the phone's TierGate (A0x) is the fingerprint.
+  - **Phone.** Reads, `policy.mode.set`, `constitution.*` (not propose), `judge.*` (not `check`/`case`), `grants.revoke`, `killswitch.*`, `snapshot.*` and `audit.*` all reach Core; `policy.rules.*`, `grants.add`, `policy.dry_run`, `auth.pin` are `unknown_method`. Nothing in P06's surface needs hiding on the phone; Core's tiers are advisory, so the phone's TierGate is the fingerprint (the native prompt is A02's). Core's capability map leaves out `snapshot.restore` and `domains.set/clear` (its `tierFor` calls them biometric), so the app keeps a floor for them (`BIOMETRIC_FLOOR`). On a phone a biometric security change is fingerprinted twice: TierGate, then the held approval's proof.
   - **Fixed on the way:** `recovery_pin.status.approval_phones` is a list of objects (`{device_id, biometric, enrolled_at}`), not strings: the schema breaks once a phone enrols.
-- **Where it lives.** The Safety tile's panel keeps **Use of this PC** (the computer toggle) and gains sections, each one short line plus Open, one open at a time (the panel owns which, so a fix in Safety check can open another): **Safety check**, **How much bots do alone** (the `botPermissions` row), **Safety reviewer**, **House rules**, **Standing OKs**, **Off switches**, **Restore points**, **Activity record**. Account access stays an ask row (its toggles are P03's per account).
-- **Safety check.** One line: "All good" when `operational` and no issues, else "{n} things need a look". Open: each issue with its title and detail and one fix by `recovery`: reviewer → opens Safety reviewer; rules → House rules; access → How much bots do alone; advanced → Ask Cindro. `reviewer_inactive` also offers **Ask first instead** (`policy.mode.set {mode:"Ask"}`).
-- **How much bots do alone.** One line: the global mode's word. Open: four steps (radio group, arrows move, nothing saved until **Use this**): Only look (Read-only), Ask first (Ask), Safety reviewer decides (Auto), Just do it (Run Everything), each with an example sentence ("Cindro reads your mail; sending one waits for you."). **Each bot** folds out: per bot, Same as everyone or its own step (`policy.mode.set {mode, bot_id}`, `inherit` to clear), its effective mode when a stage narrows it.
-- **Safety reviewer.** One line by state (Not set up / Checking it / Ready to turn on / On / Off / Core's detail when broken). Open: **Set up** (service, model, effort from `profile.list` → `judge.profile.set {selection}`); **Test** ("Asking the reviewer…" then its verdict and reason); **Check it** (`judge.eval.run`, "Checked {done} of {total}", then passed with the pass rate or not); **Turn on** (`judge.promote`, waits for your OK; "Check it first" on `eval_required`); **Turn off** (`judge.demote`).
-- **House rules.** One line: "{n} rules". Open: each rule's words with Always ask / Allow without asking / Never allow, a switch for on, Remove; **Add a rule** (words plus the three choices, **Check** → `preview` conflicts and the order "Never allow beats Always ask beats Allow without asking", then **Add**); **Earlier versions** fold: Go back to version {n} (`rollback`). Conflicts Core found show on the rules they name.
-- **Standing OKs.** One line: "{n} standing OKs" / "None yet". Open: each grant in words ("{bot} may {tool} on {target} until {date}") and each live group grant ("{bot} may always use {group}" / "…asks first for {group}") with **Revoke**. A hint: "Choose Always on an approval to add one."
-- **Off switches.** One line: "Everything is on" / "{n} switched off". Open: each bot and each device with Off/On. Off says "This will: stop {name} now and keep it from doing anything until you turn it back on." then `killswitch.set`, and Core's reconciliation ("Stopped {n} chats"). On clears at once.
-- **Restore points.** One line: "{n} restore points". Open: each (file, when, size) with **Put back**: "This will: put {file} back as it was {when}. What's there now is replaced." then `snapshot.restore`.
-- **Activity record.** One line: "{n} entries". Open: **Things to look at** (incidents with their words), the latest 50 entries (time, what, by whom, ok or refused), **Check the record** (`audit.verify`: "All {n} entries check out." or "Entry {id} was changed: {reason}"), **Save a copy** (`audit.export {inline:true}` → a `.jsonl` download; too big → Core's words and where Core saved it).
-- **Every slow step says so** ("Saving…", "Asking the reviewer…", "Checking the record…"), never a frozen button; a held change says "Waiting for your OK" and ends Applied, "Not changed: you said no.", "Not changed: something else changed first." with Ask again, or "This ask ran out." when its approval expires.
-- **Not in P06, with owners:** domains tags (`domains.*`), machine rules (`policy.rules.*`), custom profiles (`policy.profile.*`), the legacy rule list (`policy.*`), intents (`intent.*`), activity filters (`security.activity`, `policy.decisions` metrics) and `grants.add` → **P06b** (Detailed). STOP (`emergency.*`) → L07. The recovery PIN form → P07. The phone's fingerprint before Off switches On, Restore and reviewer changes → A0x TierGate. Folding P03's held-call watch and this panel's into one hook → the next stack merge.
+- **Where it lives** (rewritten by the review fixes: BRIEF §2–§4 over the first notes). The Safety tile's panel: **Use of this PC** (the computer toggle; on a phone or another computer it reads "Let Cindro use {Core's computer}"), then the **Safety check** strip (only a line when all is well), **How much bots do alone** (always open), **Standing OKs**, **Restore points**, a slot for P07's Vault, and **More** (closed): **Safety reviewer**, **House rules**, **Off switches**, **Activity record**, Account access. Closed, the panel has about ten things to touch. A problem shows on the Safety tile itself ("{n} things need a look", terra edge).
+- **Safety check.** "All good" when `operational` and no issues, "Something isn't working" when not operational. Otherwise a terra strip: "{n} things need a look", the most severe issue in the app's words (mapped by `code`; an unknown code says "Something needs a look" with Ask Cindro), its fix as the one primary (reviewer → Safety reviewer; rules → House rules; access → the ladder; a bot's issue → "Open {name}'s page"; advanced → Ask Cindro), and "See all {n}" for the rest. `reviewer_inactive` also offers a quiet **Ask first instead**.
+- **How much bots do alone.** Four steps on a rail (a radio group: arrows move, nothing is saved until **Use this**, which shows once the choice differs): Only look, Ask first, Safety reviewer decides, Just do it, each with an example that cross-fades. With the reviewer off, Safety reviewer decides says every grey-area step asks you. Bots with their own step are one line ("Scout has its own step.") that opens the first one's page.
+- **A bot's page** (How it works › Safety, new): Same as everyone or its own step (`policy.mode.set {mode, bot_id}`, `inherit` to clear; a step the ladder doesn't name shows as "Its own setting"), "Held to {step} while it's new" when its stage narrows it, its Off switch, and **Who {name} can hand work to** (`team.links.list/set`; Cindro and a bot's own parent or helpers always can).
+- **Safety reviewer.** One line by state (Not set up / Checking it / Ready to turn on / On / Off / Not answering / Needs setting up again). Open: one lead at a time: the brain (one line with Change once set; Save needs a model), **Check it** (progress, then passed or not, with the unsafe steps it let through), **Turn on** only after a passed check, **Turn off**; Test is quiet beside Check it.
+- **House rules.** "{n} rules". Each rule opens in place (When it applies: Never allow / Always ask / Allow without asking as chips, Turn off/on, Remove with Undo) and goes back whole (only Core's output-only fields stripped). **Add a rule** (Check names the rules it clashes with, then Add). **Earlier versions** say who made each (you or a bot) and what going back drops and adds.
+- **Standing OKs.** Only standing OKs and your own `y` group grants (an `a` restriction or a sharing default is not an OK), in plain words ("Cindro may add calendar events until …"); Revoke says what it will do first and who asks next.
+- **Off switches.** Each bot (with its face, asleep when off) and each device, plus a row for anything else that is off (a tool, a website, a removed bot or device); off rows are red-dim with an Off chip. Turning off Cindro or the phone you OK changes with warns first. STOP shows here when on.
+- **Restore points.** Folder/file with the full path in its title; **Put back** says what it will do first ("Put it back").
+- **Activity record.** Check the record and Save a copy on top, with their result in place; Things to look at (incidents in the app's words, each with Ask Cindro); the latest 8 entries as dense rows (Show more), Refused as a chip. Save a copy says when the record doesn't check out, and too big says to ask for it (never Core's path).
+- **Every slow step says so**; a held change is a terra "Waiting for your OK · OK it in Needs you or on your phone." pill (said once, by the section that owns the change) and ends Saved, "Not changed: you said no.", "Not changed: something else changed first." with Ask again, or "This ask ran out."
+- **Not in P06, with owners:** domains tags (`domains.*`), machine rules (`policy.rules.*`), custom profiles (`policy.profile.*`), the legacy rule list (`policy.*`), intents (`intent.*`, `intent.get`), activity filters (`security.activity`, `policy.decisions` metrics), `grants.add`, `grants.set_agent` (an Undo for a group revoke), `policy.explain`/`policy.test`, "This device" in Off switches (the link doesn't know its own device id yet) and a countdown with Stop waiting on the waiting pill → **P06b** (Detailed). STOP (`emergency.*`) and the `emergency_stop` issue's Resume → L07. Home "Needs you" cards for error-severity issues → S02. The recovery PIN form → P07. The native fingerprint prompt → A02. A native save dialog for Save a copy → A07 (Android) and N06 (desktop). Not UI calls: `snapshot.take` (Core takes them itself before a write), `judge.case`, `judge.check` (the same as `judge.profile.test`), `judge.eval.record`, `judge.result`, `policy.consume`, `policy.decide` (executor or harness calls), `constitution.propose` (a bot's call; you see it as an S06 card), `audit.ingest` (host maintenance), `security.diagnostics` (the same as `overview`).
 - **Tests first:**
   - Opens short: the Use of this PC toggle plus eight regions, one line each, nothing unfolded; glossary words only.
   - Safety check: issues with their fix; the reviewer fix opens Safety reviewer; Ask first instead → `policy.mode.set {mode:"Ask"}`.
@@ -1066,18 +1068,127 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
   - Restore points: Put back confirms then `snapshot.restore`.
   - Activity record: entries and incidents; Check the record ok and broken; Save a copy makes a download.
   - Phone: the same panel; a held change ends on `approval.resolved` allow (no configuration_applied).
+  - Added by the review fixes: the panel's shape (strip, ladder, Standing OKs, Restore points, More; ≤ 10 controls closed), the tile's alert and the phone's computer words (`structure.flow`); held changes in the store (`held.flow`: a wait survives other sections, an OK before the reply, ran out, said once); Core's words mapped by code and the open sections free of banned words (`words.flow`); a bot's Safety on its page (`howitworks.safety.flow`); the TierGate floor (`tierGate.test`); contract cases for preview, set/list/remove/rollback, the reviewer, revoke, restore, team links and a held mode change.
 - Live test: e2e `@live` against a fresh Core: Safety check says the reviewer isn't set up; How much bots do alone → Ask first → Use this applies at once (the hold needs an exposed computer, covered by the flow test); Activity record → Check the record → all entries check out. The contract test covers `policy.mode.get/set`, `security.overview`, `judge.status`, `constitution.list`, `grants.list`, `killswitch.set` → `list` → `clear`, `snapshot.list`, `audit.list/verify/export {inline}` and `incidents.list`.
-- **Outcome (2026-12-14).** Red 3aec5709 (29 flow tests, the contract spec and the live spec); green follows.
+- **Outcome (2026-12-14).** Red 3aec5709 (29 flow tests, the contract spec and the live spec); green 66906f49.
   - Built: `methods/safety.ts` (25 methods; every changing one is `mutating` and keeps X5's held fields), keys `policyMode`/`judge`/`houseRules`/`standingOks` under `policy` and a new `safety` root (`safetyCheck`, `switches`, `restorePoints`, `incidents`, `record`; never saved: a saved "Everything is on" could hide a switch that is off); `policy.changed` and `security.configuration_applied` read both again. `services/safety.ts`: one `useChange(method, reread)` for every security change (Saving…, Saved, Waiting for your OK, then said no / something else changed first / ran out / Core's `apply_error`; an allow without `apply_error` counts as done, so a phone, which never gets `configuration_applied`, ends too), `useReviewer` (reads `judge.status` every 2 s while a check runs), `useStandingOks` (hides group OKs in `revoked`), the record's check and export (a `.jsonl` download). Screens in `src/screens/settings/safety/` (not `permissions/`: the tile is Safety): `SafetyPanel` owns which section is open, so a Safety check fix opens and focuses its section; `Fold`, a vertical `Steps` ladder (Segmented wraps with four long labels) and `Said`. Registry: `safetyCheck`, `reviewer`, `houseRules`, `standingOks`, `offSwitches`, `restorePoints`, `record` are sections (NO_CARD, each with why); `botPermissions` is the How much bots do alone section.
-  - Choices: busy buttons use `aria-disabled`, never `disabled`, so focus stays (the P05 UI review's finding); progress words are muted, never terracotta. A new house rule's id is `r-<time>`; a rule is sent back with only `{id, text, category, enabled}` (Core adds compiled fields to what it lists). Bot names come from `policy.mode.get`, else the team list. `recovery_pin.status.approval_phones` accepts Core's objects and older id strings. Core's legacy stage `trusted` already read as `inherit` (`STAGE_OF`), so `STAGES` is unchanged.
+  - Choices: busy buttons use `aria-disabled`, never `disabled`, so focus stays (the P05 UI review's finding); progress words are muted, never terracotta. A new house rule's id is `r-<time>`; a rule is sent back with only `{id, text, category, enabled}` (Core adds compiled fields to what it lists; wrong, it dropped a rule's scope: the review fixes send it whole). How much bots do alone names bots from `policy.mode.get`, else the team list; the other sections use the team list. `recovery_pin.status.approval_phones` accepts Core's objects and older id strings. Core's legacy stage `trusted` already read as `inherit` (`STAGE_OF`), so `STAGES` is unchanged.
   - Test edits (red tests I wrote, fixed in green): two copy strings followed the glossary lint ("Asking the Safety reviewer…"; "Choose Always when a bot asks for your OK to add one." — "reviewer" alone and "approval" are banned words); Test's busy state is `aria-disabled` (not `disabled`); the open section's toggle is named "Close Safety reviewer" (the Open/Close pattern of P03–P05); Latest is found once Core answers (`findByRole`). Older tests: `registry.test.ts` NO_CARD gains the seven sections; `invalidation.test.ts` `policy.changed` also reads `safety`. New baselines: `shell-{dark,light}-expanded-sheet-safety`.
   - Gates: lint and tokens:check clean; `tsc -b` clean for P06 (two P05 errors in `services/machines.ts` remain until the P05 fixer's commits are merged up; `tsc --noEmit` checks nothing here, as the root tsconfig has `files: []`); unit 147 files / 2058 of 2059 (the one failure is S06's `approvals.flow` PIN lock fixed at 11:12 today, fixed in P02's review fixes, arriving with the stack merge); contract `safety.contract` 5 / 5 (live jarvisd, m-f13 build); e2e + visual + live 106 of 107 (`howitworks.live.spec.ts:50`, fixed by P02 57df0402, arriving with the stack merge).
+- **Outcome: review fixes (2026-12-14).** Three reviews (code: 2 Blockers, 6 Majors, 14 Minors; plan: 2 Blockers, 9 Majors, 13 Minors; UI: 3 Blockers, 14 Majors, 13 Minors). Each red commit comes before its green:
+  - red a9fb105e / green a5be5529: held changes live in the store, house rules are sent whole, the ladder follows Core.
+  - red 725d4855 / green 8c926cb9: Safety uses the app's words, and each section says what it will do and what it did.
+  - red 589ca5fd / green 8109404c: Safety's shape, the tile and phone words, and a bot's Safety on its page.
+  - red b58faf34 / green 7f061825: a bot's own step that the ladder doesn't name still shows as chosen.
+  - red 682c71e6 / green 00873283: the waiting pill, faces on Off switches, the ladder on a rail.
+  - red 45481bff / green 03e81a3e: the wait is said once; Safety baselines with data; the held live case.
+  - red 3b56270d / green 76783471: the TierGate fingerprint floor; 878a5797 types that test for `tsc -b`.
+  - 4b558935: the reviewer's model hint names no models.
+  - Docs: this commit.
+  - Code review, Blockers:
+    - Preview sends the rule's id.
+    - A rule is toggled whole: only `owner`, `compiled`, `enforcement`, `indirect_actions_require_review` and `interpretation` are stripped. A legacy `hard` rule reads as Never allow.
+  - Code review, Majors:
+    - `evaluation.passed` and `cases` are numbers.
+    - Held changes live in F08's `security` slice, by ask id: one wait per method, so it survives sections closing. An OK that lands before Core's reply is kept.
+    - Set up seeds from `j.profile`, and Save needs a model.
+    - Standing OKs list only `y` grants with origin `user`. Revoke confirms first and says who asks next.
+    - The ladder follows Core until you move it.
+    - Off switches show STOP, plus a row for every switch that is off.
+  - Code review, Minors:
+    - Polling goes through `useCoreQuery`'s `refetchInterval`, only while connected. `evaluation_progress.error` is shown.
+    - Test with no verdict, or with `valid:false`, says so.
+    - The bot's step moved to its page, with "Its own setting" and the held hint.
+    - A clash names the other rule.
+    - A held Add clears once it lands.
+    - One `services/download.ts` serves chat, panel and safety. Save says Saved, or that the record doesn't check out.
+    - A held reply with no id fails ("Core held it but gave nothing to OK").
+    - "All good" needs `operational`.
+    - Plain words: `doingWords`, `actorName`.
+    - `receipt_error` says "Saved, but … check it".
+    - Account access sits under More.
+    - No raw `12em`.
+    - The record has Skeleton and Retry.
+    - Deferred: "This device" in Off switches → P06b.
+  - Plan review, Blockers:
+    - The plan's B1 is the same as the code review's B2.
+    - Issues, reviewer states and refusals are mapped by code and state. The fixtures carry Core's real strings, and `words.flow` checks the open sections for banned words.
+  - Plan review, Majors:
+    - M1: the structure above; `structure.flow` checks the order and ≤ 10 controls.
+    - M2: the bot's step, Off switch and teammates are on its page. A bot's issue opens its page.
+    - M3: every RPC has an owner or "not UI" (above, and in FEATURES).
+    - M4: A02 owns the native prompt. The `BIOMETRIC_FLOOR` code is done, with a test. The digest is corrected.
+    - M5: FEATURES has inline Core-gap marks, the false claims are fixed, and P06b is in Units.
+    - M6: Saved shows. The native dialog → A07 and N06.
+    - M7: contract cases cover preview, set/list/remove/rollback, the reviewer, revoke, restore, team links and a held mode change. The live held case is built.
+    - M8: the visual spec has data at compact 390 and expanded 1280. It was written in red (45481bff); its baselines were written in green.
+    - M9: the entry is renamed, and the old lists are marked where each item went.
+  - Plan review, Minors:
+    - Plain-language rules = House rules.
+    - The record's raw ids are mapped.
+    - The stale notes are amended.
+    - Ran out is tested.
+    - The `safety` keys are never saved.
+    - The bot-names claim is narrowed.
+    - The `emergency_stop` Resume → L07; the Home card → S02.
+    - Remove has Undo.
+    - "This device" → P06b.
+    - Owners are named units.
+    - Core-gap rows added (tightening is held; fingerprinted twice).
+    - `a` grants are not OKs. P06b's Features line gains domains and intents.
+  - UI review, Blockers:
+    - B1: the wait is kept, the ladder shows what was asked and can't move, and no second ask is sent.
+    - B2: the reviewer stepper has one lead at a time.
+    - B3: the structure above.
+  - UI review, Majors:
+    - M1: app words.
+    - M2: one primary; terra/red edge.
+    - M3: the tile alert. Home card → S02.
+    - M4: rail and 14 px rungs (controlLine edge), text-colour labels, cross-fade, Use this only when it differs, the "reviewer off" example.
+    - M5: chips for categories.
+    - M6: Undo, clash names, who made each version.
+    - M7: focus returns everywhere, and the landed section shows a ring.
+    - M8: `aria-disabled` looks disabled, and the waiting pill says where to OK it. Countdown and Stop waiting → P06b.
+    - M9: unique names.
+    - M10: faces, red-dim off rows with an Off chip, Cindro and phone warnings.
+    - M11: dense record.
+    - M12: degraded/misconfigured words.
+    - M13: Fold enters and exits, Said lands, the example fades, and reduced motion uses opacity only. The siblings' `layout` glide is not done → P06b.
+    - M14: "Let Cindro use {Core's computer}" off the host.
+  - UI review, Minors:
+    - Done: m1, m2, m3, m5 (moot), m6, m7, m9, m10, m11.
+    - m4: file and folder with the full path in its title; mono text still wraps anywhere.
+    - Not done: m8, the 44 px switch hit area (Connected's shared switch); m12, Skeleton's reserved height (the shared `ui/Skeleton`); m13, a wide record at expanded. All three → P06b.
+  - API changes later units adapt to:
+    - `useChange` gains `pending`; `clear()` keeps a change that still waits; waits are shared per method and keep their params.
+    - `Steps` gains `disabled`; a new `Chips`.
+    - `Said`'s `savedWords` accepts undefined, and Said is now a `motion.p` with `data-kind`.
+    - `Fold` props are unchanged, and Esc closes it.
+    - `SafetyPanel {more, focusRow}`.
+    - `CheckSection` and `ModesSection` take `{goTo}`.
+    - The Vault slot sits between Restore points and More.
+    - New `services/download.ts`.
+    - New `team.links.list/set`.
+    - New in services: `MODE_ORDER`, `useOpenBot`, `useTeammates`, `useSafetyAlert`, `useBotLooks`.
+    - New `BIOMETRIC_FLOOR`.
+  - Test edits (existing tests changed) are listed in each green commit:
+    - ingest's X5 wait;
+    - the reviewer fixture's numbers;
+    - Check's id;
+    - the rule switch;
+    - `safetyCore` fixtures with Core's strings;
+    - `safety.flow`'s helpers, first test, and "each bot" moved to the bot page;
+    - `words.flow` uses `section()`;
+    - `safety.live` for the new layout;
+    - `shell.visual` waits for Restore points.
+  - Gates (logs in the fixer's scratchpad): lint and tokens:check clean; `tsc -b` clean but the two known P05 errors in `services/machines.ts` (234, 245); unit + component 2136 of 2137 (the known S06 `approvals.flow` PIN-lock test); contract 19 files / 90 tests passed (m-f13 jarvisd); Playwright e2e + visual + live 114 of 116: `howitworks.live:50` (known, fixed by P02 57df0402 upstream) and `chat.live:117` ("queued, then delivered"), which is timing-flaky: it failed 1 of 2 runs on the original green 66906f49 and 1 of 3 on this branch's head, passing the others.
 
 **P06b Settings › Safety: Detailed extras**
-- Features: A.policy-autonomy (rest), A.security-center (domains, activity), C.security-policy (rest).
+- Features: A.policy-autonomy (rest), A.security-center (domains, activity), A.security-reviewer (intents), C.security-policy (rest), C.emergency-stop (domains).
 - Files: `src/screens/settings/safety/*`.
 - Deps: P06.
 - Scope: domain tags (`domains.list/set/clear`: personal, school, business, lab, production per bot, device, repo, VM), machine rules (`policy.rules.list/add/remove` with `policy.dry_run` as the preview, never `policy.decide`), custom modes (`policy.profile.set/remove`), the legacy rule list (`policy.list/add/update/remove/set_default`), what each bot is doing now (`intent.active`), activity with filters and the reviewer's numbers (`security.activity`, `policy.decisions` metrics, polled: no live event), a new Standing OK (`grants.add`: an ask, native tools only), Off switches for a tool or a domain. All under Detailed.
+- From P06's review fixes: an Undo for a group Standing OK revoke (`grants.set_agent`); why a step was allowed or asked (`policy.explain`, `policy.test`); `intent.get`; "This device" in Off switches (turning off the device the app runs on closes its own socket before Core replies; the link needs its own device id); a countdown and Stop waiting on the waiting pill (from the approval's `expires_at`).
 - Tests first and live test: as P06, per call; the phone hides `policy.rules.*`, `grants.add` and `policy.dry_run` (`unknown_method`) with "Set from a computer."
 
 **P07 Settings › Vault and Usage & updates**
@@ -1163,6 +1274,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Live test: e2e `@live`: hold STOP → `emergency.status` engaged → sends fail with `emergency_stop` → resume via the harness (phone role) → normal.
 - DoD: STOP is reachable in one action from every screen and in compact More.
 - From P06's Core read: there is no `emergency.*` event (poll `emergency.status`, or `status.get.emergency_stop`, and read again on the `approval.resolved` "emergency stop" denials); the local admin app can resume directly, a remote desktop gets `forbidden` ("only your phone can approve this"); `policy.mode.set` still works while stopped, `grants.add` answers `unavailable`.
+- From P06's review fixes: the Safety check's `emergency_stop` issue leads to STOP's Resume (today it says to Ask Cindro); Off switches already show STOP when it is on.
 
 **L08 Manifest pages**
 - Features: M.manifest-custom-pages, A.connection-status (status segments, `tui.layout.*`).
@@ -1216,6 +1328,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Tests first: the three-way merge truth table (create/edit/delete on each side, conflicts → `(laptop)` copy, the first sync never deletes, skip rules); path traversal rejection; the OAuth listener (state check, 5-minute expiry, single use); the pem size cap.
 - Live test: `scripts/folder_sync_smoke.py`-style against jarvisd: two-way sync of a temp folder with a conflict; `--sync-once`.
 - DoD: the red team signs off on path handling.
+- From P06: a desktop save-file dialog for Safety › Activity record › Save a copy (FEATURES A.security-center Native); WebKitGTK may ignore `download` on blob URLs. Route it through `services/download.ts` `downloadBlob`.
 
 **N07 Helpers: coding provider, stats, clipboard, browser launch**
 - Features: N.coding-provider-local, N.system-stats, N.clipboard-image-paste (native), N.clipboard-copy, N.chrome-extension-guide (native).
@@ -1256,6 +1369,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Tests first: JCS vectors identical to `core/src/ApprovalProof.cpp` expectations; key properties (StrongBox when available, invalidated on enrollment); enrolment signature format per slot; KeyPermanentlyInvalidated → re-enrol prompt; deny without biometric.
 - Live test: emulator with an enrolled fingerprint: `device.approval_key.register` accepted within 15 minutes of pairing → a mock-brain approval → `approval.respond{proof}` accepted by jarvisd (not `bad_proof`).
 - DoD: the red team signs off. The proof is never built in JS.
+- From P06: the phone's fingerprint before Off switches' Turn back on, Put back, the Safety reviewer and House-rule changes. Core's capability map leaves out `snapshot.restore` and `domains.set/clear`; the TS TierGate keeps a floor for them (`BIOMETRIC_FLOOR` in `protocol/contractC/capabilities.ts`). A held security change on a phone is fingerprinted twice (TierGate, then the approval's proof): fold them into one prompt if the native side can.
 
 **A03 Connection service, notifications, FCM, deep links**
 - Features: C.bg-connection-service, C.fcm-push, C.routed-notifications, C.lockscreen-approval (notification), C.deep-links, C.emergency-stop (Stop all), P.notifications.
@@ -1294,6 +1408,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Tests first: name sanitization; 12 MiB inline vs `file.get`; SAF upload limits (11 MiB); sha256 verify; share intent parsing (text, URL, image, PDF).
 - Live test: emulator: `file.push{name,b64}` from the harness → offer → open; share a URL into Cindro → appears in Captures → sent to the chosen bot.
 - DoD: FileProvider paths are scoped to cache/downloads only.
+- From P06: Safety › Activity record › Save a copy needs a native save on Android (a Tauri WebView ignores `download` on blob URLs): a SAF create-document or the share sheet for a `.jsonl`. It goes through `services/download.ts` `downloadBlob`, which chat and panel use too.
 
 **A08 Phone setup, phone tools, unlock and identity banner**
 - Features: P.phone-pair-setup (stepper), P.phone-tools, C.desktop-unlock-2fa, C.heartbeat-liveness (caps), C.reconnect-auth (banner), C.config-tools-devices (unpair self), A.desktop-lock (phone side).
