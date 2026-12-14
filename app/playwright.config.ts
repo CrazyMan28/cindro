@@ -7,9 +7,9 @@ const BASE_URL = `http://127.0.0.1:${PORT}`;
 
 /**
  * Playwright layers:
- * - e2e:    the built app (vite preview); `@live` excluded. F07 built the fake daemon
- *           (tests/fake-daemon/server.ts) but did not wire it here: F09, the shell whose
- *           ConnectionPill is the first screen that connects, starts it for these specs.
+ * - e2e:    the built app (vite preview); `@live` excluded. F09's specs need no Core: no link,
+ *           or a dev link to a closed port. F07's fake daemon (tests/fake-daemon/server.ts) is
+ *           not wired yet: it needs a cassette of the app's own connect (S04, see PLAN F07).
  * - live:   the same specs tagged `@live`, against a real jarvisd. F07 built the harness
  *           (tests/contract/harness); F09 wires it here with its first `@live` spec.
  * - visual: screenshot specs (`*.visual.spec.ts`, from F02).
@@ -54,7 +54,7 @@ export default defineConfig({
     // instead of silently testing a stale preview or another worktree's app. --bypass-lock:
     // Vite refuses a second preview of one project, but a `bun run preview` left running on
     // 4173 must not block verify; this server is separate and serves the fresh build.
-    command: `VITE_GALLERY=1 bun run build && node_modules/.bin/vite preview --host 127.0.0.1 --port ${PORT} --strictPort --bypass-lock`,
+    command: `VITE_GALLERY=1 VITE_DEV_LINK=1 bun run build && VITE_DEV_LINK=1 node_modules/.bin/vite preview --host 127.0.0.1 --port ${PORT} --strictPort --bypass-lock`,
     url: BASE_URL,
     reuseExistingServer: false,
     timeout: 120_000,

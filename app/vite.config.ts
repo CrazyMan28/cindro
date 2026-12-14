@@ -23,9 +23,10 @@ export default defineConfig({
     watch: { ignored: ["**/src-tauri/**"] },
   },
   // The browser test layers (Playwright against `vite preview`) run under the same CSP as the
-  // Tauri webview, minus the IPC sources, so a violation fails the smoke's console check.
+  // Tauri webview, minus the IPC sources, so a violation fails the smoke's console check. A
+  // dev-link build (VITE_DEV_LINK=1, F09) may also open a WebSocket to a loopback Core.
   preview: {
-    headers: { "Content-Security-Policy": browserCsp(tauriSecurity().csp) },
+    headers: { "Content-Security-Policy": browserCsp(tauriSecurity().csp, { devLink: process.env.VITE_DEV_LINK === "1" }) },
   },
   envPrefix: ["VITE_", "TAURI_ENV_"],
   build: {

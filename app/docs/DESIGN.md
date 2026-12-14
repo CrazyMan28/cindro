@@ -14,7 +14,7 @@ This document sets the design system, information architecture, screens, motion,
 >
 > To change the face, edit the shared spec and regenerate every copy. Never fork it into `app/`.
 >
-> The look is **B+ "Paper plus"** (F00, §0), recorded in `ui/BRIEF.md`; motion is `ui/MOTION.md`. Where this document disagrees with them, they win. §4, the primitives in §5, §7 and §11 follow B+ now; the rest of §1–§6 is rewritten per area as it is built. §8–§12 (anticipation, glossary, flows as behaviour, accessibility, decisions) stay. FEATURES.md is the scope and PLAN.md is the build order.
+> The look is **B+ "Paper plus"** (F00, §0), recorded in `ui/BRIEF.md`; motion is `ui/MOTION.md`. Where this document disagrees with them, they win. §4, the primitives in §5, §7 and §11 follow B+ now, and so do the frame's rows in §1 and all of §3 (F09); the rest of §1–§6 is rewritten per area as it is built. §8–§12 (anticipation, glossary, flows as behaviour, accessibility, decisions) stay. FEATURES.md is the scope and PLAN.md is the build order.
 
 ## Contents
 
@@ -56,11 +56,11 @@ This document sets the design system, information architecture, screens, motion,
 
 | Code | Surface | Component root |
 |---|---|---|
-| **SH.Spine** | Desktop left nav, 64 px | `<Spine>` |
-| **SH.Tabs** | Compact bottom tabs, 64 dp: Home · Bots · Inbox · More | `<TabBar>` |
-| **SH.Title** | Title bar, 40 px: connection pill, latency, device dots, **Now pill**, mode chip, STOP | `<TitleBar>`, `<ConnectionPill>`, `<NowPill>`, `<ModeChip>`, `<StopButton>` |
-| **SH.Rail** | Activity rail with Now / Coming up / Devices (side slot on Home, Bots, Inbox); on other screens the **Now sheet** | `<ActivityRail>`, `<NowSheet>` |
-| **SH.Lens** | Ctrl K / Search: search, quick switch and commands | `<Lens>` |
+| **SH.Top** | Desktop top bar, 56 px (BRIEF §3, F09): Home · Team · Inbox, the ask bar, the Now pill, the connection pill, STOP, the Cindro face. No Spine, no Settings tab, no menu | `<TopBar>`, `<NavLinks>`, `<AskBar>`, `<NowPill>`, `<ConnectionPill>`, `<HoldButton tone="stop">`, `<CindroFace>` |
+| **SH.Bottom** | Compact (Android and the 540 px Dock): a top strip (face, pill, STOP), a floating ask bar with the Now pill, and a 64 dp bottom bar Home · Team · Inbox | `<BottomBar>`, `<NavLinks bar="bottom">`, `<AskBar floating>` |
+| **SH.Ask** | The ask bar and the Ask dialog (Ctrl K; `?ask=` in the URL): one place to ask, search and switch. Search and sending are S10's | `<AskBar>` |
+| **SH.Sheet** | The Cindro sheet from the face (`?sheet=`): four tiles You · Connected · Safety · About. From the right on desktop, from the bottom on compact | `<CindroFace>` |
+| **SH.Rail** | The side slot on Home, Team, a bot and Inbox: a quiet placeholder card until S02's activity rail (Now / Coming up / Devices) fills it | `<ActivityRail>` (S02) |
 | **SH.Toast** | Toasts and undo bar | `<Toaster>` |
 | **W0 Wake** | Boot animation | `<Wake>` |
 | **W1 Connect** | First-run connection: local, find server, pair, install mode, what bots may use | `<ConnectFlow>` |
@@ -91,7 +91,7 @@ FEATURES.md lists every item with its surface. The rules behind the mapping:
 | A bot's tasks, memory, skills, files, notes, action history, computer thumbnail, app | **C.Panel** |
 | Things waiting on you, briefs, alerts, reviews, phone messages, calls, captures | **I Inbox** |
 | Configuration | **SET**, plus the matching chat card |
-| Security posture and STOP | **SET › Permissions**, STOP in the title bar (More › STOP tile on Android) |
+| Security posture and STOP | **The Cindro sheet › Safety**, STOP always in the top bar (the top strip on compact and Android) |
 | Calls | **K Call**, Inbox › Messages & calls, SET › Connections › Phone calls |
 | Phone-only native (lock-screen approval, widgets, QS tile, share target) | **AN** |
 
@@ -111,34 +111,35 @@ Settings has six sections (§6.12). Each row uses the §9 glossary.
 
 ### 3.1 Breakpoints (window width, in every mode)
 
+The frame is BRIEF §3's: a top bar on desktop, a bottom bar on compact, never a Spine. `app/src/shell/layout.ts` holds the math and `layout.test.ts` checks the sums.
+
 | Class | Width | Layout |
 |---|---|---|
-| compact | < 600 | Bottom tabs, single column, panel and Now as sheets (identical to Android) |
-| medium | 600–1023 | Spine (64), one center column, side slot as an overlay sheet from the right (360) |
-| expanded | 1024–1439 | Spine 64 + center (min 640, content max 760) + side slot 320 |
-| large | ≥ 1440 | Spine 64 + chat list column 280 (in Chat only) + center (min 640) + side slot 360 |
+| compact | < 600 | Top strip 56 (face, pill, STOP) + one column + floating ask bar + bottom bar 64 (Home · Team · Inbox); the side slot and the Cindro sheet rise from the bottom (identical to Android) |
+| medium | 600–1023 | Top bar 56 with a shorter ask ("Ask Cindro", no key hint) and the short pill; one centre column; the side slot is a 360 sheet (S07, see PLAN F09 Outcome) |
+| expanded | 1024–1439 | Top bar 56; centre (content max 760) + side slot 320 |
+| large | ≥ 1440 | Top bar 56; chat list 280 (on a bot's page only) + centre + side slot 360 |
 
-**The widths add up.** At 1024: 64 + 640 + 320 = 1024. At 1280: 64 + 896 + 320 = 1280 (the 760 content column is centred in 896). At 1440 in a chat: 64 + 280 + 736 + 360 = 1440. Below 1440 the chat list is reached with the header back chevron or Ctrl K. There is never a fourth column. A layout unit test asserts these sums (F09).
+**The widths add up.** At 1024: 704 + 320 = 1024 (the 760 content column fits the 704 centre at its padding). At 1280: 960 + 320 = 1280, the content centred in 960. At 1440 on a bot's page: 280 + 800 + 360 = 1440. There is never a fourth column. The side slot collapses to a 56 px face column (S07).
 
 ### 3.2 Desktop expanded
 
 ```
-┌Title 40 ─ [● cindro-core · 23 ms] [laptop● phone●]  [◉ Atlas · Reading CI logs · 0:12 ▾]  [School ▾] [■ STOP] ┐
-│Spine│                Center (fluid, content max 760)                                │ Side slot 320/360 │
-│ 64  │  Home / Bots / Inbox / Chat                                                   │ Home/Bots/Inbox:  │
-│ ⌂   │                                                                               │   Activity rail   │
-│ ◉◉◉ │                                                                               │ Chat: Bot panel   │
-│ ✉ 3 │                                                                               │                   │
-│ ⌕   │                                                                               │                   │
-│ ⚙   │                                                                               │                   │
-└─────┴───────────────────────────────────────────────────────────────────────────────┴───────────────────┘
+┌ Top bar 56 ────────────────────────────────────────────────────────────────────────────────────────────┐
+│ (Home) Team Inbox·2   [⌕ Ask or tell Cindro anything      Ctrl K]   ◉ 2 tasks running  ● Connected  [STOP] (face) │
+├────────────────────────────────────────────────────────────────────────────┬───────────────────────────┤
+│            Centre (content max 760)                                        │ Side slot 320 / 360       │
+│            Today / Team / Inbox / a bot / a task                           │ Home, Team, Inbox: Now    │
+│                                                                            │ A bot's page: bot panel   │
+└────────────────────────────────────────────────────────────────────────────┴───────────────────────────┘
 ```
 
-- **Spine (64 px).** Home, Bots, Inbox (amber count), Search (opens Lens), Settings pinned at the bottom. Below Bots sit up to 5 **pinned faces** (32 px) with live state rings. Clicking one opens that bot's chat (shared element #2).
-- **Side slot.** It has one job per screen, to fix the "two competing right-side concepts" problem. On **Home, Bots and Inbox** it holds the **Activity rail** (Now · Coming up · Devices). In **Chat** it holds the **Bot panel**. In Chat, Now is one click away through the title bar **Now pill**, which opens the **Now sheet** as a 360 px popover sheet under the pill. The slot collapses (`]` key or chevron) to a 56 px face column: active bots' faces with progress rings, plus amber dots for "needs you".
-- **Now pill** (title bar, shown whenever any work runs or anything needs you): the face (20), the top `selectActivity()` line and a timer. Amber when the top item needs you. The same component is the compact Now pill.
-- **Stage** takes the whole window except the title bar. The Spine becomes a top-left **Close** button (Esc). Stage tabs (Computer · App · Code · Browser) sit top-centre when a bot has more than one.
-- **Settings** is an in-window sheet (§6.12) with a shared element from the gear. It is never a second OS window, so there is no second socket.
+- **Top bar (56 px, transparent on the paper grain).** Home · Team · Inbox on the left: the place you are on sits on a raised paper pill; Inbox shows a count of what needs you. The **ask bar** grows into the free space (up to 520) and opens the Ask dialog (Ctrl K, `?ask=`), which grows from the bar: a paper card with a terra ring while it is open (the blue `focus` ring is for keyboard focus on controls). On the right: the **Now pill** ("N tasks running", only while work runs), the **connection pill** (it is the P.offline-state banner: Connecting, Reconnecting in N s with Retry now, Not connected with Connect, Key not accepted with Repair), **STOP** (a hold control, red only while held) and the **Cindro face**, which opens the Cindro sheet.
+- **Cindro sheet** (`?sheet=`): a floating paper card from the right, four tiles You · Connected · Safety · About. Sheets and dialogs render above every bar (on a phone, above the floating ask and the bottom bar). Settings, accounts and safety live here, never in a Settings tab. It grows from the face.
+- **Side slot.** One job per place. On Home, Team and Inbox it holds the activity rail (S02); on a bot's page, the bot panel. Until they land it is a dashed placeholder card.
+- **Pages never show sample data.** Not connected, the page body says "cindro-core isn't reachable" with Retry (or Connect when there is no link); its sections speak only once the stores are seeded from Core. Every empty state has one next step.
+- **Stage** takes the whole window except the top bar; Esc closes it.
+- **Settings** are the Cindro sheet's tiles, in-window. Never a second OS window, so there is no second socket.
 
 ### 3.3 Desktop compact modes
 
@@ -153,26 +154,27 @@ Summon and pop-out windows are separate Tauri windows. They do **not** open sock
 
 ### 3.4 Android (same look as compact)
 
-- **Bottom tabs** (64 dp + gesture inset): Home · Bots · Inbox · More. More holds Search, Settings, Devices, Help and a red **STOP** tile at the top.
-- **Now pill**: a 40 dp floating capsule 8 dp above the tabs whenever work runs or anything needs you. Dragging it up opens the **Now sheet** (detents 40 dp / 50% / 92%).
+- **Bottom bar** (64 dp + gesture inset): Home · Team · Inbox. The place you are on has a terra dot that glides between them. Search is the ask bar; settings are the Cindro sheet from the face; STOP sits in the top strip.
+- **Floating ask bar** above the bottom bar, with the Now pill beside it whenever work runs. Dragging the Now pill up opens the Now sheet (S07).
 - **Chat** is full screen. The header face opens the **Bot panel** as a bottom sheet (radius 28). Stage is full screen, rotates to landscape and goes immersive. Predictive back scrubs the reverse shared-element animation.
-- **Entry points**: notifications (deep links), the "Talk to Cindro" Quick Settings tile → V, the assistant gesture → V sheet, the share target → Inbox › Captures with a "Send to…" bot picker, and home widgets.
+- **Entry points**: notifications (deep links), the "Talk to Cindro" Quick Settings tile → V, the assistant gesture → V sheet, the share target → Inbox › Captures with a "Send to…" bot picker, and home widgets. A deep link from another app never acts on its own: unlock and voice links ask first (`confirm`).
 
 ### 3.5 Keys (desktop)
 
 | Key | Action |
 |---|---|
-| Ctrl K | Lens |
+| Ctrl K | The Ask dialog (Ctrl only; no Apple key) |
+| G then H / T / I | Home / Team / Inbox (not while typing) |
 | Ctrl N | New message to the executive |
 | Ctrl 1–5 | Pinned bots |
 | Ctrl . | Stop the current turn (shows "Stopping…"; no confirmation, because stopping is always safe and resumable by typing) |
-| Hold Ctrl Shift . for 600 ms | **STOP everything**. A hold ring fills around the STOP button; releasing early cancels. |
+| Hold Ctrl Shift . for 600 ms | **STOP everything**. A hold ring fills around the STOP button; releasing early cancels. Holding STOP itself (pointer, Space or Enter) does the same. |
 | Esc | Closes the top layer only. **Never stops a turn.** The one exception is the real-screen Driving overlay, where Esc cancels the take-over, because that is the safety contract. |
 | Hold Ctrl Shift M | In-app push to talk (Win+Space is the global hotkey) |
 | `/` in composer | Slash menu |
 | Tab on an intent ghost chip | Opens the suggested card |
 | `]` | Collapse or expand the side slot |
-| `?` in Lens | Shortcut list |
+| `?` in the Ask dialog | Shortcut list (S10) |
 
 No action is bound to paste-like chords (Ctrl V, Ctrl Shift V, Ctrl Insert, Shift Insert).
 
@@ -370,9 +372,9 @@ Three segments (§2). The list has rows with face, source line, title, time and 
 - **Captures** filter: items with provenance, status, routed bot and extracted info, plus Retry / Archive / Send to….
 - **Empty:** "Nothing needs you" with a receipt count and **See what was handled**.
 
-### 6.9 SH.Lens
+### 6.9 SH.Ask (was Lens)
 
-- A 640 px e4 sheet at top centre (full screen on compact). The input sits in front of grouped results: Chats, Bots, Memories, Skills, Tasks, Notes, Pages, Commands, Settings rows.
+- The Ask dialog F09 built (`AskBar.tsx`): a 640 px paper card that grows from the ask bar (from the bottom on compact), Ctrl K or the bar, `?ask=` in the URL so Back closes it. S10 fills it: the input sits in front of grouped results: Chats, Bots, Memories, Skills, Tasks, Notes, Pages, Commands, Settings rows.
 - The coverage line is honest, for example "Searching chats, memories, skills, tasks and notes". It lists any source not yet searchable.
 - Arrow keys and Enter; `?` shows shortcuts.
 
@@ -732,7 +734,7 @@ Suspend and resume use `onboarding.suspend`, `onboarding.retry` and `onboarding.
 | Conflict | Decision | Why |
 |---|---|---|
 | Settings: 6 sections (Dec 13 plan) vs 17 rows (PARITY_CHECKLIST) | **6 sections.** The 17 rows fold in as panels (§6.12) | The latest plan; non-technical users |
-| Android nav: 4 tabs vs 5 destinations | **4 tabs** (Home · Bots · Inbox · More); Search and Settings live in More. Desktop Spine has all 5 | Both satisfied; the plan wins on phone |
+| Android nav: 4 tabs vs 5 destinations | **Superseded by BRIEF §3 (F09): three places, Home · Team · Inbox,** on both phone and desktop. Search is the ask bar; settings are the Cindro sheet from the face; STOP is always in the bar. No More tab, no Spine | BRIEF wins; fewer places, nothing hidden in a menu |
 | Phone calls setup: "Settings → API keys" (PHONE_CALLS_PLAN.md:132) vs a chat card | **Calls card** with an embedded key paste box; the Settings row opens the same card | That doc line is a dead end |
 | Home: a TodayStrip in chat (Direction 0) vs a Home page (plan) | **Home page** is primary; the TodayStrip is a collapsible line in the executive chat | The plan says the app opens on Home |
 | Settings window: separate OS window vs in-window | **In-window sheet** | No second socket, a real shared element, less disorientation |

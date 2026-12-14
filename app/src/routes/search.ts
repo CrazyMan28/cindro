@@ -1,0 +1,57 @@
+/**
+ * Route params and overlay search params (PLAN F09). Bad values fall back to a sane default or
+ * are dropped; nothing here throws, so a stale or hand-typed URL always lands somewhere.
+ */
+export const SHEETS = ["you", "connected", "safety", "about"] as const;
+export type Sheet = (typeof SHEETS)[number];
+export const TASK_KINDS = ["computer", "app", "code", "browser", "canvas", "replay"] as const;
+export type TaskKind = (typeof TASK_KINDS)[number];
+export const INBOX_SEGMENTS = ["needs-you", "updates", "messages"] as const;
+export type InboxSegment = (typeof INBOX_SEGMENTS)[number];
+
+export interface AppSearch {
+  sheet?: Sheet;
+  ask?: string;
+  panel?: string;
+  card?: string;
+  unlock?: string;
+  voice?: true;
+  preview?: string;
+  /**
+   * Set by an Android deep link whose origin native could not prove (native/deepLinks.ts):
+   * whoever acts on `unlock` or `voice` must ask for an in-app OK first.
+   */
+  confirm?: true;
+}
+
+const ASK_MAX = 500;
+/** An id: starts with a letter or digit (so never `.`, `..` or a leading dash), at most 128. */
+const TOKEN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
+const CHALLENGE = /^[A-Za-z0-9_-]{1,512}$/;
+
+const oneOf = <T extends string>(list: readonly T[], v: unknown): T | undefined =>
+  typeof v === "string" && (list as readonly string[]).includes(v) ? (v as T) : undefined;
+const token = (v: unknown, re = TOKEN): string | undefined => (typeof v === "string" && re.test(v) ? v : undefined);
+
+export function parseSearch(raw: Record<string, unknown>): AppSearch {
+  const out: AppSearch = {};
+  const sheet = oneOf(SHEETS, raw.sheet);
+  if (sheet) out.sheet = sheet;
+  // Present (even empty) means Ask is open; its text is the draft.
+  if (typeof raw.ask === "string") out.ask = raw.ask.slice(0, ASK_MAX);
+  const panel = token(raw.panel);
+  if (panel) out.panel = panel;
+  const card = token(raw.card);
+  if (card) out.card = card;
+  const unlock = token(raw.unlock, CHALLENGE);
+  if (unlock) out.unlock = unlock;
+  if (raw.voice === "1" || raw.voice === 1 || raw.voice === true) out.voice = true;
+  const preview = token(raw.preview);
+  if (preview) out.preview = preview;
+  if (raw.confirm === "1" || raw.confirm === 1 || raw.confirm === true) out.confirm = true;
+  return out;
+}
+
+export const taskKind = (v: string): TaskKind | undefined => oneOf(TASK_KINDS, v);
+export const inboxSegment = (v: string): InboxSegment => oneOf(INBOX_SEGMENTS, v) ?? "needs-you";
+export const isId = (v: string): boolean => TOKEN.test(v);

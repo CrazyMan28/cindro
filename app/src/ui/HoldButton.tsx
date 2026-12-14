@@ -15,10 +15,15 @@ export interface HoldButtonProps {
   /** Defaults to the `hold` token (600 ms). */
   holdMs?: number;
   children: ReactNode;
+  /**
+   * `stop`: the frame's STOP: transparent with a red edge so it never reads as a main action,
+   * red only while held. Its size never changes while held.
+   */
+  tone?: "default" | "stop";
 }
 
 /** Commits only after a full press-and-hold; releasing early cancels. A ring fills meanwhile. */
-export function HoldButton({ onHold, holdMs = ms("hold"), children }: HoldButtonProps) {
+export function HoldButton({ onHold, holdMs = ms("hold"), children, tone = "default" }: HoldButtonProps) {
   const id = useId();
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const tick = useRef<(() => void) | null>(null);
@@ -65,7 +70,8 @@ export function HoldButton({ onHold, holdMs = ms("hold"), children }: HoldButton
   return (
     <button
       type="button"
-      className={s.hold}
+      className={tone === "stop" ? `${s.hold} ${s.holdStop}` : s.hold}
+      data-tone={tone}
       data-holding={holding ? "true" : "false"}
       aria-describedby={id}
       onPointerDown={start}
@@ -86,8 +92,24 @@ export function HoldButton({ onHold, holdMs = ms("hold"), children }: HoldButton
         <circle className={s.holdTrack} cx="18" cy="18" r="15.9" pathLength={100} />
         <circle cx="18" cy="18" r="15.9" pathLength={100} />
       </svg>
-      {children}
-      {left !== null && <span className={s.holdCount}>{ui.holdCountdown((left / 1000).toFixed(1))}</span>}
+      {tone === "stop" ? (
+        // STOP keeps its footprint: under reduced motion the count takes the word's place, in
+        // the same grid cell, so nothing beside it moves (F09 review C3).
+        <>
+          <span className={s.holdFace} aria-hidden="true">
+            <span className={left === null ? s.holdCell : `${s.holdCell} ${s.holdHidden}`}>{children}</span>
+            <span className={left === null ? `${s.holdCell} ${s.holdCount} ${s.holdHidden}` : `${s.holdCell} ${s.holdCount}`}>
+              {ui.holdSeconds(((left ?? holdMs) / 1000).toFixed(1))}
+            </span>
+          </span>
+          <span className={s.srOnly}>{children}</span>
+        </>
+      ) : (
+        <>
+          {children}
+          {left !== null && <span className={s.holdCount}>{ui.holdCountdown((left / 1000).toFixed(1))}</span>}
+        </>
+      )}
       <span id={id} className={s.srOnly}>
         {ui.holdToConfirm}
       </span>

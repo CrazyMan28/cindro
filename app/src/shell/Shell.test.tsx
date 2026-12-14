@@ -1,0 +1,329 @@
+/**
+ * F09: the frame (PLAN F09, BRIEF §3): desktop top bar Home · Team · Inbox, the ask bar, the live
+ * status, STOP and the Cindro face; compact bottom bar; no Settings tab, no menu. Esc closes the
+ * top layer and never stops work. Services re-seed the stores on every connect.
+ */
+import { createMemoryHistory } from "@tanstack/react-router";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import { App } from "../app";
+import { FakeCore, FakeLink } from "../protocol/link/FakeLink";
+import { memoryStore } from "../protocol/outbox";
+
+function core() {
+  const c = new FakeCore();
+  c.handle("ping", () => ({ pong: true }));
+  c.handle("session.subscribe", (p) => ({ subscribed: p.session_ids }));
+  c.handle("events.since", () => ({ events: [], has_more: false, last_gseq: 0 }));
+  c.handle("bots.list", () => ({ bots: [{ id: "exec", name: "Cindro", standing_session_id: "s_exec" }] }));
+  c.handle("jobs.list", () => ({ jobs: [] }));
+  c.handle("approval.pending", () => ({ approvals: [] }));
+  c.handle("question.list", () => ({ questions: [] }));
+  c.handle("phone.calls.list", () => ({ live: [] }));
+  c.handle("emergency.stop", () => ({ ok: true }));
+  return c;
+}
+
+function setWidth(w: number) {
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: w });
+  window.dispatchEvent(new Event("resize"));
+}
+
+function renderApp(path = "/home", width = 1280) {
+  setWidth(width);
+  const c = core();
+  const link = new FakeLink(c, { outbox: memoryStore() });
+  const history = createMemoryHistory({ initialEntries: [path] });
+  const view = render(<App link={link} history={history} />);
+  return { c, link, history, view };
+}
+
+afterEach(() => { setWidth(1024); });
+
+/** The Now pill's line; Home's Happening now (inside main) may say the same words. */
+async function nowPill(text: string) {
+  const outside = await waitFor(() => {
+    const found = screen.getAllByText(text).filter((el) => !screen.getByRole("main").contains(el));
+    expect(found).toHaveLength(1);
+    return found;
+  });
+  return outside[0] as HTMLElement;
+}
+
+describe("the frame on desktop", () => {
+  it("top bar: Home, Team, Inbox, the ask bar, the status, STOP and the Cindro face; no Settings, no menu", async () => {
+    renderApp();
+    const nav = await screen.findByRole("navigation", { name: "Main" });
+    expect(nav).toHaveAttribute("data-bar", "top");
+    for (const name of ["Home", "Team", "Inbox"]) expect(within(nav).getByRole("link", { name: new RegExp(`^${name}`) })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Ask/ })).toHaveAttribute("aria-keyshortcuts", "Control+K");
+    expect(screen.getByRole("button", { name: /STOP/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Cindro" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /settings/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /menu|settings/i })).toBeNull();
+    await waitFor(() => { expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Connected"); });
+  });
+
+  it("the links go where they say", async () => {
+    const { history } = renderApp();
+    fireEvent.click(await screen.findByRole("link", { name: /^Team/ }));
+    await waitFor(() => { expect(history.location.pathname).toBe("/team"); });
+    expect(screen.getByRole("heading", { level: 1, name: "Team" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("link", { name: /^Inbox/ }));
+    await waitFor(() => { expect(history.location.pathname).toBe("/inbox/needs-you"); });
+  });
+
+  it("/ goes to /home; an unknown place goes home too", async () => {
+    const { history } = renderApp("/");
+    await waitFor(() => { expect(history.location.pathname).toBe("/home"); });
+    const other = renderApp("/nowhere");
+    await waitFor(() => { expect(other.history.location.pathname).toBe("/home"); });
+  });
+
+  it("an unknown task kind goes back to the bot's page", async () => {
+    const { history } = renderApp("/team/exec/task/teleport");
+    await waitFor(() => { expect(history.location.pathname).toBe("/team/exec"); });
+  });
+
+  it("Inbox shows how many things need you", async () => {
+    const { c } = renderApp();
+    await screen.findByRole("navigation", { name: "Main" });
+    await waitFor(() => { expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Connected"); });
+    act(() => {
+      c.emit("approval.requested", { approval_id: "ap_1", session_id: "s_exec", question: "Run it?", options: ["Allow", "Deny"], risk: "low", created_at: 1, expires_at: Date.now() + 60_000 });
+    });
+    await waitFor(() => { expect(screen.getByRole("link", { name: "Inbox, 1 needs you" })).toBeInTheDocument(); });
+  });
+
+  it("Inbox stops counting an approval once it has run out", async () => {
+    const { c } = renderApp();
+    await waitFor(() => { expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Connected"); });
+    act(() => {
+      // Core gives it 300 ms of life; the app counts that from when it heard of it.
+      c.emit("approval.requested", { approval_id: "ap_short", session_id: "s_exec", question: "Run it?", options: ["Allow", "Deny"], risk: "low", created_at: 1_000, expires_at: 1_300 });
+    });
+    await waitFor(() => { expect(screen.getByRole("link", { name: "Inbox, 1 needs you" })).toBeInTheDocument(); });
+    await waitFor(() => { expect(screen.getByRole("link", { name: /^Inbox$/ })).toBeInTheDocument(); }, { timeout: 2000 });
+  });
+
+  it("the Now pill counts running tasks in plain words", async () => {
+    const { c } = renderApp();
+    await waitFor(() => { expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Connected"); });
+    act(() => {
+      c.emit("job.changed", { id: "j1", session_id: "s_exec", bot_id: "exec", state: "running", active: true });
+      c.emit("job.changed", { id: "j2", session_id: "s_exec", bot_id: "exec", state: "queued", active: true });
+    });
+    expect(await nowPill("2 tasks running")).toBeInTheDocument();
+    expect(screen.queryByText(/bots? working/)).toBeNull();
+  });
+
+  it("Ctrl+K opens Ask; the Apple key does not (no Apple bindings)", async () => {
+    renderApp();
+    await screen.findByRole("navigation", { name: "Main" });
+    act(() => { fireEvent.keyDown(window, { key: "k", metaKey: true }); });
+    expect(screen.queryByRole("dialog", { name: "Ask" })).toBeNull();
+  });
+
+  it("the Cindro face opens the sheet; Esc closes it and never stops work", async () => {
+    const { c, history } = renderApp();
+    fireEvent.click(await screen.findByRole("button", { name: "Cindro" }));
+    await waitFor(() => { expect(history.location.search).toContain("sheet=you"); });
+    expect(screen.getByRole("dialog", { name: "Cindro" })).toBeInTheDocument();
+    act(() => { fireEvent.keyDown(window, { key: "Escape" }); });
+    await waitFor(() => { expect(screen.queryByRole("dialog", { name: "Cindro" })).toBeNull(); });
+    expect(history.location.search).not.toContain("sheet");
+    act(() => { fireEvent.keyDown(window, { key: "Escape" }); });
+    expect(c.seen("emergency.stop")).toHaveLength(0);
+    expect(c.seen("session.cancel")).toHaveLength(0);
+  });
+
+  it("Ctrl+K opens Ask; Esc closes it", async () => {
+    renderApp();
+    await screen.findByRole("navigation", { name: "Main" });
+    act(() => { fireEvent.keyDown(window, { key: "k", ctrlKey: true }); });
+    expect(await screen.findByRole("dialog", { name: "Ask" })).toBeInTheDocument();
+    act(() => { fireEvent.keyDown(window, { key: "Escape" }); });
+    await waitFor(() => { expect(screen.queryByRole("dialog", { name: "Ask" })).toBeNull(); });
+  });
+
+  it("services seed the stores on connect and again after a reconnect", async () => {
+    const { c, link } = renderApp();
+    await waitFor(() => { expect(c.seen("approval.pending")).toHaveLength(1); });
+    for (const m of ["bots.list", "jobs.list", "question.list", "phone.calls.list"]) expect(c.seen(m), m).toHaveLength(1);
+    c.drop();
+    await waitFor(() => { expect(link.state).toBe("offline"); });
+    await act(async () => { await link.retryNow(); });
+    await waitFor(() => { expect(c.seen("approval.pending")).toHaveLength(2); });
+    for (const m of ["bots.list", "jobs.list", "question.list", "phone.calls.list"]) expect(c.seen(m), m).toHaveLength(2);
+  });
+
+  it("a reconnect clears what Core dropped while the app was away (an approval and a call)", async () => {
+    const { c, link } = renderApp();
+    await waitFor(() => { expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Connected"); });
+    await waitFor(() => { expect(c.seen("phone.calls.list")).toHaveLength(1); });
+    act(() => {
+      c.emit("approval.requested", { approval_id: "ap_gone", session_id: "s_exec", question: "Run it?", options: ["Allow", "Deny"], risk: "low", created_at: 1, expires_at: Date.now() + 60_000 });
+      c.emit("phone.call.changed", { call_id: "call_gone", bot_id: "exec", state: "active" });
+    });
+    await waitFor(() => { expect(screen.getByRole("link", { name: "Inbox, 1 needs you" })).toBeInTheDocument(); });
+    c.drop();
+    await waitFor(() => { expect(link.state).toBe("offline"); });
+    await act(async () => { await link.retryNow(); });
+    await waitFor(() => { expect(c.seen("phone.calls.list")).toHaveLength(2); });
+    await waitFor(() => { expect(screen.getByRole("link", { name: /^Inbox$/ })).toBeInTheDocument(); });
+  });
+
+  it("STOP (held) calls Core's emergency stop and says so", async () => {
+    const { c } = renderApp();
+    await waitFor(() => { expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Connected"); });
+    const stop = screen.getByRole("button", { name: /STOP/ });
+    fireEvent.keyDown(stop, { key: " " });
+    await waitFor(() => { expect(c.seen("emergency.stop")).toHaveLength(1); });
+    fireEvent.keyUp(stop, { key: " " });
+    expect(await screen.findByText("Stopped everything")).toBeInTheDocument();
+  });
+
+  it("STOP that Core refuses says it couldn't stop", async () => {
+    const { c } = renderApp();
+    c.handle("emergency.stop", () => ({ error: { code: "unavailable", message: "busy" } }));
+    await waitFor(() => { expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Connected"); });
+    const stop = screen.getByRole("button", { name: /STOP/ });
+    fireEvent.keyDown(stop, { key: " " });
+    expect(await screen.findByText("Couldn't stop. Try again.")).toBeInTheDocument();
+    fireEvent.keyUp(stop, { key: " " });
+  });
+});
+
+describe("layers live in the URL and behave like places (review A5, A13, B7)", () => {
+  it("closing the Cindro sheet goes back: Back afterwards does not reopen it", async () => {
+    const { history } = renderApp("/team");
+    fireEvent.click(await screen.findByRole("link", { name: /^Home/ }));
+    await waitFor(() => { expect(history.location.pathname).toBe("/home"); });
+    fireEvent.click(screen.getByRole("button", { name: "Cindro" }));
+    expect(await screen.findByRole("dialog", { name: "Cindro" })).toBeInTheDocument();
+    act(() => { fireEvent.keyDown(window, { key: "Escape" }); });
+    await waitFor(() => { expect(screen.queryByRole("dialog", { name: "Cindro" })).toBeNull(); });
+    expect(history.location.pathname).toBe("/home");
+    act(() => { history.back(); });
+    await waitFor(() => { expect(history.location.pathname).toBe("/team"); });
+    expect(screen.queryByRole("dialog", { name: "Cindro" })).toBeNull();
+  });
+
+  it("picking a tile replaces the sheet entry, so one Back closes the sheet", async () => {
+    const { history } = renderApp();
+    fireEvent.click(await screen.findByRole("button", { name: "Cindro" }));
+    const dialog = await screen.findByRole("dialog", { name: "Cindro" });
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Safety/ }));
+    await waitFor(() => { expect(history.location.search).toContain("sheet=safety"); });
+    act(() => { history.back(); });
+    await waitFor(() => { expect(screen.queryByRole("dialog", { name: "Cindro" })).toBeNull(); });
+    expect(history.location.search).not.toContain("sheet");
+  });
+
+  it("a sheet opened from a link (no entry of its own) closes in place", async () => {
+    const { history } = renderApp("/home?sheet=about");
+    expect(await screen.findByRole("dialog", { name: "Cindro" })).toBeInTheDocument();
+    act(() => { fireEvent.keyDown(window, { key: "Escape" }); });
+    await waitFor(() => { expect(screen.queryByRole("dialog", { name: "Cindro" })).toBeNull(); });
+    expect(history.location.pathname).toBe("/home");
+  });
+
+  it("the sheet takes focus on its active tile, keeps Tab inside, and gives focus back on Back", async () => {
+    const { history } = renderApp();
+    const face = await screen.findByRole("button", { name: "Cindro" });
+    face.focus();
+    fireEvent.click(face);
+    const dialog = await screen.findByRole("dialog", { name: "Cindro" });
+    await waitFor(() => { expect(within(dialog).getByRole("button", { name: /^You/ })).toHaveFocus(); });
+    const all = within(dialog).getAllByRole("button");
+    const first = all[0];
+    const last = all.at(-1);
+    if (!first || !last) throw new Error("no buttons");
+    last.focus();
+    fireEvent.keyDown(last, { key: "Tab" });
+    expect(first).toHaveFocus();
+    fireEvent.keyDown(first, { key: "Tab", shiftKey: true });
+    expect(last).toHaveFocus();
+    act(() => { history.back(); });
+    await waitFor(() => { expect(screen.queryByRole("dialog", { name: "Cindro" })).toBeNull(); });
+    expect(face).toHaveFocus();
+  });
+
+  it("Ask lives in ?ask=, so Back closes it and focus returns", async () => {
+    const { history } = renderApp();
+    const ask = await screen.findByRole("button", { name: /Ask/ });
+    ask.focus();
+    act(() => { fireEvent.keyDown(window, { key: "k", ctrlKey: true }); });
+    const dialog = await screen.findByRole("dialog", { name: "Ask" });
+    await waitFor(() => { expect(history.location.search).toContain("ask="); });
+    await waitFor(() => { expect(within(dialog).getByRole("textbox")).toHaveFocus(); });
+    act(() => { history.back(); });
+    await waitFor(() => { expect(screen.queryByRole("dialog", { name: "Ask" })).toBeNull(); });
+    expect(history.location.search).not.toContain("ask");
+    expect(ask).toHaveFocus();
+  });
+
+  it("?ask= from a link opens Ask with its text", async () => {
+    renderApp("/home?ask=find%20my%20notes");
+    const dialog = await screen.findByRole("dialog", { name: "Ask" });
+    expect(within(dialog).getByRole("textbox")).toHaveValue("find my notes");
+  });
+});
+
+describe("keyboard: G then H, T or I (MOTION §4)", () => {
+  it("jumps to Home, Team and Inbox, and not while typing", async () => {
+    const { history } = renderApp("/team");
+    await screen.findByRole("navigation", { name: "Main" });
+    act(() => { fireEvent.keyDown(window, { key: "g" }); fireEvent.keyDown(window, { key: "i" }); });
+    await waitFor(() => { expect(history.location.pathname).toBe("/inbox/needs-you"); });
+    act(() => { fireEvent.keyDown(window, { key: "g" }); fireEvent.keyDown(window, { key: "h" }); });
+    await waitFor(() => { expect(history.location.pathname).toBe("/home"); });
+    act(() => { fireEvent.keyDown(window, { key: "g" }); fireEvent.keyDown(window, { key: "t" }); });
+    await waitFor(() => { expect(history.location.pathname).toBe("/team"); });
+    act(() => { fireEvent.keyDown(window, { key: "k", ctrlKey: true }); });
+    const box = within(await screen.findByRole("dialog", { name: "Ask" })).getByRole("textbox");
+    fireEvent.keyDown(box, { key: "g" });
+    fireEvent.keyDown(box, { key: "h" });
+    expect(history.location.pathname).toBe("/team");
+  });
+});
+
+describe("the frame on compact (Android and the Dock)", () => {
+  it.each([390, 540])("%i px: bottom bar Home · Team · Inbox, the ask bar, STOP and the Cindro face", async (w) => {
+    renderApp("/home", w);
+    const nav = await screen.findByRole("navigation", { name: "Main" });
+    expect(nav).toHaveAttribute("data-bar", "bottom");
+    for (const name of ["Home", "Team", "Inbox"]) expect(within(nav).getByRole("link", { name: new RegExp(`^${name}`) })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Ask/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /STOP/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Cindro" })).toBeInTheDocument();
+  });
+
+  it("the Now pill sits in the floating ask area, above the bottom bar", async () => {
+    const { c } = renderApp("/home", 390);
+    await waitFor(() => { expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Connected"); });
+    act(() => { c.emit("job.changed", { id: "j1", session_id: "s_exec", bot_id: "exec", state: "running", active: true }); });
+    const now = await nowPill("1 task running");
+    expect(now.closest("[data-region='ask']")).not.toBeNull();
+  });
+});
+
+describe("setup hides the bars", () => {
+  it("/setup has no navigation", async () => {
+    renderApp("/setup");
+    expect(await screen.findByRole("main")).toBeInTheDocument();
+    expect(screen.queryByRole("navigation", { name: "Main" })).toBeNull();
+  });
+});
+
+describe("with no link", () => {
+  it("the pill says Not connected and Connect goes to /connect", async () => {
+    setWidth(1280);
+    const history = createMemoryHistory({ initialEntries: ["/home"] });
+    render(<App link={null} history={history} />);
+    const pill = await screen.findByRole("status", { name: "Connection" });
+    expect(pill).toHaveTextContent("Not connected");
+    fireEvent.click(within(pill).getByRole("button", { name: "Connect" }));
+    await waitFor(() => { expect(history.location.pathname).toBe("/connect"); });
+  });
+});
