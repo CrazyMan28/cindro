@@ -201,6 +201,13 @@ export const ordersResume = defineMethod("proactive.orders.resume", orderId, sta
 export const ordersRemove = defineMethod("proactive.orders.remove", orderId, okResult);
 export const ordersRunNow = defineMethod("proactive.orders.run_now", orderId, okResult, { mutating: true });
 
+// ------------------------------------------------------------------ Teammates (P06 review fixes)
+
+/** Which bots may hand work to which (`team.links.*`): a link works both ways. Cindro and a bot's parent or helpers always may. */
+export const teamLink = z.object({ a: z.string(), b: z.string(), created: z.number().optional() }).loose();
+export const teamLinksList = defineMethod("team.links.list", empty, z.object({ links: z.array(teamLink).default([]) }).loose());
+export const teamLinksSet = defineMethod("team.links.set", z.object({ a: z.string(), b: z.string(), linked: z.boolean() }), okResult, { mutating: true });
+
 declare module "../registry" {
   interface Methods {
     "profile.list": typeof profileList;
@@ -210,6 +217,8 @@ declare module "../registry" {
     "bots.identity.set": typeof botsIdentitySet;
     "bots.voice.set": typeof botsVoiceSet;
     "bots.stage.set": typeof botsStageSet;
+    "team.links.list": typeof teamLinksList;
+    "team.links.set": typeof teamLinksSet;
     "bots.architecture.get": typeof botsArchitectureGet;
     "bots.architecture.set": typeof botsArchitectureSet;
     "bots.archive": typeof botsArchive;

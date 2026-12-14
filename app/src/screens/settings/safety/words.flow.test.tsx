@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { allowed, glossary } from "../../../copy/glossary";
 import { sent } from "../../../../tests/unit/harness/connectedCore";
 import { held, JUDGE_OFF, modeState, NOW, openSafety, RULES, safetyCore } from "../../../../tests/unit/harness/safetyCore";
-import { open } from "../../../../tests/unit/harness/safetyPanel";
+import { open, section } from "../../../../tests/unit/harness/safetyPanel";
 import * as c from "../connected/connected.css";
 
 beforeEach(() => {
@@ -114,7 +114,7 @@ describe("Safety check: the app's words for Core's problems", () => {
     expect(await within(r).findByText("Just do it needs the Safety reviewer on while house rules need it to decide.")).toBeInTheDocument();
     expect(within(r).queryByText(/Run Everything/)).toBeNull();
     fireEvent.click(within(r).getByRole("button", { name: "Look at House rules" }));
-    const rules = await within(panel).findByRole("region", { name: "House rules" });
+    const rules = await section(panel, "House rules");
     expect(await within(rules).findByRole("button", { name: "Close House rules" })).toBeInTheDocument();
   });
 
@@ -139,7 +139,7 @@ describe("Safety reviewer: one lead at a time, and its answers in plain words", 
       health: { state: "degraded", reason: "provider timeout" },
     }));
     const { panel } = await openSafety(c0);
-    const region = await within(panel).findByRole("region", { name: "Safety reviewer" });
+    const region = await section(panel, "Safety reviewer");
     expect(await within(region).findByText("Not answering")).toBeInTheDocument();
     const r = await open(panel, "Safety reviewer");
     expect(await within(r).findByText("It isn't answering. Test it again once its brain is working.")).toBeInTheDocument();
@@ -152,7 +152,7 @@ describe("Safety reviewer: one lead at a time, and its answers in plain words", 
     const c0 = safetyCore();
     c0.handle("judge.status", () => ({ ...JUDGE_OFF, state: "misconfigured", detail: "profile missing", profile: SET_UP }));
     const { panel } = await openSafety(c0);
-    const region = await within(panel).findByRole("region", { name: "Safety reviewer" });
+    const region = await section(panel, "Safety reviewer");
     expect(await within(region).findByText("Needs setting up again")).toBeInTheDocument();
   });
 
@@ -239,7 +239,7 @@ describe("Standing OKs: real ones only, in plain words, and Revoke says what it 
     const c0 = safetyCore();
     c0.handle("grants.list", grants);
     const { panel } = await openSafety(c0);
-    const region = await within(panel).findByRole("region", { name: "Standing OKs" });
+    const region = await section(panel, "Standing OKs");
     expect(await within(region).findByText("2 standing OKs")).toBeInTheDocument();
     const r = await open(panel, "Standing OKs");
     const list = await within(r).findByRole("list", { name: "Standing OKs" });
@@ -279,7 +279,7 @@ describe("Off switches: STOP, every switch that is off, and what turning one off
     const c0 = safetyCore();
     c0.handle("killswitch.list", () => ({ switches: [], global: true }));
     const { panel } = await openSafety(c0);
-    const region = await within(panel).findByRole("region", { name: "Off switches" });
+    const region = await section(panel, "Off switches");
     expect(await within(region).findByText("STOP is on")).toBeInTheDocument();
     const r = await open(panel, "Off switches");
     expect(await within(r).findByText("STOP is on: bots stay stopped until you start them again.")).toBeInTheDocument();

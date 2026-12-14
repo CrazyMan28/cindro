@@ -74,7 +74,6 @@ export const select = style({
   minWidth: 0,
 });
 
-export const botRow = style({ display: "grid", gridTemplateColumns: "minmax(0, 1fr) minmax(0, 12em)", alignItems: "center", gap: vars.space.s3 });
 
 export const textarea = style({
   minHeight: vars.size.control,
@@ -181,3 +180,33 @@ export const refused = style({
 
 /** An earlier version a bot made: it stands out from yours. */
 export const byBot = style({ color: vars.color.terraText, fontSize: vars.type.chip.size, lineHeight: vars.type.small.line, fontWeight: vars.weight.medium });
+
+/** A section's fold: laid out like Connected's, its motion from Fold (not a CSS animation). */
+export const fold = style({ display: "flex", flexDirection: "column", gap: vars.space.s3, minWidth: 0 });
+
+/** Safety check's needs-you strip: only when something needs a look (BRIEF §2 rule 3). */
+export const strip = style({
+  display: "flex",
+  flexDirection: "column",
+  gap: vars.space.s3,
+  padding: vars.space.s4,
+  borderRadius: vars.radius.r3,
+  background: vars.color.terraDim,
+  borderInlineStart: `${vars.size.focus} solid ${vars.color.terraText}`,
+  minWidth: 0,
+  selectors: { "&[data-severity='error']": { borderInlineStartColor: vars.color.redText } },
+});
+
+export const stripCount = style({ margin: 0, color: vars.color.terraText, fontSize: vars.type.chip.size, lineHeight: vars.type.small.line, fontWeight: vars.weight.medium });
+
+export const stripItem = style({
+  display: "flex",
+  flexDirection: "column",
+  gap: vars.space.s2,
+  paddingTop: vars.space.s3,
+  borderTop: `${vars.size.hairline} solid ${vars.color.line2}`,
+  minWidth: 0,
+});
+
+/** More: the rarer sections, folded under one quiet button. */
+export const more = style({ display: "flex", flexDirection: "column", alignItems: "stretch", gap: vars.space.s4, minWidth: 0 });

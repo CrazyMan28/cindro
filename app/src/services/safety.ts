@@ -7,6 +7,7 @@
  * applied event, so an allow without `apply_error` counts as done), or when the ask runs out.
  */
 import { useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { safety as copy, settings as settingsCopy } from "../copy/strings";
 import { CoreError } from "../protocol/contractA/errors";
@@ -65,6 +66,52 @@ export function useRecord() {
 export function useApprovers(): ReadonlySet<string> {
   const data = useCoreQuery(qk.approvers(), (l) => l.call("recovery_pin.status", {})).data;
   return new Set((data?.approval_phones ?? []).map((p) => (typeof p === "string" ? p : p.device_id)).filter(Boolean));
+}
+
+/** The Safety tile's alert: how many things need a look, when any do. */
+export function useSafetyAlert(): string | undefined {
+  const n = useSafetyCheck()?.issues.length ?? 0;
+  return n > 0 ? copy.check.count(n) : undefined;
+}
+
+/** Opens a bot's page (and closes the sheet): its own step, Off switch and teammates live there. */
+export function useOpenBot(): (botId: string) => void {
+  const navigate = useNavigate();
+  return useCallback(
+    (botId: string) => {
+      void navigate({ to: "/team/$botId", params: { botId }, replace: true });
+    },
+    [navigate],
+  );
+}
+
+export interface Teammate {
+  id: string;
+  name: string;
+  linked: boolean;
+  /** Cindro, and a bot's own parent or helpers, can always hand work over (Core's inboxRefusal). */
+  always: boolean;
+}
+
+/** Who `botId` may hand work to, and a way to change it (`team.links.*`, held like any change). */
+export function useTeammates(botId: string): { mates: Teammate[] | undefined; change: Change<"team.links.set"> } {
+  const bots = useCoreQuery(qk.bots(), (l) => l.call("bots.list", {})).data;
+  const links = useCoreQuery(qk.teamLinks(), (l) => l.call("team.links.list", {})).data;
+  const change = useChange("team.links.set", [qk.teamLinks()]);
+  if (!bots || !links) return { mates: undefined, change };
+  type Row = { id?: unknown; name?: unknown; parent_id?: unknown; identity?: { name?: unknown }; archived?: unknown };
+  const rows = bots.bots as Row[];
+  const text = (x: unknown) => (typeof x === "string" ? x : "");
+  const me = rows.find((r) => text(r.id) === botId);
+  const linked = new Set(links.links.flatMap((l) => (l.a === botId ? [l.b] : l.b === botId ? [l.a] : [])));
+  const mates = rows
+    .filter((r) => text(r.id) && text(r.id) !== botId && r.archived !== true)
+    .map((r) => {
+      const id = text(r.id);
+      const always = id === "exec" || botId === "exec" || text(r.parent_id) === botId || text(me?.parent_id) === id;
+      return { id, name: text(r.identity?.name) || text(r.name) || id, linked: always || linked.has(id), always };
+    });
+  return { mates, change };
 }
 
 // ------------------------------------------------------------------ the app's words for Core's
@@ -188,6 +235,9 @@ export function useStandingOks(names: (id: string) => string, when: (ms: number)
   }
   return out;
 }
+
+/** Core's steps, least to most a bot does alone. */
+export const MODE_ORDER = ["Read-only", "Ask", "Auto", "Run Everything"] as const;
 
 /** A bot's name as Core's mode list gives it, else as the team list does. */
 export const botName = (b: { id: string; name: string }, bots: readonly { id: string; name: string }[]): string =>

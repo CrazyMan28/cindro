@@ -4,55 +4,15 @@
  * Off switch, and which teammates it may hand work to (`team.links.*`; Cindro and a bot's own
  * parent or helpers always can).
  */
-import { createMemoryHistory } from "@tanstack/react-router";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { App } from "../../app";
-import { FakeLink } from "../../protocol/link/FakeLink";
-import { memoryStore } from "../../protocol/outbox";
 import { sent } from "../../../tests/unit/harness/connectedCore";
-import { held, modeState, safetyCore } from "../../../tests/unit/harness/safetyCore";
-
-const BOTS = [
-  { id: "exec", name: "Cindro", kind: "executive", standing_session_id: "s_exec", stage: "inherit" },
-  { id: "scout", name: "Scout", kind: "specialist", standing_session_id: "s_scout", stage: "inherit" },
-  { id: "forge", name: "Forge", kind: "specialist", standing_session_id: "s_forge", stage: "inherit" },
-  { id: "helper", name: "Helper", kind: "worker", standing_session_id: "s_helper", stage: "inherit", parent_id: "scout" },
-];
-
-function botCore() {
-  const c = safetyCore();
-  c.handle("bots.list", () => ({ bots: BOTS }));
-  c.handle("bots.panel", (p) => ({
-    bot: BOTS.find((b) => b.id === p.id) ?? { id: p.id },
-    standing_session_id: `s_${String(p.id)}`,
-    activity: { label: "Idle" },
-    computer: { state: "none" },
-    tasks: [],
-    library: { files: [], root: "", memories: 0, skills: [] },
-    suggestions: [],
-  }));
-  c.handle("team.links.list", () => ({ links: [{ a: "scout", b: "forge", created: 1 }] }));
-  c.handle("team.links.set", () => ({ ok: true }));
-  return c;
-}
-
-function setWidth(w: number) {
-  Object.defineProperty(window, "innerWidth", { configurable: true, value: w });
-  window.dispatchEvent(new Event("resize"));
-}
+import { botCore, safetyPart, setWidth } from "../../../tests/unit/harness/safetyBot";
+import { held, modeState } from "../../../tests/unit/harness/safetyCore";
 
 afterEach(() => {
   setWidth(1024);
 });
-
-async function safetyPart(c = botCore(), bot = "Scout") {
-  setWidth(1280);
-  render(<App link={new FakeLink(c, { outbox: memoryStore() })} history={createMemoryHistory({ initialEntries: [`/team/${bot.toLowerCase()}`] })} />);
-  const p = await screen.findByRole("region", { name: `${bot}'s panel` });
-  fireEvent.click(within(p).getByRole("tab", { name: "How it works" }));
-  return within(within(p).getByRole("tabpanel")).findByRole("region", { name: "Safety" });
-}
 
 describe("a bot's Safety, on its page", () => {
   it("Same as everyone or its own step; a change is sent for this bot only", async () => {

@@ -99,10 +99,12 @@ export const switchTrack = style({
   borderRadius: vars.radius.pill,
   border: "none",
   background: vars.color.s4,
+  // The off track's edge keeps 3:1 against the card in both themes (P06 review fix).
+  boxShadow: `inset 0 0 0 ${vars.size.hairline} ${vars.color.controlLine}`,
   cursor: "pointer",
   transition: `background ${vars.duration.tap} ${vars.curve.out}`,
   selectors: {
-    "&[aria-checked='true']": { background: vars.color.greenText },
+    "&[aria-checked='true']": { background: vars.color.greenText, boxShadow: "none" },
     "&:focus-visible": focus,
   },
 });

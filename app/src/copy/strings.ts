@@ -907,6 +907,9 @@ export const settings = {
   coreVersion: (v: string) => `Core ${v}`,
   aboutCore: (v: string) => `Cindro Core ${v} is running.`,
   computerToggle: "Let Cindro use this computer",
+  /** On a phone or another computer: the toggle is for the computer Core runs on. */
+  computerToggleOn: (name: string) => `Let Cindro use ${name}`,
+  computerToggleHint: "Your computer where Cindro Core runs",
   needsPin: "Set a recovery PIN first: Core needs a second way to confirm this.",
   setPin: "Set a recovery PIN",
   refused: (why: string) => `It didn't turn on: ${why}.`,
@@ -1486,6 +1489,7 @@ export const safety = {
     restore: "Restore points",
     record: "Activity record",
   },
+  more: "More",
   saving: "Saving…",
   saved: "Saved",
   waiting: "Waiting for your OK",
@@ -1507,6 +1511,9 @@ export const safety = {
     } as Readonly<Record<string, string>>,
     askFirst: "Ask first instead",
     notWorking: "Something isn't working",
+    seeAll: (n: number) => `See all ${String(n)}`,
+    seeLess: "Show less",
+    openBot: (name: string) => `Open ${name}'s page`,
     /** Core's problems by code, in the app's words (Core's own texts use internal words). */
     issues: {
       policy_down: { title: () => "Safety settings need repair", detail: "Core couldn't check them, so bots are held back until they're fixed." },
@@ -1538,6 +1545,14 @@ export const safety = {
     same: "Same as everyone",
     narrowed: (name: string, word: string) => `${name} is held to ${word} for now.`,
     rulesNeedReviewer: "Just do it needs the Safety reviewer on while house rules need it to decide.",
+    /** With the Safety reviewer off, Auto asks for every grey-area step (Core's own note). */
+    autoNoReviewer: "With the Safety reviewer off, bots ask you first for every grey-area step.",
+    ownStep: (names: readonly string[]) => {
+      if (names.length === 1) return `${names[0] ?? ""} has its own step.`;
+      if (names.length === 2) return `${names[0] ?? ""} and ${names[1] ?? ""} have their own step.`;
+      return `${names[0] ?? ""}, ${names[1] ?? ""} and ${String(names.length - 2)} more have their own step.`;
+    },
+    openBot: (name: string) => `Open ${name}'s page`,
     lookAtRules: "Look at House rules",
   },
   reviewer: {
@@ -1673,6 +1688,16 @@ export const safety = {
     putItBack: "Put it back",
     effect: (name: string, when: string) => `This will: put ${name} back as it was ${when}. What's there now is replaced.`,
     done: "Put back.",
+  },
+  /** A bot's own Safety, on its page (How it works). */
+  bot: {
+    title: "Safety",
+    steps: (name: string) => `How much ${name} does alone`,
+    same: "Same as everyone",
+    held: (word: string) => `Held to ${word} while it's new.`,
+    teammates: (name: string) => `Who ${name} can hand work to`,
+    always: "Cindro, and a bot's own helpers, always can.",
+    off: (name: string) => `${name} is switched off.`,
   },
   record: {
     look: (n: number) => (n === 1 ? "1 thing to look at" : `${String(n)} things to look at`),

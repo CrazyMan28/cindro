@@ -32,6 +32,7 @@ export const tile = style({
   selectors: {
     "&:hover": { background: vars.color.s4 },
     "&[aria-current='true']": { background: vars.color.s4, borderColor: vars.color.line2 },
+    "&[data-alert='true']": { borderColor: vars.color.terraText },
     "&:focus-visible": { outline: `${vars.size.focus} solid ${vars.color.focus}`, outlineOffset: vars.size.focusGap },
   },
 });
@@ -39,6 +40,8 @@ export const tile = style({
 export const tileTitle = style(text("title"));
 
 export const tileSummary = style({ ...text("small"), color: vars.color.mut });
+/** A tile whose panel has something that needs a look (Safety's problems). */
+export const tileAlert = style({ ...text("small"), color: vars.color.terraText, fontWeight: vars.weight.medium });
 
 /** A quiet bar while Core hasn't said: never a made-up value (F02's skeleton bar). */
 export const summaryWait = style([ui.skeletonBarLast]);

@@ -1,16 +1,27 @@
 /**
- * Safety's shared pieces (P06): a section that opens short (one line and Open), a vertical step
- * ladder (a radio group: arrows move the choice, nothing is saved until you say so), and the line
- * that says how a change went, with Ask again when the ask was withdrawn or ran out.
+ * Safety's shared pieces (P06): a section that opens short (one line and Open; Esc closes it and
+ * puts focus back on Open; it opens and closes with motion, a fade when motion is reduced), a
+ * vertical step ladder (a radio group: arrows move the choice, nothing is saved until you say
+ * so), chips for a few unordered choices, and the line that says how a change went, with Ask
+ * again when the ask was withdrawn or ran out.
  */
-import type { KeyboardEvent, ReactNode } from "react";
+import { AnimatePresence, motion as m } from "motion/react";
+import { type KeyboardEvent, type ReactNode, useRef } from "react";
 import { connected as common, safety as copy } from "../../../copy/strings";
+import { motion } from "../../../design/motion";
+import { prefersReducedMotion } from "../../../design/reducedMotion";
+import { tokens } from "../../../design/tokens";
 import { type Outcome, outcomeWords } from "../../../services/safety";
 import { Skeleton } from "../../../ui/Skeleton";
 import * as c from "../connected/connected.css";
 import * as d from "../devices/devices.css";
 import { Section } from "../you/Section";
 import * as s from "./safety.css";
+
+/** A fold enters from just above and leaves a little way up; with reduced motion it only fades. */
+const FROM = { opacity: 0, y: -tokens.space.s3 };
+const GONE = { opacity: 0, y: -tokens.space.s1 };
+const SHOWN = { opacity: 1, y: 0 };
 
 export function Fold({
   row,
@@ -30,17 +41,47 @@ export function Fold({
   onRetry: () => void;
   children: ReactNode;
 }) {
+  const toggle = useRef<HTMLButtonElement>(null);
+  const reduced = prefersReducedMotion();
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== "Escape" || !open) return;
+    // Esc closes the top layer: this section, not the sheet it is in.
+    e.stopPropagation();
+    onToggle();
+    toggle.current?.focus();
+  };
   return (
     <Section row={row} title={title}>
       <Skeleton loading={line === undefined} onRetry={onRetry} lines={1}>
         <div className={d.summary}>
           <p className={d.summaryText}>{line}</p>
-          <button type="button" className={c.small} aria-expanded={open} aria-label={open ? common.closeThing(title) : common.openThing(title)} onClick={onToggle}>
+          <button
+            ref={toggle}
+            type="button"
+            className={c.small}
+            aria-expanded={open}
+            aria-label={open ? common.closeThing(title) : common.openThing(title)}
+            onClick={onToggle}
+          >
             {open ? common.close : common.open}
           </button>
         </div>
       </Skeleton>
-      {open && line !== undefined && <div className={c.fold}>{children}</div>}
+      <AnimatePresence initial={false}>
+        {open && line !== undefined && (
+          <m.div
+            key="fold"
+            className={s.fold}
+            initial={reduced ? { opacity: 0 } : FROM}
+            animate={SHOWN}
+            exit={reduced ? { opacity: 0 } : GONE}
+            transition={reduced ? motion.fade : motion.card}
+            onKeyDown={onKeyDown}
+          >
+            {children}
+          </m.div>
+        )}
+      </AnimatePresence>
     </Section>
   );
 }

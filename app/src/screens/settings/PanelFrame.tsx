@@ -6,6 +6,7 @@
 import { useEffect, useId, useRef } from "react";
 import { settings as copy, shell } from "../../copy/strings";
 import type { Sheet } from "../../routes/search";
+import { usePlaces } from "../../services/folders";
 import { useServices } from "../../services/services";
 import { useAskCindro, useComputerToggle, useCoreVersion } from "../../services/settings";
 import { AskCindro } from "../../ui/AskCindro";
@@ -19,10 +20,15 @@ import * as s from "./settings.css";
 
 function ComputerRow({ row }: { row: SettingsRow }) {
   const t = useComputerToggle();
+  const { link } = useServices();
+  const core = usePlaces().core;
+  // On a phone or another computer, the toggle is for the computer Core runs on (review fix).
+  const host = (link?.role ?? "admin") === "admin";
   return (
     <li className={s.toggleRow}>
       <span className={s.rowHeading}>{rowLabel(row)}</span>
-      {t.value ? <Toggle3 label={copy.computerToggle} value={t.value} onChange={t.set} /> : <span className={s.summaryWait} aria-hidden="true" />}
+      {t.value ? <Toggle3 label={host ? copy.computerToggle : copy.computerToggleOn(core)} value={t.value} onChange={t.set} /> : <span className={s.summaryWait} aria-hidden="true" />}
+      {!host && <p className={s.note}>{copy.computerToggleHint}</p>}
       {t.note?.kind === "pin" && <p className={s.note} role="status">{copy.needsPin}</p>}
       {t.note?.kind === "refused" && <p className={s.refusal} role="status">{copy.refused(t.note.why)}</p>}
       {t.note?.kind === "error" && <p className={s.refusal} role="status">{t.note.why}</p>}
@@ -40,9 +46,12 @@ export function PanelFrame({ tile, focusRow }: { tile: Sheet; focusRow?: string 
   const { hidden } = visible;
   const rows = visible.rows.filter((r) => !r.section);
   const title = shell.sheetTiles[tile].title;
-  const rowList = rows.length > 0 && (
+  // Safety keeps Use of this PC on top; its other rows (Account access) wait under its More (P06).
+  const lead = tile === "safety" ? rows.filter((r) => r.toggle === "computer") : rows;
+  const later = tile === "safety" ? rows.filter((r) => r.toggle !== "computer") : [];
+  const list = (rs: SettingsRow[]) => rs.length > 0 && (
     <ul className={s.rows}>
-      {rows.map((r) =>
+      {rs.map((r) =>
         r.toggle === "computer" ? (
           <ComputerRow key={r.id} row={r} />
         ) : (
@@ -68,9 +77,9 @@ export function PanelFrame({ tile, focusRow }: { tile: Sheet; focusRow?: string 
       {tile === "about" && version && <p className={s.note}>{copy.aboutCore(version)}</p>}
       {tile === "you" && <YouPanel />}
       {tile === "connected" && <ConnectedPanel />}
-      {rowList}
+      {list(lead)}
       {/* Safety leads with Use of this PC, then its sections (P06). */}
-      {tile === "safety" && <SafetyPanel />}
+      {tile === "safety" && <SafetyPanel key={focusRow ?? ""} focusRow={focusRow} more={list(later)} />}
       {hidden > 0 && <HostOnlyNote />}
       <div className={s.foot}>
         <AskCindro panel={title} onAsk={() => { ask(title); }} />

@@ -30,7 +30,8 @@ export const section = style({
   borderRadius: vars.radius.tile,
   background: vars.color.s2,
   border: `${vars.size.hairline} solid ${vars.color.line}`,
-  selectors: { "&:focus-visible": focus },
+  // A fix or a search lands here by focus: the ring shows where it went (review fix).
+  selectors: { "&:focus-visible, &:focus": focus },
 });
 
 export const heading = style({

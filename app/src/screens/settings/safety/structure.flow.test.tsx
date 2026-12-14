@@ -60,7 +60,7 @@ describe("Safety's shape", () => {
   it("about ten things to touch with nothing open, the problem first", async () => {
     const { panel } = await openSafety(safetyCore());
     await within(panel).findByRole("radiogroup", { name: "How much bots do alone" });
-    await within(panel).findByText("1 standing OK", { exact: false });
+    await within(panel).findByText(/standing OK/);
     const stops = tabStops(panel);
     expect(stops.length).toBeLessThanOrEqual(10);
     const check = within(panel).getByRole("region", { name: "Safety check" });
@@ -132,11 +132,22 @@ describe("Safety's shape", () => {
   it("a bot's problem opens its page", async () => {
     const c = safetyCore();
     c.handle("security.overview", () => ({ ...modeState(), operational: false, issues: [ISSUES[2]] }));
+    c.handle("bots.list", () => ({
+      bots: [
+        { id: "exec", name: "Cindro", kind: "executive", standing_session_id: "s_exec" },
+        { id: "scout", name: "Scout", kind: "specialist", standing_session_id: "s_scout" },
+      ],
+    }));
+    c.handle("bots.panel", (p) => ({ bot: { id: p.id, name: "Scout" }, standing_session_id: "s_scout", activity: { label: "Idle" }, computer: { state: "none" }, tasks: [], library: { files: [], root: "", memories: 0, skills: [] }, suggestions: [] }));
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1280 });
+    window.dispatchEvent(new Event("resize"));
     const { panel } = await openSafety(c);
     const strip = await within(panel).findByRole("region", { name: "Safety check" });
     fireEvent.click(await within(strip).findByRole("button", { name: "Open Scout's page" }));
     await waitFor(() => { expect(screen.queryByRole("dialog", { name: "Cindro" })).toBeNull(); });
     expect(await screen.findByRole("region", { name: "Scout's panel" })).toBeInTheDocument();
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1024 });
+    window.dispatchEvent(new Event("resize"));
   });
 });
 

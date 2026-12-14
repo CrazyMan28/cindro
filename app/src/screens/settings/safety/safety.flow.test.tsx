@@ -4,14 +4,14 @@
  * switches, Restore points and Activity record. A change Core holds waits for your OK (X5) and
  * says how it ended; nothing saves until you say so.
  */
-import { act, fireEvent, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { roleLink, sent } from "../../../../tests/unit/harness/connectedCore";
 import { held, INCIDENT, JUDGE_OFF, modeState, openSafety, REVIEWER_ISSUE, RULES, safetyCore } from "../../../../tests/unit/harness/safetyCore";
+import { open, section } from "../../../../tests/unit/harness/safetyPanel";
+import { botCore, safetyPart, setWidth } from "../../../../tests/unit/harness/safetyBot";
 
 const SECTIONS = [
-  ["Safety check", "1 thing needs a look"],
-  ["How much bots do alone", "Safety reviewer decides"],
   ["Safety reviewer", "Not set up"],
   ["House rules", "2 rules"],
   ["Standing OKs", "2 standing OKs"],
@@ -20,28 +20,25 @@ const SECTIONS = [
   ["Activity record", "1 thing to look at"],
 ] as const;
 
-const region = (panel: HTMLElement, name: string) => within(panel).findByRole("region", { name });
-
-async function open(panel: HTMLElement, name: string) {
-  const r = await region(panel, name);
-  fireEvent.click(await within(r).findByRole("button", { name: `Open ${name}` }));
-  return r;
-}
+// Sections under More are found through it (P06 review fixes: the shared helper).
+const region = section;
 
 beforeEach(() => {
   localStorage.clear();
 });
 
 describe("Safety (P06) opens short", () => {
-  it("keeps the computer toggle and shows each section as one line, nothing unfolded", async () => {
+  it("keeps the computer toggle, the problem and the ladder; each other section is one line, nothing unfolded", async () => {
     const { panel } = await openSafety(safetyCore());
     expect(await within(panel).findByRole("switch", { name: "Let Cindro use this computer" })).toBeInTheDocument();
+    expect(await within(await region(panel, "Safety check")).findByText("1 thing needs a look")).toBeInTheDocument();
+    expect(within(await region(panel, "How much bots do alone")).getByRole("radio", { name: "Safety reviewer decides" })).toBeChecked();
     for (const [name, line] of SECTIONS) {
       const r = await region(panel, name);
       expect(await within(r).findByText(line)).toBeInTheDocument();
       expect(within(r).getByRole("button", { name: `Open ${name}` })).toHaveAttribute("aria-expanded", "false");
     }
-    expect(within(panel).queryByRole("radiogroup")).toBeNull();
+    expect(within(panel).getAllByRole("radiogroup")).toHaveLength(1);
     expect(panel.textContent).not.toMatch(/policy|judge|constitution|killswitch|snapshot|audit|grant|session|mcp|plugin|connector|provider/i);
   });
 
@@ -149,17 +146,22 @@ describe("How much bots do alone", () => {
     expect(await within(r).findByText("Set a recovery PIN first: Core needs a second way to confirm this.")).toBeInTheDocument();
   });
 
-  it("each bot: its own step or the same as everyone", async () => {
-    const { c, panel } = await openSafety(safetyCore());
-    const r = await open(panel, "How much bots do alone");
-    fireEvent.click(await within(r).findByRole("button", { name: "Each bot" }));
-    const scout = await within(r).findByRole("combobox", { name: "Scout" });
-    expect(scout).toHaveValue("Ask");
-    expect(within(r).getByRole("combobox", { name: "Cindro" })).toHaveValue("inherit");
-    fireEvent.change(scout, { target: { value: "inherit" } });
+  it("each bot: its own step or the same as everyone, on its page", async () => {
+    const c = botCore();
+    const scout = await safetyPart(c, "Scout");
+    const steps = await within(scout).findByRole("radiogroup", { name: "How much Scout does alone" });
+    expect(within(steps).getByRole("radio", { name: "Ask first" })).toBeChecked();
+    fireEvent.click(within(steps).getByRole("radio", { name: "Same as everyone" }));
     await waitFor(() => { expect(sent(c, "policy.mode.set")).toEqual([{ mode: "inherit", bot_id: "scout" }]); });
-    fireEvent.change(within(r).getByRole("combobox", { name: "Cindro" }), { target: { value: "Read-only" } });
-    await waitFor(() => { expect(sent(c, "policy.mode.set")[1]).toEqual({ mode: "Read-only", bot_id: "exec" }); });
+    cleanup();
+    setWidth(1024);
+    const c2 = botCore();
+    const cindro = await safetyPart(c2, "Cindro", "exec");
+    const own = await within(cindro).findByRole("radiogroup", { name: "How much Cindro does alone" });
+    expect(within(own).getByRole("radio", { name: "Same as everyone" })).toBeChecked();
+    fireEvent.click(within(own).getByRole("radio", { name: "Only look" }));
+    await waitFor(() => { expect(sent(c2, "policy.mode.set")).toEqual([{ mode: "Read-only", bot_id: "exec" }]); });
+    setWidth(1024);
   });
 
   it("on a phone, a held change ends when the OK comes (Core sends phones no applied event)", async () => {

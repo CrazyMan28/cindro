@@ -46,6 +46,8 @@ export const primary = style([ui.button.primary]);
 export const danger = style([ui.button.danger]);
 
 const foldIn = keyframes({ from: { opacity: 0, transform: `translateY(calc(${vars.space.s2} * -1))` }, to: { opacity: 1, transform: "none" } });
+/** The app's own reduced motion (`data-motion="reduced"`): every move becomes a fade (MOTION §2). */
+const fadeIn = keyframes({ from: { opacity: 0 }, to: { opacity: 1 } });
 
 /** A fold: what Open, More or Browse shows, entering softly. */
 export const fold = style({
@@ -58,6 +60,7 @@ export const fold = style({
       animation: `${foldIn} ${vars.duration.card} ${vars.curve.out}`,
     },
   },
+  selectors: { ":root[data-motion='reduced'] &": { animationName: fadeIn } },
 });
 
 export const form = style({
@@ -113,12 +116,15 @@ export const switchTrack = style({
   borderRadius: vars.radius.pill,
   border: "none",
   background: vars.color.s4,
+  // The off track's edge keeps 3:1 against the card in both themes (review fix: s4 alone was 1.1–1.3).
+  boxShadow: `inset 0 0 0 ${vars.size.hairline} ${vars.color.controlLine}`,
   cursor: "pointer",
   transition: `background ${vars.duration.tap} ${vars.curve.out}`,
   selectors: {
-    "&[aria-checked='true']": { background: vars.color.greenText },
+    "&[aria-checked='true']": { background: vars.color.greenText, boxShadow: "none" },
     "&:focus-visible": focus,
     "&:disabled": { cursor: "progress" },
+    "&[aria-disabled='true']": { opacity: vars.opacity.disabled, cursor: "default" },
   },
 });
 export const switchKnob = style({
