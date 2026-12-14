@@ -259,6 +259,46 @@ async fn a_missing_admin_key_is_no_admin_key() {
 }
 
 #[tokio::test]
+async fn a_missing_admin_key_keeps_retrying_and_connects_once_jarvisd_writes_it() {
+    // First run: the app starts before jarvisd has written admin/admin_token. The loop keeps
+    // reading the key on backoff instead of giving up for good.
+    let core = Core::start(Mode::Normal).await;
+    let rec = Arc::new(Rec::default());
+    let key = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let reads = Arc::new(AtomicUsize::new(0));
+    let mut o = opts(&core.url, Duration::from_millis(40));
+    let (k, n, url) = (key.clone(), reads.clone(), core.url.clone());
+    o.url = Arc::new(move || {
+        n.fetch_add(1, Ordering::SeqCst);
+        if k.load(Ordering::SeqCst) {
+            Ok(url.clone())
+        } else {
+            Err(LinkErr::no_key("no control key in /x"))
+        }
+    });
+    let link = Link::new(rec.clone(), o);
+    let err = link.connect("main").await.unwrap_err();
+    assert_eq!(err.code, "no_admin_key");
+    assert_eq!(rec.last(), Some(LinkState::NoToken));
+    until("several key reads", 2000, || {
+        reads.load(Ordering::SeqCst) >= 3
+    })
+    .await;
+    assert_eq!(
+        rec.last(),
+        Some(LinkState::NoToken),
+        "still waiting for the key"
+    );
+    assert!(!rec.global().iter().any(|p| p.state == LinkState::Offline));
+    key.store(true, Ordering::SeqCst);
+    until("connected", 3000, || {
+        rec.last() == Some(LinkState::Connected)
+    })
+    .await;
+    assert_eq!(core.upgrades(), 1);
+}
+
+#[tokio::test]
 async fn reconnects_with_backoff_after_a_drop() {
     let core = Core::start(Mode::Normal).await;
     let (link, rec) = link(&core, SLOW);

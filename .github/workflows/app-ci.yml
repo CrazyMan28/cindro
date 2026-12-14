@@ -173,7 +173,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libsoup-3.0-dev \
-            libjavascriptcoregtk-4.1-dev libayatana-appindicator3-dev
+            libjavascriptcoregtk-4.1-dev libayatana-appindicator3-dev libdbus-1-dev xvfb
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
@@ -189,11 +189,21 @@ jobs:
         run: cargo fmt --all -- --check
       - name: cargo clippy
         working-directory: app/src-tauri
-        # --features contract also compiles tests/contract.rs, which only app-contract runs.
-        run: cargo clippy --all-targets --features contract --locked -- -D warnings
+        # --features contract also compiles tests/contract.rs, which only app-contract runs;
+        # desktop-live compiles tests/desktop_live.rs, run below.
+        run: cargo clippy --all-targets --features contract,desktop-live --locked -- -D warnings
       - name: cargo test
         working-directory: app/src-tauri
         run: cargo test --locked
+      # PLAN F11: launch the real app twice; the second launch forwards to the first and exits.
+      - name: live single instance (Linux, virtual display)
+        if: runner.os == 'Linux'
+        working-directory: app/src-tauri
+        run: xvfb-run -a cargo test --locked --features desktop-live --test desktop_live
+      - name: live single instance (Windows)
+        if: runner.os == 'Windows'
+        working-directory: app/src-tauri
+        run: cargo test --locked --features desktop-live --test desktop_live
 
   app-contract:
     name: app-contract (live jarvisd)
@@ -215,7 +225,7 @@ jobs:
             qt6-qtwayland qt6-qtwayland-devel layer-shell-qt-devel \
             extra-cmake-modules libsodium-devel qrencode-devel libsecret-devel openssl-devel \
             python3 wayland-devel libxkbcommon-devel nodejs22 nodejs22-npm \
-            webkit2gtk4.1-devel gtk3-devel librsvg2-devel libsoup3-devel javascriptcoregtk4.1-devel
+            webkit2gtk4.1-devel gtk3-devel librsvg2-devel libsoup3-devel javascriptcoregtk4.1-devel dbus-devel
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -244,9 +254,14 @@ jobs:
           workspaces: app/src-tauri -> target
           # PRs restore the base branch's cache but do not save their own (several GB each).
           save-if: ${{ github.ref == 'refs/heads/feat/react-app' }}
+      # N.daemon-connect-local: the built binary's `--selftest` must print core=connected
+      # against the harness jarvisd. Its own step so a failure names it.
+      - name: Selftest the built binary against jarvisd
+        working-directory: app/src-tauri
+        run: JARVISD="$GITHUB_WORKSPACE/build/daemon/jarvisd" cargo test --locked --features contract --test contract -- --exact the_built_binary_selftest_reaches_the_harness_jarvisd
       - name: Contract tests (Rust link against jarvisd)
         working-directory: app/src-tauri
-        run: JARVISD="$GITHUB_WORKSPACE/build/daemon/jarvisd" cargo test --locked --features contract --test contract
+        run: JARVISD="$GITHUB_WORKSPACE/build/daemon/jarvisd" cargo test --locked --features contract --test contract -- --skip the_built_binary_selftest_reaches_the_harness_jarvisd
       # A failed live test keeps its daemon's log in app/test-results/jarvisd (stop({failed})).
       - name: Upload jarvisd logs
         if: failure()
@@ -278,7 +293,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libsoup-3.0-dev \
-            libjavascriptcoregtk-4.1-dev libayatana-appindicator3-dev \
+            libjavascriptcoregtk-4.1-dev libayatana-appindicator3-dev libdbus-1-dev \
             patchelf file libfuse2 xdg-utils
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:

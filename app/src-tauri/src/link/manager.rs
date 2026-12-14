@@ -9,6 +9,8 @@
 //! - "connected" only after Core answers the first ping: Core accepts the upgrade before it
 //!   checks the key, then refuses it with close 1008.
 //! - Each window holds the link; the last one to release it closes it.
+//! - No admin key yet (a first run, before jarvisd has written `admin/admin_token`) is
+//!   `no_token` while the loop keeps re-reading the key on backoff; a key Core refuses is final.
 
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -40,7 +42,8 @@ pub enum LinkState {
 #[serde(rename_all = "camelCase")]
 pub struct StatePayload {
     pub state: LinkState,
-    /// Set with `offline` while the loop waits to reconnect.
+    /// Set while the loop waits to reconnect: with `offline`, or with `no_token` while it waits
+    /// for the admin key.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retry_in_ms: Option<u64>,
     /// Reconnects scheduled since the link was last connected (1 for the first).
@@ -55,6 +58,17 @@ impl StatePayload {
             retry_in_ms: None,
             attempt: None,
         }
+    }
+}
+
+/// The state the control link shows after its socket closed. On the control socket any 1008
+/// means Core refused the key ("unauthorized", or "loopback only"), so the user must act; the
+/// device layer instead classifies 1008 reasons (`handshake::classify_close_reason`). Anything
+/// else is offline and reconnects.
+pub fn state_after_close(reason: &CloseReason) -> LinkState {
+    match reason {
+        CloseReason::Unauthorized | CloseReason::Policy(_) => LinkState::NoToken,
+        CloseReason::Open | CloseReason::Lost => LinkState::Offline,
     }
 }
 
@@ -177,6 +191,8 @@ struct Shared {
     loop_gen: Option<u64>,
     /// Wakes this generation's loop; replaced on close.
     wake: Arc<Notify>,
+    /// The last attempt found no admin key: the loop waits for one, showing `no_token`.
+    waiting_for_key: bool,
 }
 
 pub struct Link {
@@ -198,6 +214,7 @@ impl Link {
                 attempt: 0,
                 loop_gen: None,
                 wake: Arc::new(Notify::new()),
+                waiting_for_key: false,
             }),
             opening: tokio::sync::Mutex::new(()),
             generation: AtomicU64::new(0),
@@ -236,7 +253,12 @@ impl Link {
             Ok(()) => Ok(StatePayload::of(LinkState::Connected)),
             Err(e) => {
                 match e.state {
-                    Some(LinkState::NoToken) => self.emit(LinkState::NoToken),
+                    Some(LinkState::NoToken) => {
+                        self.emit(LinkState::NoToken);
+                        if e.code == "no_admin_key" {
+                            self.ensure_loop(gen);
+                        }
+                    }
                     Some(LinkState::Offline) => self.ensure_loop(gen),
                     _ => {}
                 }
@@ -285,7 +307,10 @@ impl Link {
             return Ok(());
         }
         let gen = self.gen();
-        let url = (self.opts.url)()?;
+        // Read the key on every attempt: jarvisd may write it after the app started.
+        let url = (self.opts.url)();
+        self.lock().waiting_for_key = url.as_ref().is_err_and(|e| e.code == "no_admin_key");
+        let url = url?;
         self.emit(LinkState::Connecting);
         let (conn, events) = ControlConn::connect(&url).await.map_err(LinkErr::offline)?;
         if self.gen() != gen {
@@ -299,8 +324,8 @@ impl Link {
             // Any reply, even an error, proves Core accepted the key.
             Ok(_) | Err(CallError::Core { .. }) => {}
             Err(CallError::Closed) => {
-                return Err(match conn.closed().await {
-                    CloseReason::Unauthorized => LinkErr::refused(),
+                return Err(match state_after_close(&conn.closed().await) {
+                    LinkState::NoToken => LinkErr::refused(),
                     _ => LinkErr::offline("Cindro Core closed the connection"),
                 });
             }
@@ -345,7 +370,7 @@ impl Link {
             }
             s.conn = None;
         }
-        if reason == CloseReason::Unauthorized {
+        if state_after_close(&reason) == LinkState::NoToken {
             self.emit(LinkState::NoToken);
             return;
         }
@@ -377,18 +402,22 @@ impl Link {
     /// Retries with backoff until connected, closed, or refused.
     async fn run_loop(self: Arc<Self>, gen: u64) {
         loop {
-            let (attempt, wake) = {
+            let (attempt, wake, no_key) = {
                 let s = self.lock();
                 if self.gen() != gen {
                     break;
                 }
-                (s.attempt, Arc::clone(&s.wake))
+                (s.attempt, Arc::clone(&s.wake), s.waiting_for_key)
             };
             let delay = (self.opts.delay)(attempt);
             self.emitter.state(
                 None,
                 &StatePayload {
-                    state: LinkState::Offline,
+                    state: if no_key {
+                        LinkState::NoToken
+                    } else {
+                        LinkState::Offline
+                    },
                     retry_in_ms: Some(delay.as_millis() as u64),
                     attempt: Some(attempt.saturating_add(1)),
                 },
@@ -417,6 +446,8 @@ impl Link {
                         return;
                     }
                 }
+                // Still no admin key: keep waiting for jarvisd to write it.
+                Err(e) if e.code == "no_admin_key" => {}
                 Err(e) if e.state == Some(LinkState::NoToken) => {
                     self.emit(LinkState::NoToken);
                     break;

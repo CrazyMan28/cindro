@@ -105,4 +105,17 @@ describe("error table (FEATURES X3)", () => {
       for (const text of Object.values(w)) expect(text, code).not.toMatch(/run (this|a|the) command|go to settings/i);
     }
   });
+
+  it("not_confirmed is the app's own (TierGate), not Core's, and has all three parts", () => {
+    expect(KNOWN_CODES).not.toContain("not_confirmed");
+    const c = errorCopy("not_confirmed");
+    expect(c.what).not.toBe(errorCopy("unknown").what);
+    expect(c.why.length).toBeGreaterThan(0);
+    expect(c.fix).toEqual({ label: "Try again", action: "confirm" });
+  });
+
+  it("a phone, like a client, reads forbidden as host-only", () => {
+    expect(errorCopy("forbidden", { role: "phone" })).toEqual(errorCopy("forbidden", { role: "client" }));
+    expect(new CoreError("forbidden", "x", { role: "phone" }).copy).toEqual(errorCopy("forbidden", { role: "client" }));
+  });
 });

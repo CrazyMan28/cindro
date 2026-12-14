@@ -301,3 +301,73 @@ async fn control_conn_reports_a_closed_socket() {
         Ok(_) => panic!("connected to a closed port"),
     }
 }
+
+/// Accepts one socket and closes it at once with `code` / `reason`.
+async fn closing_server(code: u16, reason: &'static str) -> String {
+    use futures_util::SinkExt;
+    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+    use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+    use tokio_tungstenite::tungstenite::Message;
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (s, _) = l.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(s).await.unwrap();
+        ws.send(Message::Close(Some(CloseFrame {
+            code: CloseCode::from(code),
+            reason: reason.into(),
+        })))
+        .await
+        .ok();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    });
+    format!("ws://{addr}/control/ws?token=t")
+}
+
+#[tokio::test]
+async fn a_1008_unauthorized_close_is_unauthorized_and_other_1008s_keep_their_reason() {
+    use cindro_sidebar_lib::link::control::CloseReason;
+    let (conn, _ev) = ControlConn::connect(&closing_server(1008, "unauthorized").await)
+        .await
+        .unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), conn.closed())
+            .await
+            .unwrap(),
+        CloseReason::Unauthorized
+    );
+    let (conn, _ev) = ControlConn::connect(&closing_server(1008, "missed heartbeats").await)
+        .await
+        .unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), conn.closed())
+            .await
+            .unwrap(),
+        CloseReason::Policy("missed heartbeats".into())
+    );
+    let (conn, _ev) = ControlConn::connect(&closing_server(1001, "bye").await)
+        .await
+        .unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), conn.closed())
+            .await
+            .unwrap(),
+        CloseReason::Lost
+    );
+}
+
+/// F04 behaviour, unchanged: on the control socket a 1008 means the admin key was refused.
+#[test]
+fn the_control_link_shows_no_token_after_a_1008_and_reconnects_otherwise() {
+    use cindro_sidebar_lib::link::control::CloseReason;
+    use cindro_sidebar_lib::link::manager::{state_after_close, LinkState};
+    assert_eq!(
+        state_after_close(&CloseReason::Unauthorized),
+        LinkState::NoToken
+    );
+    assert_eq!(
+        state_after_close(&CloseReason::Policy("loopback only".into())),
+        LinkState::NoToken
+    );
+    assert_eq!(state_after_close(&CloseReason::Lost), LinkState::Offline);
+}

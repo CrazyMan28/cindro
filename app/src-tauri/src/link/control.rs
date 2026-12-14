@@ -17,7 +17,9 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use super::frames::{encode_request, parse, Frame};
 
-type Sink = SplitSink<WebSocketStream<MaybeTlsStream<TcpStream>>, Message>;
+/// A client WebSocket to Core.
+pub type Stream = WebSocketStream<MaybeTlsStream<TcpStream>>;
+type Sink = SplitSink<Stream, Message>;
 type Reply = Result<Value, CallError>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,12 +33,16 @@ pub enum CallError {
 }
 
 /// Why a connection ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CloseReason {
     /// Still open.
     Open,
     /// Core refused the key (close 1008 "unauthorized").
     Unauthorized,
+    /// Any other 1008 close, with its reason. Core closes every device socket with 1008
+    /// ("device revoked", "missed heartbeats", ...), so the device layer classifies the reason
+    /// (`handshake::classify_close_reason`); the control link treats it like Unauthorized.
+    Policy(String),
     /// Core went away or the network dropped.
     Lost,
 }
@@ -46,6 +52,7 @@ struct Inner {
     pending: Mutex<HashMap<i64, oneshot::Sender<Reply>>>,
     next: AtomicU64,
     closed: watch::Receiver<CloseReason>,
+    close_frame: Mutex<Option<(u16, String)>>,
 }
 
 #[derive(Clone)]
@@ -63,6 +70,12 @@ impl ControlConn {
         let (ws, _) = tokio_tungstenite::connect_async(url)
             .await
             .map_err(|e| format!("could not reach Cindro Core: {}", redact(&e.to_string())))?;
+        Ok(Self::from_stream(ws))
+    }
+
+    /// Takes over a socket whose handshake is done (Contract C hands the device socket over
+    /// after mutual auth; from then on the envelope is Contract A).
+    pub fn from_stream(ws: Stream) -> (ControlConn, mpsc::UnboundedReceiver<Value>) {
         let (sink, mut stream) = ws.split();
         let (closed_tx, closed_rx) = watch::channel(CloseReason::Open);
         let inner = Arc::new(Inner {
@@ -70,6 +83,7 @@ impl ControlConn {
             pending: Mutex::new(HashMap::new()),
             next: AtomicU64::new(1),
             closed: closed_rx,
+            close_frame: Mutex::new(None),
         });
         let (ev_tx, ev_rx) = mpsc::unbounded_channel();
         let reader = Arc::clone(&inner);
@@ -88,8 +102,17 @@ impl ControlConn {
                         Frame::Bad => {}
                     },
                     Ok(Message::Close(frame)) => {
-                        if frame.is_some_and(|f| f.code == CloseCode::Policy) {
-                            reason = CloseReason::Unauthorized;
+                        if let Some(f) = frame {
+                            if f.code == CloseCode::Policy {
+                                reason = if f.reason == "unauthorized" {
+                                    CloseReason::Unauthorized
+                                } else {
+                                    CloseReason::Policy(f.reason.to_string())
+                                };
+                            }
+                            if let Ok(mut c) = reader.close_frame.lock() {
+                                *c = Some((u16::from(f.code), f.reason.to_string()));
+                            }
                         }
                         break;
                     }
@@ -109,7 +132,7 @@ impl ControlConn {
                 let _ = tx.send(Err(CallError::Closed));
             }
         });
-        Ok((ControlConn { inner }, ev_rx))
+        (ControlConn { inner }, ev_rx)
     }
 
     /// A fresh request id, starting at 1.
@@ -124,14 +147,19 @@ impl ControlConn {
 
     /// Why the connection ended, or `Open`.
     pub fn close_reason(&self) -> CloseReason {
-        *self.inner.closed.borrow()
+        self.inner.closed.borrow().clone()
+    }
+
+    /// The close code and reason Core sent, once it has (e.g. 1008 "device revoked").
+    pub fn close_detail(&self) -> Option<(u16, String)> {
+        self.inner.close_frame.lock().ok().and_then(|c| c.clone())
     }
 
     /// Resolves when the connection ends.
     pub async fn closed(&self) -> CloseReason {
         let mut rx = self.inner.closed.clone();
         let _ = rx.wait_for(|r| *r != CloseReason::Open).await;
-        let reason = *rx.borrow();
+        let reason = rx.borrow().clone();
         reason
     }
 
