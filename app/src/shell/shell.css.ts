@@ -4,7 +4,7 @@
  * paper pill for "you are here", serif display titles, a floating ask bar with a serif italic
  * prompt. Layout numbers come from layout.ts; colours, type, sizes and motion from tokens.
  */
-import { keyframes, style, styleVariants } from "@vanilla-extract/css";
+import { createVar, fallbackVar, keyframes, style, styleVariants } from "@vanilla-extract/css";
 import { vars } from "../design/theme.css";
 import { SIZES, Z } from "./layout";
 
@@ -36,13 +36,40 @@ export const app = style({
 const at = (cls: string) => `${app}[data-size='${cls}'] &`;
 const wide = `${at("expanded")}, ${at("large")}`;
 
+/** Compact: what floats over the page's foot (the Now pill over the ask bar, with their padding). */
+const floatClearance = `calc(${vars.space.s7} + ${vars.size.chip} + ${vars.space.s3} + ${vars.size.control} + ${vars.space.s5} + env(safe-area-inset-bottom))`;
+
 export const column = styleVariants({
   chatList: { flex: "none", borderRight: `${vars.size.hairline} solid ${vars.color.line}`, overflow: "auto" },
-  center: { flex: "none", minWidth: 0, overflow: "auto", display: "flex", justifyContent: "center" },
+  // flex-start: the page grows with its content and the column scrolls it (S02 UI 5).
+  center: {
+    flex: "none",
+    minWidth: 0,
+    overflow: "auto",
+    display: "flex",
+    justifyContent: "center",
+    alignItems: "flex-start",
+    selectors: {
+      // The page's last row (Team's Hire a bot) can always scroll clear of the floating bars, and
+      // a focused row is never left under them.
+      [at("compact")]: { paddingBottom: floatClearance, scrollPaddingBottom: floatClearance },
+      // The chat scrolls its own thread and keeps that room under its last row itself (S04
+      // chat.css endSpace), so the column adds none there: the thread runs to the screen's foot.
+      [`${app}[data-size='compact'][data-screen='bot'] &`]: { paddingBottom: 0, scrollPaddingBottom: 0 },
+      // Scrolled content slides under the top bar through a short fade (S02 UI 22).
+      "&[data-scrolled='true']": {
+        maskImage: `linear-gradient(to bottom, transparent, black ${vars.space.s5})`,
+        WebkitMaskImage: `linear-gradient(to bottom, transparent, black ${vars.space.s5})`,
+      },
+    },
+  },
+  // Never tweened in width (MOTION §2): its contents keep their width and slide (SideSlot).
   side: {
     flex: "none",
-    overflow: "auto",
-    transition: `width ${vars.duration.card} ${vars.curve.soft}`,
+    overflow: "hidden",
+    position: "relative",
+    // A hairline edge, so the rail reads as its own column (S02 UI 20).
+    borderInlineStart: `${vars.size.hairline} solid ${vars.color.line}`,
   },
 });
 
@@ -50,14 +77,17 @@ export const page = style({
   width: "100%",
   maxWidth: vars.size.page,
   padding: `${vars.space.s7} ${vars.space.s8} ${vars.space.s9}`,
+  // As tall as what it holds (not stretched to the column), so the column's scroll reaches
+  // past its last row and the bottom padding.
+  alignSelf: "flex-start",
   display: "flex",
   flexDirection: "column",
   gap: vars.space.s3,
   selectors: {
-    // Room under the last section for the floating ask bar (compact).
-    [at("compact")]: {
-      padding: `${vars.space.s5} ${vars.space.s6} calc(${vars.size.control} + ${vars.space.s5} * 3)`,
-    },
+    // Compact: the room for the floating ask bar is the scroll column's (column.center).
+    [at("compact")]: { padding: `${vars.space.s5} ${vars.space.s6}` },
+    // Large windows: a wider page, so the gap to the rail matches the outer margins (S02 UI 20).
+    [at("large")]: { maxWidth: vars.size.pageWide },
   },
 });
 
@@ -87,6 +117,20 @@ export const lede = style({
   fontSize: vars.type.body.size,
   lineHeight: vars.type.body.line,
   textWrap: "pretty",
+});
+
+/** Offline over a kept view: its age and Retry, quiet (Ready `kept`). */
+export const staleNote = style({ display: "flex", alignItems: "center", gap: vars.space.s4, margin: 0, fontSize: vars.type.small.size, color: vars.color.mut });
+
+export const staleRetry = style({
+  border: "none",
+  padding: 0,
+  background: "transparent",
+  color: vars.color.fg,
+  font: "inherit",
+  textDecoration: "underline",
+  cursor: "pointer",
+  selectors: { "&:focus-visible": { outline: `${vars.size.focus} solid ${vars.color.focus}`, outlineOffset: vars.size.focusGap } },
 });
 
 /** The page's sections, a clear step below the heading. */
@@ -216,8 +260,20 @@ export const right = style({
   minWidth: 0,
   display: "flex",
   alignItems: "center",
-  gap: vars.space.s3,
+  gap: vars.space.s4,
 });
+
+/** One group of the status (S01): the mode; STOP with the face. Gone when it holds nothing. */
+export const statusGroup = style({
+  flex: "none",
+  display: "flex",
+  alignItems: "center",
+  gap: vars.space.s3,
+  selectors: { "&:empty": { display: "none" } },
+});
+
+/** The devices with the connection: the pill in it is what gives way. */
+export const linkGroup = style([statusGroup, { flex: "0 1 auto", minWidth: 0 }]);
 
 export const fixed = style({ flexShrink: 0 });
 
@@ -329,26 +385,32 @@ const paperCard = {
 export const askDialog = style({
   ...paperCard,
   position: "fixed",
-  top: "12vh",
+  top: vars.viewport.dialogTop,
   left: 0,
   right: 0,
   marginInline: "auto",
   width: `min(${vars.size.askDialog}, calc(100vw - ${vars.space.s6} * 2))`,
+  display: "flex",
+  flexDirection: "column",
   border: `${vars.size.hairline} solid ${vars.color.line}`,
   borderRadius: vars.radius.modal,
   padding: `${vars.space.s6} ${vars.space.s7} ${vars.space.s7}`,
   zIndex: Z.overlay,
   selectors: {
-    // B+: the open Ask card wears a terra ring (the prototype's ring on a live card), not the
-    // blue keyboard-focus ring, which stays on controls reached with Tab.
-    "&:focus-within": { boxShadow: `0 0 0 ${vars.size.focus} ${vars.color.terra}, ${vars.elevation.e4.shadow}` },
+    // A quiet paper line, not terra: terra means "needs you" (BRIEF §1), and the blue focus ring
+    // stays on controls reached with Tab. The active row carries the accent (S10 review).
+    "&:focus-within": { boxShadow: `0 0 0 ${vars.size.hairline} ${vars.color.line2}, ${vars.elevation.e4.shadow}` },
   },
 });
 
-/** Compact: Ask rises from the floating ask bar, so it sits at the bottom. */
+/**
+ * Compact: Ask rises from the floating ask bar, so it sits at the bottom, with the field at the
+ * bottom near the thumb and the keyboard, and the results above it (S10 review).
+ */
 export const askDialogBottom = style({
   top: "auto",
   bottom: `calc(${px(SIZES.bottomBar)} + ${vars.space.s5} + env(safe-area-inset-bottom))`,
+  flexDirection: "column-reverse",
 });
 
 export const askInput = style({
@@ -367,17 +429,13 @@ export const askInput = style({
   },
 });
 
-/** S10: the coverage line under the input, quiet and honest. */
-export const askCoverage = style({
-  margin: `${vars.space.s2} 0 0`,
-  color: vars.color.mut,
-  fontSize: vars.type.small.size,
-});
+/** Ask's results: their own cap, and never more than half the visible screen (S10). */
+const resultsHeight = `min(${vars.size.askResults}, ${vars.viewport.askResults})`;
 
 /** S10: one scrolling listbox of groups under the input. */
 export const askResults = style({
   marginTop: vars.space.s4,
-  maxHeight: `min(${vars.size.askResults}, 50vh)`,
+  maxHeight: resultsHeight,
   overflowY: "auto",
   position: "relative",
   display: "flex",
@@ -385,37 +443,106 @@ export const askResults = style({
   gap: vars.space.s3,
 });
 
+/** With results, the box keeps one height, so the card doesn't snap with each keystroke. */
+export const askResultsFull = style({ height: resultsHeight });
+
+/** Compact: above the field, best hits nearest it, scrolled from the bottom. */
+export const askResultsBottom = style({
+  marginTop: 0,
+  marginBottom: vars.space.s4,
+  flexDirection: "column-reverse",
+});
+
+/** A group's title stays on top while its rows scroll under it. */
 export const askGroupTitle = style({
-  padding: `0 ${vars.space.s3}`,
-  marginBottom: vars.space.s1,
+  position: "sticky",
+  top: 0,
+  zIndex: 1,
+  padding: `${vars.space.s1} ${vars.space.s3}`,
+  background: vars.color.s1,
   color: vars.color.faint,
+  fontFamily: vars.type.label.family,
   fontSize: vars.type.label.size,
-  fontWeight: vars.weight.medium,
+  fontWeight: vars.type.label.weight,
   letterSpacing: vars.type.label.tracking,
+  textTransform: vars.type.label.transform,
 });
 
 export const askOption = style({
+  position: "relative",
   display: "flex",
-  alignItems: "baseline",
+  alignItems: "center",
   gap: vars.space.s3,
   minHeight: vars.size.control,
   padding: `${vars.space.s2} ${vars.space.s3}`,
   borderRadius: vars.radius.r1,
-  color: vars.color.fg,
+  color: vars.color.text,
   cursor: "pointer",
+  WebkitTapHighlightColor: "transparent",
+  // Kept in view clear of the sticky group title and Ask Cindro.
+  scrollMarginBlock: vars.size.control,
   transition: `background-color ${vars.duration.tap} ${vars.curve.out}`,
   selectors: {
-    '&[aria-selected="true"]': { background: vars.color.s2, boxShadow: `inset ${vars.size.focus} 0 0 ${vars.color.terra}` },
+    "&:active": { background: vars.color.s4Hover },
+    // The active row: a raised fill and a straight bar in the text colour (not terra, which
+    // means "needs you").
+    '&[aria-selected="true"]': { background: vars.color.s4 },
+    '&[aria-selected="true"]::before': {
+      content: '""',
+      position: "absolute",
+      left: 0,
+      top: vars.space.s2,
+      bottom: vars.space.s2,
+      width: vars.size.focus,
+      borderRadius: vars.radius.pill,
+      background: vars.color.fg,
+    },
   },
+});
+
+/** Desktop: denser rows (a pointer, not a thumb), and the ↵ keycap on the active row. */
+export const askOptionWide = style({
+  minHeight: vars.size.chip,
+  selectors: {
+    '&[aria-selected="true"]::after': {
+      content: "attr(data-enter)",
+      flex: "none",
+      marginLeft: "auto",
+      fontFamily: vars.font.mono,
+      fontSize: vars.type.tiny.size,
+      color: vars.color.mut,
+      border: `${vars.size.hairline} solid ${vars.color.line2}`,
+      borderRadius: vars.radius.r1,
+      padding: `0 ${vars.space.s2}`,
+    },
+  },
+});
+
+/** A row's kind: a small stroke icon, or the bot's face. */
+export const askOptionIcon = style({
+  flex: "none",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  width: vars.size.faceSub,
+  height: vars.size.faceSub,
+  color: vars.color.mut,
 });
 
 export const askOptionTitle = style({
   flexShrink: 0,
   maxWidth: "60%",
-  selectors: { "&:only-child": { flexShrink: 1, maxWidth: "100%" } },
+  selectors: { "&:last-child": { flexShrink: 1, maxWidth: "100%" } },
   overflow: "hidden",
   textOverflow: "ellipsis",
   whiteSpace: "nowrap",
+});
+
+/** The words that matched, in a title. */
+export const askMatch = style({
+  background: "transparent",
+  color: vars.color.fg,
+  fontWeight: vars.weight.semibold,
 });
 
 export const askOptionDetail = style({
@@ -427,32 +554,113 @@ export const askOptionDetail = style({
   fontSize: vars.type.small.size,
 });
 
-/** The last row, always there: hand the words to Cindro. */
-export const askCindro = style([askOption, { fontFamily: vars.type.ask.family, fontStyle: "italic" }]);
+/** The last row, always there and always in view: hand the words to Cindro. */
+export const askCindro = style([
+  askOption,
+  {
+    position: "sticky",
+    bottom: 0,
+    zIndex: 1,
+    flex: "none",
+    // At the box's far end even when the rows don't fill it, so it never moves.
+    marginTop: "auto",
+    background: vars.color.s1,
+    borderTop: `${vars.size.hairline} solid ${vars.color.line}`,
+    borderRadius: 0,
+    fontFamily: vars.type.ask.family,
+    fontStyle: "italic",
+  },
+]);
 
-export const askHint = style({
+/** Compact: the results run upward, so Ask Cindro is pinned at their top. */
+export const askCindroTop = style({
+  top: 0,
+  bottom: "auto",
+  marginTop: 0,
+  marginBottom: "auto",
+  borderTop: "none",
+  borderBottom: `${vars.size.hairline} solid ${vars.color.line}`,
+});
+
+/** Under the results: the coverage line (quiet, honest) and, on desktop, the keys hint. */
+export const askFooter = style({
+  display: "flex",
+  justifyContent: "space-between",
+  alignItems: "baseline",
+  gap: vars.space.s4,
   marginTop: vars.space.s4,
   color: vars.color.faint,
   fontSize: vars.type.tiny.size,
+  lineHeight: vars.type.tiny.line,
 });
 
-/** S10: `?` shows the keys (DESIGN §3.5). */
+export const askFooterBottom = style({ marginTop: 0, marginBottom: vars.space.s3 });
+
+export const askCoverage = style({ margin: 0 });
+
+export const askHint = style({ flex: "none", margin: 0, marginLeft: "auto" });
+
+/**
+ * S10: `?` shows the keys (DESIGN §3.5), as keycaps in one two-column grid: every group's rows
+ * share the columns (subgrid), so the keys line up from group to group.
+ */
 export const askKeys = style({
   marginTop: vars.space.s4,
-  width: "100%",
-  borderCollapse: "collapse",
+  display: "grid",
+  gridTemplateColumns: "max-content 1fr",
+  columnGap: vars.space.s6,
+  rowGap: vars.space.s5,
   fontSize: vars.type.small.size,
 });
 
-export const askKeyCell = style({
-  padding: `${vars.space.s2} ${vars.space.s3}`,
-  borderTop: `${vars.size.hairline} solid ${vars.color.line}`,
-  textAlign: "left",
-  verticalAlign: "top",
-  color: vars.color.mut,
+export const askKeysBottom = style({ marginTop: 0, marginBottom: vars.space.s4 });
+
+export const askKeyGroup = style({
+  display: "grid",
+  gridColumn: "1 / -1",
+  gridTemplateColumns: "subgrid",
+  rowGap: vars.space.s2,
 });
 
-export const askKeyName = style([askKeyCell, { color: vars.color.fg, whiteSpace: "nowrap", fontFamily: vars.font.mono }]);
+export const askKeyGroupTitle = style({
+  gridColumn: "1 / -1",
+  margin: 0,
+  color: vars.color.faint,
+  fontFamily: vars.type.label.family,
+  fontSize: vars.type.label.size,
+  fontWeight: vars.type.label.weight,
+  letterSpacing: vars.type.label.tracking,
+  textTransform: vars.type.label.transform,
+});
+
+export const askKeyGrid = style({
+  display: "grid",
+  gridColumn: "1 / -1",
+  gridTemplateColumns: "subgrid",
+  rowGap: vars.space.s3,
+  margin: 0,
+  alignItems: "center",
+});
+
+/** One key and what it does: the grid's two cells. */
+export const askKeyRow = style({ display: "contents" });
+
+export const askKeyCaps = style({ display: "flex", alignItems: "center", gap: vars.space.s1, margin: 0 });
+
+export const askCap = style({
+  minWidth: vars.size.badge,
+  textAlign: "center",
+  fontFamily: vars.font.mono,
+  fontSize: vars.type.tiny.size,
+  color: vars.color.fg,
+  border: `${vars.size.hairline} solid ${vars.color.line2}`,
+  borderRadius: vars.radius.r1,
+  padding: `0 ${vars.space.s2}`,
+});
+
+export const askKeyThen = style({ color: vars.color.faint, fontSize: vars.type.tiny.size });
+
+export const askKeyDoes = style({ margin: 0, color: vars.color.mut });
 
 export const sheet = style({
   ...paperCard,
@@ -477,7 +685,7 @@ export const sheetBottom = style({
   left: 0,
   right: 0,
   bottom: 0,
-  maxHeight: "88dvh",
+  maxHeight: vars.viewport.sheetMax,
   overflow: "auto",
   borderTop: `${vars.size.hairline} solid ${vars.color.line}`,
   borderRadius: `${vars.radius.sheet} ${vars.radius.sheet} 0 0`,
@@ -507,15 +715,21 @@ export const iconButton = style({
   flex: "none",
   display: "inline-grid",
   placeItems: "center",
-  width: vars.size.chip,
-  height: vars.size.chip,
+  width: vars.size.control,
+  height: vars.size.control,
   borderRadius: vars.radius.pill,
   border: "none",
   background: vars.color.s4,
   color: vars.color.fg,
   cursor: "pointer",
   transition: `background-color ${vars.duration.tap} ${vars.curve.out}`,
-  selectors: { "&:hover": { background: vars.color.s4Hover }, "&:focus-visible": focusRing, "&:active": { transform: `scale(${vars.pressScale})` } },
+  selectors: {
+    "&:hover": { background: vars.color.s4Hover },
+    "&:focus-visible": focusRing,
+    "&:active": { transform: `scale(${vars.pressScale})` },
+    // A touch target in a bottom sheet (44 px).
+    [`${sheetBottom} &`]: { width: vars.size.control, height: vars.size.control },
+  },
 });
 
 // ── face, pill, stop ─────────────────────────────────────────────────────────
@@ -588,11 +802,17 @@ export const pillAction = style({
   selectors: { "&:hover": { background: vars.color.s4Hover }, "&:focus-visible": focusRing, "&:active": { transform: `scale(${vars.pressScale})` } },
 });
 
+/**
+ * How far the bot page's composer reaches up from the window's bottom edge. The composer sets it
+ * on the root while it is on screen, so toasts rise from above it instead of landing on Send.
+ */
+export const composerLift = createVar();
+
 export const toaster = style({
   position: "fixed",
   left: 0,
   right: 0,
-  bottom: vars.space.s8,
+  bottom: `calc(${vars.space.s8} + ${fallbackVar(composerLift, "0rem")})`,
   display: "flex",
   flexDirection: "column",
   alignItems: "center",
@@ -600,8 +820,9 @@ export const toaster = style({
   zIndex: Z.toast,
   pointerEvents: "none",
   selectors: {
-    // Above the bottom bar and the floating ask bar.
-    [at("compact")]: { bottom: `calc(${px(SIZES.bottomBar)} + ${vars.size.control} + ${vars.space.s5} * 3 + env(safe-area-inset-bottom))` },
+    // Above the bottom bar and the floating ask bar (or the composer, when one is up): all that
+    // floats there (S09), since the Now pill moved to the top strip (S07).
+    [at("compact")]: { bottom: `calc(${px(SIZES.bottomBar)} + ${vars.size.control} + ${vars.space.s5} * 3 + env(safe-area-inset-bottom) + ${fallbackVar(composerLift, "0rem")})` },
   },
 });
 
@@ -623,14 +844,20 @@ export const toast = style({
 export const toastAction = style({
   border: "none",
   background: "transparent",
-  padding: 0,
+  minHeight: vars.size.control,
+  padding: `0 ${vars.space.s3}`,
+  // The 44 hit box overhangs the pill instead of fattening it.
+  marginBlock: `calc(${vars.space.s4} * -1)`,
+  borderRadius: vars.radius.pill,
   color: "inherit",
   font: "inherit",
   fontWeight: vars.weight.semibold,
   textDecoration: "underline",
   textUnderlineOffset: vars.size.underline,
   cursor: "pointer",
-  selectors: { "&:focus-visible": focusRing },
+  transition: `background-color ${vars.duration.tap} ${vars.curve.out}`,
+  // A tint of the toast's own ink, so it reads on the inverse pill in both themes.
+  selectors: { "&:hover": { background: "color-mix(in srgb, currentColor 16%, transparent)" }, "&:focus-visible": focusRing },
 });
 
 export const section = style({
@@ -641,6 +868,10 @@ export const section = style({
   borderRadius: vars.radius.card,
   background: vars.color.s1,
   boxShadow: vars.elevation.e1.shadow,
+  selectors: {
+    // The phone keeps the text wide (S02 UI 6).
+    [at("compact")]: { padding: vars.space.s5 },
+  },
 });
 
 export const sectionTitle = style({
@@ -686,9 +917,10 @@ export const nowPill = style({
   borderRadius: vars.radius.pill,
   background: vars.color.blueDim,
   color: vars.color.blueText,
+  // A button doesn't inherit the font: set the UI face (never the system default).
+  fontFamily: vars.font.sans,
   fontSize: vars.type.status.size,
   fontWeight: vars.type.status.weight,
-  fontVariantNumeric: vars.type.timer.numeric,
   whiteSpace: "nowrap",
   border: "none",
   cursor: "pointer",
@@ -696,15 +928,25 @@ export const nowPill = style({
   transition: `background-color ${vars.duration.tap} ${vars.curve.out}, color ${vars.duration.tap} ${vars.curve.out}`,
   selectors: {
     '&[data-needs="true"]': { background: vars.color.amberDim, color: vars.color.amberText },
-    "&:disabled": { cursor: "default" },
+    '&[data-tone="done"]': { background: vars.color.greenDim, color: vars.color.greenText },
     "&:focus-visible": { outline: `${vars.size.focus} solid ${vars.color.focus}`, outlineOffset: vars.size.hairline },
+    // A touch target on compact (44 px).
+    [at("compact")]: { height: vars.size.control },
   },
 });
+/** The pill's timer: never cut, in tabular numerals. */
+export const nowTime = style({ flex: "none", fontVariantNumeric: vars.type.timer.numeric });
+/**
+ * The pill's place in the compact strip: it shrinks before the status and STOP do (from a zero
+ * basis it only takes the room they leave); with no pill it takes no room (not even a gap).
+ */
+export const stripNow = style({ flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0, display: "flex", justifyContent: "center", selectors: { "&:empty": { display: "none" } } });
 
 /** The Now pill's dot: blue while work is live, amber when a bot needs an OK. */
 export const nowDot = styleVariants({
   live: { ...dotBase, background: vars.color.blue, animation: `${pulse} ${vars.duration.breathe} ${vars.curve.soft} infinite` },
   needs: { ...dotBase, background: vars.color.amber },
+  done: { ...dotBase, background: vars.color.green },
 });
 
 export const sheetTitle = style({
@@ -750,20 +992,40 @@ export const tileTitle = style({
 
 export const tileHint = style({ fontSize: vars.type.small.size, lineHeight: vars.type.small.line, color: vars.color.mut });
 
-/** The side column: one quiet placeholder card until live work fills it. */
-export const sidePanel = style({ display: "flex", flexDirection: "column", gap: vars.space.s7, padding: vars.space.s7 });
+/** The side column's contents: full height, scrolling on their own, never reflowed by the fold. */
+export const sideInner = style({ height: "100%", overflowX: "hidden", overflowY: "auto" });
 
-export const sidePlaceholder = style({
-  display: "flex",
-  flexDirection: "column",
-  gap: vars.space.s3,
-  padding: vars.space.s6,
-  borderRadius: vars.radius.card,
-  border: `${vars.size.hairline} dashed ${vars.color.line2}`,
-  color: vars.color.mut,
-  fontSize: vars.type.small.size,
-  lineHeight: vars.type.small.line,
+/** The folded column: the unfold control, then the busy bots' faces. */
+export const sideStrip = style({ display: "flex", flexDirection: "column", alignItems: "center", gap: vars.space.s4, paddingBlock: vars.space.s5 });
+
+export const stripExpand = style({
+  display: "inline-grid",
+  placeItems: "center",
+  width: vars.size.chip,
+  height: vars.size.chip,
+  borderRadius: vars.radius.pill,
+  border: "none",
+  background: vars.color.s4,
+  color: vars.color.fg,
+  cursor: "pointer",
+  selectors: { "&:hover": { background: vars.color.s4Hover }, "&:focus-visible": focusRing },
 });
+
+export const stripFaces = style({ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", alignItems: "center", gap: vars.space.s3 });
+
+export const stripFace = style({
+  display: "grid",
+  placeItems: "center",
+  padding: vars.space.s1,
+  borderRadius: vars.radius.pill,
+  selectors: {
+    '&[data-needs="true"]': { boxShadow: `0 0 0 ${vars.size.underline} ${vars.color.amber}` },
+    "&:focus-visible": focusRing,
+  },
+});
+
+/** The activity rail (S02): its parts, one under another. */
+export const sidePanel = style({ display: "flex", flexDirection: "column", gap: vars.space.s7, padding: vars.space.s7 });
 
 /** Text only screen readers get. */
 export const srOnly = style({
@@ -778,7 +1040,39 @@ export const srOnly = style({
 /** A row of page actions (Connect). */
 export const actions = style({ display: "flex", flexWrap: "wrap", gap: vars.space.s3 });
 
-// ── S01: device dots, latency, mode chip ─────────────────────────────────────
+// ── S01: devices, latency, mode chip, their popovers ─────────────────────────
+
+/** The devices: a glyph and the dots, one quiet pill beside the connection. */
+export const deviceGroup = style({
+  flex: "none",
+  display: "inline-flex",
+  alignItems: "center",
+  gap: vars.space.s3,
+  height: vars.size.chip,
+  padding: `0 ${vars.space.s4} 0 ${vars.space.s2}`,
+  borderRadius: vars.radius.pill,
+  background: vars.color.s1,
+  boxShadow: vars.elevation.e1.shadow,
+  cursor: "pointer",
+  transition: `background-color ${vars.duration.tap} ${vars.curve.out}`,
+  selectors: { "&:hover": { background: vars.color.s1Hover } },
+});
+
+export const deviceButton = style({
+  display: "grid",
+  placeItems: "center",
+  width: vars.size.pillAction,
+  height: vars.size.pillAction,
+  padding: 0,
+  border: "none",
+  borderRadius: vars.radius.pill,
+  background: "transparent",
+  color: vars.color.softFg,
+  cursor: "pointer",
+  selectors: { "&:focus-visible": focusRing },
+});
+
+export const deviceIcon = style({ width: vars.size.iconSm, height: vars.size.iconSm });
 
 export const deviceDots = style({
   display: "inline-flex",
@@ -789,26 +1083,29 @@ export const deviceDots = style({
   listStyle: "none",
 });
 
+const deviceDotBase = { flex: "none", width: vars.size.deviceDot, height: vars.size.deviceDot, borderRadius: vars.radius.pill } as const;
+/** Online a filled green dot; offline a hollow ring, never a grey that reads as "loading". */
 export const deviceDot = styleVariants({
-  on: { ...dotBase, background: vars.color.green },
-  off: { ...dotBase, background: vars.color.mut },
+  on: { ...deviceDotBase, background: vars.color.green },
+  off: { ...deviceDotBase, background: "transparent", boxShadow: `inset 0 0 0 ${vars.size.deviceRing} ${vars.color.mut}` },
 });
 
-export const latency = style({
-  fontSize: vars.type.status.size,
-  fontWeight: vars.type.status.weight,
-  color: vars.color.mut,
-  fontVariantNumeric: vars.type.timer.numeric,
-  whiteSpace: "nowrap",
-});
+export const deviceList = style({ display: "flex", flexDirection: "column", gap: vars.space.s3, margin: 0, padding: 0, listStyle: "none" });
 
-export const modeWrap = style({ position: "relative", flex: "none" });
+export const deviceRow = style({ display: "flex", alignItems: "center", gap: vars.space.s3, fontSize: vars.type.small.size, color: vars.color.fg });
+
+/** The round trip inside the pill, after its words. */
+export const pillSep = style({ color: vars.color.mut });
+
+export const latency = style({ color: vars.color.mut, fontVariantNumeric: vars.type.timer.numeric });
 
 export const modeChip = style({
+  flex: "none",
   display: "inline-flex",
   alignItems: "center",
+  gap: vars.space.s2,
   height: vars.size.chip,
-  padding: `0 ${vars.space.s5}`,
+  padding: `0 ${vars.space.s5} 0 ${vars.space.s4}`,
   borderRadius: vars.radius.pill,
   border: "none",
   background: vars.color.s1,
@@ -820,20 +1117,59 @@ export const modeChip = style({
   whiteSpace: "nowrap",
   cursor: "pointer",
   transition: `background-color ${vars.duration.tap} ${vars.curve.out}`,
-  selectors: { "&:hover": { background: vars.color.s4Hover }, "&:focus-visible": focusRing },
+  selectors: { "&:hover": { background: vars.color.s1Hover }, "&:focus-visible": focusRing },
 });
 
-export const modePopover = style({
-  position: "absolute",
-  top: `calc(100% + ${vars.space.s2})`,
-  right: 0,
+/** The mode's icon: the one tint that says this is a mode, not the connection. */
+export const modeIcon = style({ flex: "none", width: vars.size.iconSm, height: vars.size.iconSm, color: vars.color.terraText });
+
+/** A top-bar popover: a small card under its control, in the layer host. */
+export const statusPopover = style({
+  position: "fixed",
   zIndex: Z.overlay,
+  marginTop: vars.space.s2,
   display: "flex",
   flexDirection: "column",
+  alignItems: "flex-start",
   gap: vars.space.s3,
-  padding: vars.space.s4,
+  width: "max-content",
+  maxWidth: `min(${vars.size.popover}, calc(100vw - ${vars.space.s5} * 2))`,
+  padding: vars.space.s5,
   borderRadius: vars.radius.card,
-  background: vars.color.s2,
-  boxShadow: vars.elevation.e2.shadow,
-  whiteSpace: "nowrap",
+  background: vars.elevation.e3.bg,
+  border: `${vars.size.hairline} solid ${vars.elevation.e3.border}`,
+  boxShadow: vars.elevation.e3.shadow,
+  selectors: { "&:focus": { outline: "none" } },
 });
+
+/** S07: the rail's Now. Each busy bot is a link to its page; its other tasks sit under it. */
+export const railItem = style({ display: "flex", flexDirection: "column", gap: vars.space.s1, minWidth: 0 });
+const railLink = {
+  display: "flex",
+  minWidth: 0,
+  borderRadius: vars.radius.r1,
+  color: "inherit",
+  textDecoration: "none",
+  selectors: { "&:hover": { color: vars.color.fg }, "&:focus-visible": { outline: `${vars.size.focus} solid ${vars.color.focus}`, outlineOffset: vars.size.focusGap } },
+} as const;
+export const railBot = style({ ...railLink, flexDirection: "column", gap: vars.space.s1, minHeight: vars.size.control, justifyContent: "center" });
+export const railTask = style({
+  ...railLink,
+  alignItems: "baseline",
+  paddingInlineStart: vars.space.s4,
+  color: vars.color.mut,
+  fontSize: vars.type.small.size,
+  lineHeight: vars.type.small.line,
+});
+/** A title keeps to one line (its whole title on hover, S02), never running past the window; the timer keeps its place. */
+export const railTaskWords = style({ minWidth: 0, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" });
+export const railTime = style({ flex: "none", whiteSpace: "pre", fontVariantNumeric: vars.type.timer.numeric });
+
+export const popoverTitle = style({ margin: 0, fontSize: vars.type.body.size, fontWeight: vars.weight.semibold, lineHeight: vars.type.body.line, color: vars.color.fg });
+
+export const popoverHint = style({ margin: 0, fontSize: vars.type.small.size, lineHeight: vars.type.small.line, color: vars.color.mut });
+
+export const popoverAction = style([pillAction, { marginTop: vars.space.s1 }]);
+
+/** The Cindro face's own box, exactly the face: the wake's face lands on it (S01). */
+export const faceLanding = style({ display: "inline-flex", lineHeight: 0 });

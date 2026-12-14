@@ -123,7 +123,7 @@ export const SETUP_FACE = "setup-face";
  */
 export function useDoItNow(): (objective: string) => void {
   const navigate = useNavigate();
-  const sid = useChatSession(EXEC, undefined);
+  const { sid } = useChatSession(EXEC, undefined);
   return useCallback(
     (objective: string) => {
       setDraft(sid ?? `bot:${EXEC}`, copy.helpMe(objective));

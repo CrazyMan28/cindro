@@ -12,21 +12,27 @@ import type { QueryClient } from "@tanstack/react-query";
 import type { CoreEvent, LinkState } from "../protocol/link/CoreLink";
 import { qk, type QueryKeyName } from "./keys";
 
-export const INVALIDATION: Readonly<Record<string, readonly QueryKeyName[]>> = {
-  "bots.changed": ["bots"],
+/** The key names that take no argument: an event invalidates a whole root, never one id. */
+export type RootKeyName = { [K in QueryKeyName]: Parameters<(typeof qk)[K]>["length"] extends 0 ? K : never }[QueryKeyName];
+
+export const INVALIDATION: Readonly<Record<string, readonly RootKeyName[]>> = {
+  // S10: Core makes a bot's standing chat with it; Ask's chat list routes chats by it.
+  "bots.changed": ["bots", "panels", "sessions"],
+  // ControlServer::broadcastSessionOpened: a new chat is in Ask's chat list at once.
+  "session.opened": ["sessions"],
   "devices.changed": ["devices"],
   "policy.changed": ["policy"],
   "models.changed": ["models"],
-  "memory.changed": ["memory"],
+  "memory.changed": ["memory", "search"],
   "notes.changed": ["notes"],
   "ui.prefs.changed": ["prefs"],
   "profile.changed": ["profile"],
   "mode.changed": ["mode"],
-  "proactive.changed": ["proactive"],
-  "workspace.changed": ["workspace"],
+  "proactive.changed": ["proactive", "items", "reviews"],
+  "workspace.changed": ["workspace", "files"],
   "action.updated": ["actions"],
-  "workspace.roots.changed": ["workspace"],
-  "workspace.folders.changed": ["workspace"],
+  "workspace.roots.changed": ["workspace", "files"],
+  "workspace.folders.changed": ["workspace", "files"],
   "coding.changed": ["coding"],
   "desktop.changed": ["desktop"],
   "onboarding.changed": ["onboarding"],
@@ -36,12 +42,15 @@ export const INVALIDATION: Readonly<Record<string, readonly QueryKeyName[]>> = {
   "notify.event": ["notify"],
   "inbox.message": ["inbox"],
   "inbox.delivered": ["inbox"],
-  "ui.manifest.changed": ["manifest"],
+  // Core gave up delivering a teammate message for now; it stays in that bot's inbox.
+  "inbox.delivery.held": ["inbox"],
+  // Custom commands are part of the manifest (ControlServer command.create/remove).
+  "ui.manifest.changed": ["manifest", "commands"],
   "tui.layout.changed": ["tuiLayout"],
 };
 
 export function invalidationFor(event: string): readonly (readonly string[])[] {
-  return (INVALIDATION[event] ?? []).map((name) => (qk[name] as () => readonly string[])());
+  return (INVALIDATION[event] ?? []).map((name) => qk[name]());
 }
 
 interface EventSource {

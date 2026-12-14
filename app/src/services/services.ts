@@ -13,9 +13,11 @@ import { ms } from "../design/motion";
 import type { CoreLink } from "../protocol/link/CoreLink";
 import { createQueryClient } from "../query/client";
 import { attachInvalidation } from "../query/invalidation";
+import { qk } from "../query/keys";
 import { persistQueryCache, type PersistStore, restoreQueryCache } from "../query/persist";
 import { createConnectionStore, type ConnectionState } from "../store/connection";
 import { type AppState, type AppStore, createAppStore } from "../store/ingest";
+import { fillHoles } from "./holes";
 
 /**
  * What the stores are seeded from on every connect. The four list results (F08 Outcome,
@@ -42,10 +44,23 @@ export interface Toast {
   action?: ToastAction;
 }
 
+export interface ToastOpts {
+  /**
+   * Runs when the toast goes away on its own (its time ran out), never after its action. An Undo
+   * toast commits its change here, so the change lands whatever screen is open by then.
+   */
+  onExpire?: () => void;
+}
+
 interface ToastStore {
   toasts: Toast[];
-  show(text: string, action?: ToastAction): void;
+  show(text: string, action?: ToastAction, opts?: ToastOpts): void;
+  /** Runs a toast's action once, if the toast is still up (not after it ran out). */
+  act(id: number): void;
   dismiss(id: number): void;
+  /** Pauses a toast's clock while the pointer or focus is on it (WCAG 2.2.1), and restarts it. */
+  hold(id: number): void;
+  release(id: number): void;
 }
 
 export interface Services {
@@ -72,15 +87,49 @@ const TOAST_MS = ms("undoHold");
 
 function createToasts(): StoreApi<ToastStore> {
   let next = 1;
+  /** Each toast's clock: its timer while running, the time left while held. */
+  const clocks = new Map<number, { timer: ReturnType<typeof setTimeout> | undefined; left: number; since: number; onExpire?: () => void }>();
+  const run = (id: number, left: number) => {
+    const c = clocks.get(id);
+    if (!c) return;
+    c.since = Date.now();
+    c.left = left;
+    c.timer = setTimeout(() => {
+      clocks.delete(id);
+      store.getState().dismiss(id);
+      c.onExpire?.();
+    }, left);
+  };
   const store = createStore<ToastStore>()((set, get) => ({
     toasts: [],
-    show(text, action) {
+    show(text, action, opts) {
       const id = next++;
       set({ toasts: [...get().toasts, action ? { id, text, action } : { id, text }] });
-      setTimeout(() => { get().dismiss(id); }, TOAST_MS);
+      clocks.set(id, { timer: undefined, left: TOAST_MS, since: 0, ...(opts?.onExpire ? { onExpire: opts.onExpire } : {}) });
+      run(id, TOAST_MS);
+    },
+    act(id) {
+      const t = get().toasts.find((x) => x.id === id);
+      if (!t) return;
+      get().dismiss(id);
+      t.action?.run();
     },
     dismiss(id) {
+      const c = clocks.get(id);
+      if (c) clearTimeout(c.timer);
+      clocks.delete(id);
       set({ toasts: get().toasts.filter((t) => t.id !== id) });
+    },
+    hold(id) {
+      const c = clocks.get(id);
+      if (!c || c.timer === undefined) return;
+      clearTimeout(c.timer);
+      c.timer = undefined;
+      c.left = Math.max(0, c.left - (Date.now() - c.since));
+    },
+    release(id) {
+      const c = clocks.get(id);
+      if (c?.timer === undefined && c) run(id, c.left);
     },
   }));
   return store;
@@ -121,13 +170,14 @@ export function createServices(link: CoreLink | null, opts: { persist?: PersistS
         if (seeding) return;
         seeding = true;
         const gen = generation;
-        void seed(link, app).then(() => {
+        void seed(link, app, query).then(() => {
           if (gen === generation) seeded.setState({ seeded: true });
         });
       };
       const offs = [
         app.getState().attach(link),
         attachInvalidation(link, query),
+        fillHoles(link, app),
         link.onState((st) => {
           if (st === "connected") {
             seedOnce();
@@ -157,12 +207,16 @@ export function createServices(link: CoreLink | null, opts: { persist?: PersistS
   };
 }
 
-export async function seed(link: CoreLink, app: StoreApi<AppStore>): Promise<void> {
+/** Seeds the stores; `bots.list` also starts Team's bots query, so a connect reads it once. */
+export async function seed(link: CoreLink, app: StoreApi<AppStore>, query?: QueryClient): Promise<void> {
   await Promise.all(
     SEED_CALLS.map(async ([method, params]) => {
       try {
         const result = await link.callRaw(method, { ...params });
         app.getState().applyResult(method, params, result);
+        if (query && method === "bots.list" && typeof result === "object" && result !== null && Array.isArray((result as { bots?: unknown }).bots)) {
+          query.setQueryData(qk.bots(), result);
+        }
       } catch {
         // A missing or refused list leaves its slice as it was; the next connect tries again.
       }
@@ -183,16 +237,22 @@ export function useAppData<T>(select: (d: AppState) => T): T {
   return useStore(useServices().app, (s) => select(s.data));
 }
 
-const NO_LINK: Pick<ConnectionState, "state" | "nextRetryAt" | "waiting"> = { state: "idle", nextRetryAt: undefined, waiting: 0 };
+const NO_LINK: Pick<ConnectionState, "state" | "nextRetryAt" | "waiting" | "blockedReason"> = { state: "idle", nextRetryAt: undefined, waiting: 0, blockedReason: undefined };
 const noLinkStore = createStore(() => NO_LINK);
 
 /** The link's state for the pill; `none` when this build has no link at all. */
-export function useConnection(): { state: ConnectionState["state"] | "none"; nextRetryAt: number | undefined; waiting: number } {
+export function useConnection(): {
+  state: ConnectionState["state"] | "none";
+  nextRetryAt: number | undefined;
+  waiting: number;
+  blockedReason: string | undefined;
+} {
   const { connection } = useServices();
   const state = useStore(connection ?? noLinkStore, (s) => s.state);
   const nextRetryAt = useStore(connection ?? noLinkStore, (s) => s.nextRetryAt);
   const waiting = useStore(connection ?? noLinkStore, (s) => s.waiting);
-  return { state: connection ? state : "none", nextRetryAt, waiting };
+  const blockedReason = useStore(connection ?? noLinkStore, (s) => s.blockedReason);
+  return { state: connection ? state : "none", nextRetryAt, waiting, blockedReason };
 }
 
 /**
@@ -229,7 +289,7 @@ export function useStopEverything(): () => Promise<void> {
   };
 }
 
-export function useToasts(): { toasts: Toast[]; show: (text: string, action?: ToastAction) => void; dismiss: (id: number) => void } {
+export function useToasts(): Pick<ToastStore, "toasts" | "show" | "act" | "dismiss" | "hold" | "release"> {
   const { toasts } = useServices();
   return useStore(toasts);
 }

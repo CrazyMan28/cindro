@@ -14,8 +14,14 @@ export const manifestCommand = z
   .object({ name: z.string(), kind: z.string(), description: z.string().optional(), target: z.string().optional(), alias_of: z.string().optional() })
   .loose();
 
-/** A page Core lets the user add (`tui.layout.*`); listed by Ask (S10), drawn by L08. */
-export const manifestPage = z.object({ id: z.string(), title: z.string().default(""), kind: z.string().optional() }).loose();
+/**
+ * A manifest page. Core sends its built-in (old desktop) page set first, with no `source`, then
+ * the pages the user added with `tui.layout.*`, marked `source: "custom"`: only those are listed
+ * by Ask (S10) and drawn by L08.
+ */
+export const manifestPage = z
+  .object({ id: z.string(), title: z.string().default(""), kind: z.string().optional(), section: z.string().optional(), source: z.string().default("") })
+  .loose();
 
 export const uiManifestGet = defineMethod(
   "ui.manifest.get",

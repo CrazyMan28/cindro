@@ -130,6 +130,20 @@ describe("app/design/gen_tokens.ts (the app's own token generator)", () => {
     expect(r.status, r.stdout + r.stderr).toBe(0);
   });
 
+  it("keeps tokens.json in one layout: --check names a hand-squeezed file, a plain run lays it out again", () => {
+    const root = scratch();
+    expect(run(root).status).toBe(0);
+    expect(run(root, "--check").status).toBe(0);
+    const json = join(root, "design/tokens.json");
+    const laidOut = readFileSync(json, "utf8");
+    writeFileSync(json, laidOut.replace(/"faceRow": 32,\n\s*/, '"faceRow": 32, '));
+    const r = run(root, "--check");
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain("tokens.json");
+    expect(run(root).status).toBe(0);
+    expect(readFileSync(json, "utf8")).toBe(laidOut);
+  });
+
   it("--check fails and names the file on drift", () => {
     const root = scratch();
     expect(run(root).status).toBe(0);

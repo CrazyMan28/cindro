@@ -43,7 +43,7 @@ export function SetupCardSlot({ cardId, botName }: { cardId: string; botName: st
 export function LiveSetupCard({ card, botName, glow, announce }: { card: SetupCardState; botName: string; glow: boolean; announce: boolean }) {
   const live = useLiveSetupCard(card.id, card.revision);
   const openPlace = useOpenSetupPlace();
-  const exec = useBotRows()?.find((b) => b.kind === "executive");
+  const exec = useBotRows().rows?.find((b) => b.kind === "executive");
   const look = { ...(exec?.color ? { botColor: exec.color } : {}), ...(exec?.body ? { botBody: exec.body } : {}) };
   const c = card as SetupCardState & Record<string, unknown>;
   if (card.kind === "connections" && card.status === "pending") {

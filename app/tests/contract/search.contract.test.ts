@@ -77,4 +77,24 @@ describe("S10 sources against a live jarvisd", () => {
     expect(m.commands.some((c) => c.kind === "navigate" && c.target === "home")).toBe(true);
     expect(Array.isArray(m.pages)).toBe(true);
   });
+
+  it("ui.manifest.get's built-in pages are not custom: a fresh jarvisd has none for Ask to list", async () => {
+    const m = await link().call("ui.manifest.get", {});
+    expect(m.pages.length).toBeGreaterThan(0);
+    expect(m.pages.filter((p) => p.source === "custom")).toEqual([]);
+  });
+
+  it("a page added with tui.layout.add comes back marked custom", async () => {
+    await link().callRaw("tui.layout.add", { id: "zebraboard", title: "Zebra board", kind: "table", config: {} });
+    const m = await link().call("ui.manifest.get", {});
+    expect(m.pages.find((p) => p.id === "zebraboard")).toMatchObject({ title: "Zebra board", source: "custom" });
+    expect(m.pages.find((p) => p.id === "home")?.source).toBe("");
+  });
+
+  it("session.list says which chats are Core's own: a subagent has its parent", async () => {
+    const r = await link().call("session.list", {});
+    const mine = r.sessions.find((s) => s.id === sid);
+    expect(mine).toMatchObject({ parent_session_id: "", agent: "" });
+    expect(mine?.updated).toBeGreaterThan(0);
+  });
 });

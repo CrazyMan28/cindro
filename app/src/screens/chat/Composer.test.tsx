@@ -3,105 +3,11 @@
  * a turn runs, outbox bubbles, images with the "can't see images" hint, the `/` menu, the
  * Chat · Plan · Co-worker pill, intent ghost chips, Ctrl+. and a safe IME Enter.
  */
-import { createMemoryHistory } from "@tanstack/react-router";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { App } from "../../app";
-import { FakeCore, FakeLink } from "../../protocol/link/FakeLink";
-import { memoryStore } from "../../protocol/outbox";
 import * as haptics from "../../services/haptics";
 import * as images from "../../services/images";
-
-type Obj = Record<string, unknown>;
-interface HistRow { seq: number; ts: number; ev: Obj }
-
-const BOTS: Obj[] = [
-  { id: "exec", name: "Cindro", kind: "executive", standing_session_id: "s_exec", face: { body: "blob", colour: "#E8EAED", state: "idle" } },
-  { id: "forge", name: "Forge", kind: "specialist", standing_session_id: "s_forge", face: { body: "orb", colour: "#7FB3FF", state: "idle" } },
-];
-
-interface CoreOpts {
-  events?: HistRow[];
-  /** Core's session row state for s_forge (running keeps the turn going). */
-  state?: string;
-  model?: string;
-  vision?: boolean;
-  plan?: Obj;
-  send?: (p: Obj) => unknown;
-}
-
-const running: HistRow[] = [
-  { seq: 0, ts: 1_000, ev: { kind: "message", role: "user", text: "do the thing" } },
-  { seq: 1, ts: 1_100, ev: { kind: "turn_started" } },
-];
-
-function core(opts: CoreOpts = {}) {
-  const c = new FakeCore();
-  let plan: Obj = opts.plan ?? { restricted: false, source: "" };
-  c.handle("ping", () => ({ pong: true }));
-  c.handle("session.subscribe", (p) => ({ subscribed: p.session_ids }));
-  c.handle("events.since", () => ({ events: [], has_more: false, last_gseq: 0 }));
-  c.handle("bots.list", () => ({ bots: BOTS }));
-  c.handle("bots.standing", (p) => ({ bot_id: p.id, session_id: `s_${String(p.id)}` }));
-  c.handle("jobs.list", () => ({ jobs: [] }));
-  c.handle("approval.pending", () => ({ approvals: [] }));
-  c.handle("question.list", () => ({ questions: [] }));
-  c.handle("phone.calls.list", () => ({ live: [] }));
-  c.handle("agents.running", () => ({ agents: [] }));
-  c.handle("ui.prefs.get", () => ({ boot: true, pins: [], rev: 1, detail: "simple" }));
-  c.handle("devices.overview", () => ({ devices: [] }));
-  c.handle("mode.get_active", () => ({ mode: "normal" }));
-  c.handle("schedule.list", () => ({ schedules: [] }));
-  c.handle("checkin.list", () => ({ checkins: [] }));
-  c.handle("session.history", (p) => {
-    const sid = String(p.session_id);
-    const events = sid === "s_forge" ? (opts.events ?? []) : [];
-    return { events, session: { id: sid, model: opts.model ?? "big-model", brain: "api", state: opts.state ?? "idle" }, last_seq: events.at(-1)?.seq ?? -1 };
-  });
-  c.handle("session.cancel", () => ({}));
-  c.handle("session.send", (p) => (opts.send ? opts.send(p) : { accepted: true }));
-  c.handle("session.set_goals", () => ({ ok: true }));
-  c.handle("session.switch_brain", () => ({ ok: true }));
-  c.handle("session.create", () => ({ session_id: "s_cw1" }));
-  c.handle("models.capabilities", () => ({
-    models: [{ id: "big-model", provider: "api:x", vision: opts.vision ?? true, tools: true, efforts: [] }],
-  }));
-  c.handle("model.list", () => ({ brain: "codex", models: ["fast-model", "deep-model"] }));
-  c.handle("ui.manifest.get", () => ({
-    commands: [
-      { name: "new", kind: "session", description: "start a fresh chat session" },
-      { name: "stop", kind: "session", description: "cancel the in-flight turn" },
-      { name: "goal", kind: "session", description: "set a persistent session goal" },
-      { name: "y", kind: "session", description: "approve the pending action" },
-      { name: "home", kind: "navigate", target: "home", description: "jump to Home" },
-      { name: "canvas", kind: "navigate", target: "canvas", description: "jump to Canvas" },
-      { name: "openpr", kind: "verb", verb: "diff.open_pr", description: "push + open a pull request" },
-    ],
-  }));
-  c.handle("command.list", () => ({ commands: [{ name: "watch-video", description: "Watch a video and answer", action_kind: "prompt" }] }));
-  c.handle("command.invoke", (p) => ({ prompt: `Watch this: ${String(p.args)}`, executed: false }));
-  c.handle("skills.list", () => ({ skills: [{ name: "internal_docs", description: "What Cindro can do" }] }));
-  c.handle("skills.invoke", (p) => ({ message: `[skill ${String(p.name)}] ${String(p.args)}` }));
-  c.handle("agents.list", () => ({ agents: [{ name: "researcher", description: "Digs into a topic" }] }));
-  c.handle("agents.dispatch", () => ({ session_id: "s_ag1" }));
-  c.handle("plan.status", () => plan);
-  c.handle("plan.enter", () => { plan = { restricted: true, source: "self" }; return {}; });
-  c.handle("plan.exit", () => { plan = { restricted: false, source: "" }; return {}; });
-  return c;
-}
-
-function open(path: string, c = core()) {
-  const link = new FakeLink(c, { outbox: memoryStore() });
-  const history = createMemoryHistory({ initialEntries: [path] });
-  render(<App link={link} history={history} />);
-  return { c, link, history };
-}
-
-const field = (name = "Forge") => screen.findByRole("combobox", { name: `Message ${name}` });
-const sendBtn = () => screen.getByRole("button", { name: /^(Send|Queue)$/ });
-const log = () => screen.findByRole("log", { name: "Chat with Forge" });
-const type = (el: HTMLElement, text: string) => { fireEvent.change(el, { target: { value: text } }); };
-const enter = (el: HTMLElement, extra: Obj = {}) => { fireEvent.keyDown(el, { key: "Enter", ...extra }); };
+import { core, enter, field, log, open, running, sendBtn, settle, type } from "../../../tests/setup/chatCore";
 
 beforeEach(() => {
   vi.spyOn(images, "prepareImage").mockImplementation((file: File) =>
@@ -156,25 +62,32 @@ describe("Composer (S05)", () => {
     await field();
     const queue = await screen.findByRole("button", { name: "Queue" });
     expect(sendBtn()).toBe(queue);
-    const stop = screen.getByRole("button", { name: "Stop", exact: true } as never);
+    const stop = screen.getByRole("button", { name: "Stop this reply" });
     expect(queue.parentElement).toBe(stop.parentElement);
     const busyClass = queue.className;
     act(() => { c.emit("session.event", { session_id: "s_forge", seq: 2, ts: 2_000, ev: { kind: "final" } }); });
     await waitFor(() => { expect(screen.getByRole("button", { name: "Send" })).toBeInTheDocument(); });
-    expect(screen.queryByRole("button", { name: "Stop", exact: true } as never)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Stop this reply" })).toBeNull();
     expect(screen.getByRole("button", { name: "Send" }).className).toBe(busyClass);
   });
 
   it("Stop and Ctrl+. both stop the turn", async () => {
     const { c } = open("/team/forge", core({ events: running, state: "running" }));
     await field();
-    fireEvent.click(await screen.findByRole("button", { name: "Stop", exact: true } as never));
+    fireEvent.click(await screen.findByRole("button", { name: "Stop this reply" }));
     await waitFor(() => { expect(c.seen("session.cancel")).toHaveLength(1); });
+    // Core ends that turn and starts another: Ctrl+. stops this one too.
+    act(() => { c.emit("session.event", { session_id: "s_forge", seq: 2, ts: 2_000, ev: { kind: "final", cancelled: true } }); });
+    act(() => { c.emit("session.event", { session_id: "s_forge", seq: 3, ts: 2_100, ev: { kind: "message", role: "user", text: "again" } }); });
+    act(() => { c.emit("session.event", { session_id: "s_forge", seq: 4, ts: 2_200, ev: { kind: "turn_started" } }); });
+    await screen.findByRole("button", { name: "Stop this reply" });
     fireEvent.keyDown(document.body, { key: ".", ctrlKey: true });
     await waitFor(() => { expect(c.seen("session.cancel")).toHaveLength(2); });
   });
 
-  it("says Will send after this step for a message sent mid-turn, until Core echoes it", async () => {
+  it("says Will send after this step for a message sent mid-turn until Core starts the turn that reads it", async () => {
+    // Core records a message sent mid-turn at once but holds it until the running turn ends
+    // (DESIGN §6.5): the note stays on Core's row until the next turn starts.
     const { c } = open("/team/forge", core({ events: running, state: "running" }));
     const f = await field();
     type(f, "and also this");
@@ -182,8 +95,14 @@ describe("Composer (S05)", () => {
     const thread = await log();
     await waitFor(() => { expect(thread).toHaveTextContent("Will send after this step"); });
     act(() => { c.emit("session.event", { session_id: "s_forge", seq: 2, ts: 2_000, ev: { kind: "message", role: "user", text: "and also this" } }); });
+    await waitFor(() => { expect(within(thread).getAllByText("and also this")).toHaveLength(1); });
+    await settle();
+    expect(within(thread).getAllByText("Will send after this step")).toHaveLength(1);
+    expect(within(thread).getAllByRole("article", { name: "You" }).at(-1)).toHaveTextContent("Will send after this step");
+    act(() => { c.emit("session.event", { session_id: "s_forge", seq: 3, ts: 2_100, ev: { kind: "message", role: "assistant", text: "First done." } }); });
+    act(() => { c.emit("session.event", { session_id: "s_forge", seq: 4, ts: 2_200, ev: { kind: "final" } }); });
+    act(() => { c.emit("session.event", { session_id: "s_forge", seq: 5, ts: 2_300, ev: { kind: "turn_started" } }); });
     await waitFor(() => { expect(thread).not.toHaveTextContent("Will send after this step"); });
-    expect(within(thread).getAllByText("and also this")).toHaveLength(1);
   });
 
   it("shows Waiting to send while offline", async () => {
@@ -408,13 +327,15 @@ describe("Mode pill (S05)", () => {
     await waitFor(() => { expect(within(pill).getByRole("button", { name: "Chat" })).toHaveAttribute("aria-pressed", "true"); });
   });
 
-  it("when Settings put every chat in plan mode, Chat is off and the pill says why", async () => {
-    open("/team/forge", core({ plan: { restricted: true, source: "settings" } }));
+  it("when plan mode is on for every chat, Chat is off, the pill says why and Safety is one tap away", async () => {
+    const { history } = open("/team/forge", core({ plan: { restricted: true, source: "settings" } }));
     await field();
     const pill = await screen.findByRole("group", { name: "Chat mode" });
     await waitFor(() => { expect(within(pill).getByRole("button", { name: "Plan" })).toHaveAttribute("aria-pressed", "true"); });
     expect(within(pill).getByRole("button", { name: "Chat" })).toBeDisabled();
-    expect(screen.getByText("Plan mode is on for every chat in Settings")).toBeInTheDocument();
+    expect(screen.getByText("Plan mode is on for every chat")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Open Safety" }));
+    await waitFor(() => { expect(history.location.search).toContain("sheet=safety"); });
   });
 
   it("Co-worker starts a co-worker on its own desktop and opens it", async () => {
@@ -432,7 +353,7 @@ describe("Intent ghost chips (S05)", () => {
     const { history } = open("/team/forge");
     const f = await field();
     type(f, "can you open my inbox");
-    const chip = await screen.findByRole("button", { name: "↵ Open Inbox" });
+    const chip = await screen.findByRole("button", { name: "Open Inbox" });
     expect(chip).toBeInTheDocument();
     fireEvent.keyDown(f, { key: "Tab" });
     await waitFor(() => { expect(history.location.pathname).toBe("/inbox"); });
@@ -442,12 +363,12 @@ describe("Intent ghost chips (S05)", () => {
     const { history } = open("/team/forge");
     const f = await field();
     type(f, "open my inbox please");
-    await screen.findByRole("button", { name: "↵ Open Inbox" });
+    await screen.findByRole("button", { name: "Open Inbox" });
     (f as HTMLTextAreaElement).setSelectionRange(3, 3);
     fireEvent.keyDown(f, { key: "Tab" });
     await act(async () => { await Promise.resolve(); });
     expect(history.location.pathname).toBe("/team/forge");
-    fireEvent.click(screen.getByRole("button", { name: "↵ Open Inbox" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open Inbox" }));
     await waitFor(() => { expect(history.location.pathname).toBe("/inbox"); });
     act(() => { history.push("/team/forge"); });
     expect(await field()).toHaveValue("open my inbox please");
@@ -458,6 +379,6 @@ describe("Intent ghost chips (S05)", () => {
     const f = await field();
     type(f, "write me a haiku");
     await act(async () => { await Promise.resolve(); });
-    expect(screen.queryByRole("button", { name: /^↵/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Open / })).toBeNull();
   });
 });

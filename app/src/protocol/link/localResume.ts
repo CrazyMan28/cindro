@@ -60,10 +60,13 @@ export class LocalResume {
     this.box = new Outbox(store);
   }
 
-  /** One holder's share of the union; `seen` seeds the cursor from loaded history. */
+  /**
+   * One holder's share of the union. `seen` is what the holder already holds (a loaded page):
+   * Core is asked again to replay after it, even when the union did not change.
+   */
   watch(holder: string, ids: readonly string[], seen?: SeqMap) {
-    if (seen) this.box.cursor.seed(seen);
-    if (this.subs.set(holder, ids)) this.unionChanged();
+    if (seen) this.box.cursor.replayFrom(seen);
+    if (this.subs.set(holder, ids) || seen) this.unionChanged();
   }
 
   drop(holder: string) {
