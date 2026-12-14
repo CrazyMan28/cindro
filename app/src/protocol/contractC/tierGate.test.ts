@@ -66,7 +66,7 @@ describe("TierGate (ARCHITECTURE 4.3)", () => {
     const confirm = vi.fn(() => Promise.resolve(true));
     const gate = new TierGate(caps, { role: "phone", confirm });
     for (const m of ["snapshot.restore", "killswitch.clear", "domains.set", "domains.clear"]) await gate.check(m, m);
-    expect(confirm.mock.calls.map((c) => c[0])).toEqual(["snapshot.restore", "killswitch.clear", "domains.set", "domains.clear"]);
+    expect(confirm.mock.calls).toEqual([["snapshot.restore"], ["killswitch.clear"], ["domains.set"], ["domains.clear"]]);
     await gate.check("killswitch.set", "x");
     await new TierGate(caps, { role: "client" }).check("snapshot.restore", "x");
     expect(confirm).toHaveBeenCalledTimes(4);
