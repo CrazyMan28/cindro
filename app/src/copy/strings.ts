@@ -1859,7 +1859,7 @@ export const memoryWords = {
   keepOnTop: "Keep it on top",
   share: "Share with every bot",
   forget: "Forget for good",
-  forgetConfirm: (text: string) => `This will: forget “${text}” for good, with its earlier versions.`,
+  forgetConfirm: (text: string) => `This will: forget “${text}” for good, with its earlier versions and anything learned from it.`,
   forgetDo: "Forget",
   saved: (when: string) => `Saved ${when}`,
   by: { user: "You", model: "A bot", import: "Brought in" } as Readonly<Record<string, string>>,

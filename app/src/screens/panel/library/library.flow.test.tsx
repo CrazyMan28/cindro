@@ -311,7 +311,7 @@ describe("Memory on the bot page", () => {
     const mem = await region("Memory");
     fireEvent.click(await within(mem).findByRole("button", { name: /Likes oat milk/ }));
     fireEvent.click(within(mem).getByRole("button", { name: "Forget for good" }));
-    expect(within(mem).getByText("This will: forget “Likes oat milk” for good, with its earlier versions.")).toBeInTheDocument();
+    expect(within(mem).getByText("This will: forget “Likes oat milk” for good, with its earlier versions and anything learned from it.")).toBeInTheDocument();
     expect(c.seen("memory.remove")).toHaveLength(0);
     fireEvent.click(within(mem).getByRole("button", { name: "Forget" }));
     await waitFor(() => { expect(c.seen("memory.remove")).toEqual([{ id: "m1" }]); });
