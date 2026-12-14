@@ -4,7 +4,15 @@
 
 This document sets the design system, information architecture, screens, motion, anticipation patterns and key flows for the new app. It is based on the winning "spatial workspace" direction, with the ideas the review panel chose grafted in from the two runner-up directions. It was written from features only: the daemon protocol, docs, non-UI native code and the product plan. No QML or Compose screen code was used.
 
-> **Rule 0: a whole new app.** Style, layout, animation, GUI and interactions are all new. Nothing visual comes from the QML or Compose apps. **The app's look (tokens, fonts and their generator) never comes from the repo-root `design/` folder**: it lives in `app/design/` (`tokens.json`, `gen_tokens.ts`) and `app/src/assets/fonts/`, and a unit test fails if any app file reads the root `design/tokens.json`, `design/fonts/` or `design/gen_tokens.py`, or copies their values. The shared face spec (`design/face-spec.json`, `face-fixtures.json`) is not the look: it is a behaviour contract with Core (Core's `face_state` follows it), and F03 reads it on purpose.
+> **Rule 0: a whole new app.** Style, layout, animation, GUI and interactions are all new. Nothing visual comes from the QML or Compose apps. **The app's look (tokens, fonts and their generator) never comes from the repo-root `design/` folder**: it lives in `app/design/` (`tokens.json`, `gen_tokens.ts`) and `app/src/assets/fonts/`, and a unit test fails if any app file reads the root `design/tokens.json`, `design/fonts/` or `design/gen_tokens.py`, or copies their values.
+>
+> **The one exception: the shared face spec.** `design/face-spec.json` and `design/face-fixtures.json` are a Core behaviour contract shared by Android (`assets/face-spec.json`, regenerated), QML (`desktop/qml/FaceSpec.js`, regenerated) and this app, and F03 reads them on purpose (`app/src/face/spec.ts` imports the spec; `faceMath.test.ts` and `tests/e2e/face.spec.ts` read the fixtures). It is not a look leak, because:
+> - **It holds no look.** It has no colour values (a badge names only `amber` or `red`), fonts, type sizes, radii, spacing or UI timings. It holds the bot's identity and behaviour: body geometry, the seven personalities, the 13 states and the `truthfulStates` ladder, expressions, and the face's own motion (loops, tricks, curves, blink and glance timers).
+> - **It must match Core and the other surfaces.** Core's `face_state` follows `truthfulStates`, so a bot is in the same state, with the same body and the same moves, on every surface. An app-only copy would drift from Core.
+> - **Every colour is the app's.** Ink, light, blush, outline and shadow are the app's tokens (`faceInk`, `faceLight`, `faceBlush`, `faceOutline`, `faceShadow`). The badge's `amber` and `red` map to `semantic.needsYou` and `semantic.failed`. The glyph uses `font.sans` and `font.weightBold`, and the badge pops on `duration.card`. The body colour is the bot's own colour from Core.
+> - **The test allows only this.** The Rule 0 test (`app/tests/unit/design/gen_tokens.test.ts`) fails on any read of the root `tokens.json`, `fonts/` or `gen_tokens.py`, and lets only the face spec and fixtures through.
+>
+> To change the face, edit the shared spec and regenerate every copy. Never fork it into `app/`.
 >
 > The look is **B+ "Paper plus"** (F00, §0), recorded in `ui/BRIEF.md`; motion is `ui/MOTION.md`. Where this document disagrees with them, they win. §4, the primitives in §5, §7 and §11 follow B+ now; the rest of §1–§6 is rewritten per area as it is built. §8–§12 (anticipation, glossary, flows as behaviour, accessibility, decisions) stay. FEATURES.md is the scope and PLAN.md is the build order.
 
@@ -517,7 +525,7 @@ Per MOTION.md §2. Reduced motion is on when the OS says so (`prefers-reduced-mo
 
 - **Job card:** steps (✓ done, ● current with an elapsed timer, ◌ next if known) and a 2 px progress hairline in the bot colour.
 - **Haptics (Android):** a light tick on send, a double tick on approve success, one heavy tick on STOP. Desktop is silent by default (optional soft cues).
-- **Completion:** the face shows `happy` ("Done") for 6 s, the card collapses into a receipt, and the Now item moves to Handled.
+- **Completion:** the job card holds "Done" for 6 s (`doneHold`), then collapses into a receipt, and the Now item moves to Handled. The face is separate. It shows `happy` for as long as Core reports it: Core's `face_state` is `happy` for 30 s after a verified task (`kHappyWindowMs`), unless a higher state wins. The app never shortens or overrides it (§12).
 
 ---
 
@@ -709,7 +717,7 @@ Suspend and resume use `onboarding.suspend`, `onboarding.retry` and `onboarding.
 | Settings window: separate OS window vs in-window | **In-window sheet** | No second socket, a real shared element, less disorientation |
 | Inbox segments: 6 vs fewer | **3 segments** + Captures filter | Scannability |
 | Esc as stop-turn | **No.** Esc only closes layers; Ctrl . stops the turn | Accidental stops |
-| Done face duration (30 s) | **6 s**, then idle; the receipt persists | A long Done reads as stale |
+| Done duration: 30 s (face-spec and Core) vs 6 s (`doneHold`) | **Both, for different things.** The **face** shows `happy` for as long as Core's `face_state` says so. That is 30 s after a verified task (face-spec `truthfulStates` "task verified in the last 30 s", Core `kHappyWindowMs` in `core/include/jarvis/BotFaceState.h`), unless a higher state wins. The app never overrides it (F03 `clientFaceState`). The **UI's Done moment** (the job card's "Done", the Undo toast) holds 6 s (`doneHold` and `undoHold` tokens), then becomes a receipt that persists. | The face must be truthful and match Core and the other surfaces. A 6 s face would need a Core change to the shared spec. The card is the app's own timing, and a long Done card reads as stale. |
 | Skeleton delay (60 ms) | **150 ms show, 300 ms minimum** | Avoids flashes and flicker |
 | `modes.*` (docs) vs `mode.*` (Core) | **`mode.*`** | Core is the truth |
 | Desktop opens on a new chat on toggle (legacy) | Linux `--toggle` from hidden opens Dock with the **executive chat focused and an empty composer**; no new chat object is created per toggle | One chat per bot |

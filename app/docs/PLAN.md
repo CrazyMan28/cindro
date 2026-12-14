@@ -2,7 +2,7 @@
 
 This plan builds the new React 19 + Tauri 2 app (Windows, Linux, Android) to full parity with FEATURES.md, then removes the QML desktop UI and the Compose Android UI. Each unit is written under **strict TDD**, **live-tested against a real `jarvisd`**, and **code-reviewed** before merge.
 
-> **Rule 0: a whole new app.** The React app is a completely new UI. Its style, layout, animation, GUI and interactions are designed new, from FEATURES.md and the approved first-run flow only. Nothing visual is taken from the QML or Compose apps: not their screens, not their layout, not their motion and not their look. In particular, **the app's look (tokens, fonts, generator) never comes from the repo-root `design/` folder**: not `design/tokens.json` (the QML/Compose palette, type and radii), its fonts or its generator. It has its own design system in `app/design/` (tokens, type, motion) that generates `app/src/design/tokens.{css,ts}`. The shared face spec (`design/face-spec.json`, `face-fixtures.json`) is not the look but a behaviour contract with Core (Core's `face_state` follows it); F03 reads it on purpose. The look is chosen by the user from three complete options (unit F00) before any screen is built. A unit that looks like the QML app fails the Plan review.
+> **Rule 0: a whole new app.** The React app is a completely new UI. Its style, layout, animation, GUI and interactions are designed new, from FEATURES.md and the approved first-run flow only. Nothing visual is taken from the QML or Compose apps: not their screens, not their layout, not their motion and not their look. In particular, **the app's look (tokens, fonts, generator) never comes from the repo-root `design/` folder**: not `design/tokens.json` (the QML/Compose palette, type and radii), its fonts or its generator. It has its own design system in `app/design/` (tokens, type, motion) that generates `app/src/design/tokens.{css,ts}`. **The one exception** is the shared face spec (`design/face-spec.json`, `face-fixtures.json`): a Core behaviour contract shared by Android, QML and this app (Core's `face_state` follows its `truthfulStates`), which F03 reads on purpose. It is not a look leak: it holds no colour values, fonts, type or UI tokens, only the bot's identity and behaviour, and every colour the face draws comes from the app's own tokens or the bot's colour (DESIGN.md Rule 0 has the full reasoning). The look is chosen by the user from three complete options (unit F00) before any screen is built. A unit that looks like the QML app fails the Plan review.
 
 - Scope: FEATURES.md (178 items).
 - Design: DESIGN.md.
@@ -116,10 +116,26 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 
 **F03 Face renderer**
 - Features: P.bot-faces, C.bot-face-widget (shared math).
-- Files: `src/face/{faceMath.ts,Face.tsx,faceState.ts,personality.ts}`.
-- Tests first: fixture parity with `design/face-fixtures.json` (every fixture within 1e-3); the `truthfulStates` ladder table test (first match wins; the client adds only offline, listening, talking); reduced-motion renders a static pose; the a11y label includes name, state word and activity.
-- Live test: the face states rendered from a live `bots.list` `face_state` in the contract harness (snapshot of state names).
-- DoD: 60 fps idle loop for 10 faces (Playwright trace). No per-frame React renders (driven by CSS/Motion values).
+- Files:
+  - `src/face/spec.ts`: typed view of the shared `design/face-spec.json`, the Rule 0 exception.
+  - `src/face/faceMath.ts`: sampler, `keyframesFor`, `composeTransform`, `pickExpression` and `bodyShape`.
+  - `src/face/faceState.ts`: `truthfulState` mirrors Core's ladder for tests and FakeCore only; `clientFaceState` and `faceLabel`.
+  - `src/face/personality.ts`: tempo, idle tricks, tap tricks, and the blink and glance plans.
+  - `src/face/Face.tsx`: the component, plus `FaceHandle` (`play`, `blink`).
+  - `src/face/face.css.ts`.
+  - Tests next to each file: `*.test.ts(x)`, plus `spec.test.ts` for decor geometry.
+  - `tests/e2e/face.spec.ts` and `tests/e2e/face.visual.spec.ts`, with baselines.
+  - The gallery's Face sections in `src/gallery/Gallery.tsx`.
+  - Face colour tokens in `app/design/tokens.json`: `faceLight`, `faceBlush`, `faceOutline`, `faceShadow`, `font.weightBold`.
+  - Shared spec changes in `design/face-spec.json`, with `desktop/qml/FaceSpec.js` and Android `assets/face-spec.json` regenerated. See STATUS.md.
+- Tests first: fixture parity with `design/face-fixtures.json` (every fixture within 1e-3, in Vitest and again in the browser); the `truthfulStates` ladder table test (first match wins; Core's 30 s happy and 1 s surprised windows; the client adds only offline, listening, talking); reduced-motion renders a static pose; the a11y label includes name, state word and activity.
+- Live test: `tests/contract/connect.contract.test.ts`, case "every face state Core reports is one the face can draw (F03 live)". It runs against a real jarvisd with `bun run test:contract` and checks two things. Every bot in `bots.list` reports a `face.state` that is one of face-spec `states`, and there is at least one bot. `devices.overview` `server.face_state` is one of them too. The case uses F04's `WsLink` and jarvisd harness, so it lives in F04's contract file and runs once F04 is merged.
+- DoD: 60 fps idle loop for 10 faces (Playwright: at least 110 frames in 2 s and at most 2 frames over 20 ms). No per-frame React renders (loops and tricks are Web Animations; pointer tracking writes a style in a frame callback).
+- Not in F03 (built once, by these units, as layers around `Face`, never inside it):
+  - **The wake** (a point of light swells into the face, particles, glow settles): S01 (`src/screens/wake/*`, P.boot-sequence), on the one canvas layer of MOTION.md §2. The setup chat (SETUP-CHAT §5 step 1) reuses S01's wake; it does not rebuild it.
+  - **The needs-you glow**: the same canvas layer, not F03. It is first needed by the units that show a waiting bot (S03 faces row, S07 Now). Whichever comes first builds it once; the rest reuse it.
+  - **Bots are born** (faces form one by one with a burst, then fly into the Team rail): the setup chat's first run (SETUP-CHAT §5 step 9, its §8 step 3), on top of S11's onboarding.
+  - F03 gives these units `FaceHandle.play(trick)` and `FaceHandle.blink()`, plus `data-bot-id` on the svg for shared-element moves.
 
 **F04 Contract A link core (TS + Rust ControlConn)**
 - Features: X1–X4, A.connection-status (protocol part), N.daemon-connect-local (protocol part).

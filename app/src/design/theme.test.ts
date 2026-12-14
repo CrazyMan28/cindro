@@ -29,6 +29,10 @@ describe("theme contract", () => {
     expect(vars.space.s4).toBe("var(--space-s4)");
     expect(vars.duration.card).toBe("var(--dur-card)");
     expect(vars.font.serif).toBe("var(--font-serif)");
+    expect(vars.font.weightBold).toBe("var(--font-weight-bold)");
+    expect(vars.color.faceBlush).toBe("var(--face-blush)");
+    expect(vars.color.faceOutline).toBe("var(--face-outline)");
+    expect(vars.color.faceShadow).toBe("var(--face-shadow)");
     expect(vars.type.display.family).toBe("var(--type-display-family)");
     expect(vars.type.body.size).toBe("var(--type-body-size)");
   });
