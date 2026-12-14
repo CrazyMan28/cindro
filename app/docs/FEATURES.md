@@ -364,7 +364,9 @@ Totals: A 31 · C 35 · N 51 · P 48 · M 13 = **178 items**.
 | `skills.archive`, `skills.edit`, skill history/rollback, per-bot skills, skill events; `skills.create` overwrites | A.skills-commands-review, P.skill-studio | Saves send the current group, description and tags; a taken name is refused in the app; Undo saves the previous body back; every change reads again (P08) |
 | `command.get` / edit; `ui.manifest.changed` reaches only Core's computer | A.skills-commands-review | Remove and add again; the app refetches commands itself (P08) |
 | A `skills.edit` review proposal fails to apply (`apply_failed`) | A.skills-commands-review | Only Not now is offered for it (P08) |
-| Core emits no `agent_pointer` and no `mirror.state` | N.agent-pointer-stream, N.coworker-session | No agent cursor in the Stage; the phone's mirror restarts after 6 s of silence (L01) |
+| Core emits no `agent_pointer` and no `mirror.state` | N.agent-pointer-stream, N.coworker-session | No agent cursor in the Stage; the phone's mirror says "The picture stopped" after 6 s of silence, with Try again (L01) |
+| `mirror.stop` is biometric on the phone, like `mirror.start` | C.live-mirror-remote-drive | The app never restarts the mirror on its own (each restart would cost two fingerprints); leaving sends one stop with its reason (L01) |
+| A takeover lease outlives its window (`controller_connected:false`) | A.agent-desktops-takeover, N.personal-desktop-control | The Stage says the bot is paused for a window that closed, with Take (re-attach) and Hand back; leaving while offline hands back on reconnect (L01) |
 | No pause for a bot's computer | A.agent-desktops-takeover | Taking the controls is the pause (L01) |
 | `desktop.takeover.status.location` is hard-coded | A.agent-desktops-takeover | Where it runs comes from `agent_desktop.info` (L01) |
 | `desktop.input` has no touch kind | C.live-mirror-remote-drive | Tap → click, hold → right click, move → drag, pinch zooms locally (L01) |
