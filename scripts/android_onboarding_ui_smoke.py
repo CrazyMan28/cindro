@@ -75,12 +75,21 @@ class Device:
 
     async def wait(self, label, *, scroll=False, resource=False, timeout=55):
         deadline = time.monotonic() + timeout
+        # Scroll down until the list stops moving, then back up, and so on. A control that renders
+        # late (an async card arriving mid-swipe) can land above the viewport; one-way swipes would
+        # never bring it back.
+        down = True
+        previous = None
         while time.monotonic() < deadline:
             for node in await self.screen():
                 if (node.attrib.get("resource-id") if resource else self.label(node)) == label:
                     return node
             if scroll:
-                await self.run("shell", "input", "swipe", "340", "1060", "340", "490", "420")
+                if previous is not None and self.last_labels == previous:
+                    down = not down
+                previous = list(self.last_labels)
+                start, end = ("1060", "490") if down else ("490", "1060")
+                await self.run("shell", "input", "swipe", "340", start, "340", end, "420")
             await asyncio.sleep(0.25)
         raise AssertionError(f"Missing Android control {label!r}. Visible labels: {self.last_labels}")
 
