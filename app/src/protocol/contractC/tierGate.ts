@@ -9,6 +9,8 @@
  *   refused by Core with `forbidden`).
  * - A method missing from the map is treated as `action` (like Android): it is sent, and Core's
  *   `forbidden` decides. Core serves ping, status.get, ui.prefs.get and more that are not listed.
+ *   The exception is `BIOMETRIC_FLOOR` (capabilities.ts): methods Core calls biometric but leaves
+ *   out of the map still ask a phone.
  * - Stop-class methods are never gated.
  * - A prompt that fails (rejects) fails closed with `not_confirmed`.
  */
