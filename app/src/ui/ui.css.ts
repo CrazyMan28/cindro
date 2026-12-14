@@ -326,6 +326,8 @@ export const chip = style([
 
 export const pill = styleVariants({
   done: { color: vars.color.greenText, background: vars.color.greenDim },
+  denied: { color: vars.color.redText, background: vars.color.s4 },
+  withdrawn: { color: vars.color.mut, background: vars.color.s4 },
   stopped: { color: vars.color.mut, background: vars.color.s4 },
   failed: { color: vars.color.redText, background: vars.color.redDim },
   waiting: { color: vars.color.terraText, background: vars.color.terraDim },
@@ -339,7 +341,11 @@ export const pillBase = style({
   borderRadius: vars.radius.pill,
   fontSize: vars.type.chip.size,
   fontWeight: vars.type.chip.weight,
+  maxWidth: vars.size.measure,
+  minWidth: 0,
 });
+
+export const pillText = style({ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
 
 export const note = style({ display: "flex", flexDirection: "column", gap: vars.space.s3, fontSize: vars.type.small.size, color: vars.color.mut });
 
@@ -370,5 +376,14 @@ export const secure = style({
   fontFamily: vars.font.mono,
   fontSize: vars.type.body.size,
   letterSpacing: vars.type.label.tracking,
-  selectors: { "&:focus-visible": focusRing, "&:disabled": { opacity: vars.opacity.disabled } },
+  selectors: {
+    "&:focus-visible": focusRing,
+    "&:disabled": { opacity: vars.opacity.disabled },
+    '&[aria-invalid="true"]': { borderColor: vars.color.red },
+  },
 });
+/** A PIN: short, centred, its dots spaced so you can count them. */
+export const securePin = style({ maxWidth: "16ch", textAlign: "center", letterSpacing: "0.3em" });
+export const secureBox = style({ display: "flex", flexDirection: "column", gap: vars.space.s2 });
+/** A field's visible label: above it, never only a placeholder. */
+export const fieldLabel = style({ color: vars.color.text, fontSize: vars.type.small.size, fontWeight: vars.weight.medium });
