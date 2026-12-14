@@ -452,6 +452,15 @@ describe("approval cards in the chat (S06)", () => {
     expect(Number(ring?.getAttribute("data-left"))).toBeGreaterThan(0.95);
   });
 
+  it("a card and its receipt are separate motion stages in one slot: the card folds, the receipt lands", async () => {
+    const { c } = open("/team/forge");
+    const a = await card();
+    expect(a.closest("[data-stage]")).toHaveAttribute("data-stage", "live");
+    resolved(c, { by_device: "device:phone-1" });
+    const receipt = await screen.findByText(/^Answered on another device/);
+    expect(receipt.closest("[data-stage]")).toHaveAttribute("data-stage", "receipt");
+  });
+
   it("Back closes the sheet", async () => {
     const { history } = open("/team/forge", core({ pin: { set: true } }));
     await approveIn(await card());
