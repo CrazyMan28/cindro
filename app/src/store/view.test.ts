@@ -38,11 +38,17 @@ describe("Simple and Detailed", () => {
     expect(visibleItems(more, "detailed").map((i) => i.id)).toEqual(["p", "n", "d"]);
   });
 
+  // Core's ui.prefs keeps the global level as `detail` and the per-screen ones in `screens`.
   it("the global level applies unless a screen overrides it; Simple is the default", () => {
     expect(detailLevel({}, "chat")).toBe("simple");
-    expect(detailLevel({ level: "detailed" }, "chat")).toBe("detailed");
-    expect(detailLevel({ level: "detailed", screens: { chat: "simple" } }, "chat")).toBe("simple");
-    expect(detailLevel({ level: "simple", screens: { jobs: "detailed" } }, "chat")).toBe("simple");
+    expect(detailLevel({ detail: "detailed" }, "chat")).toBe("detailed");
+    expect(detailLevel({ detail: "detailed", screens: { chat: "simple" } }, "chat")).toBe("simple");
+    expect(detailLevel({ detail: "simple", screens: { jobs: "detailed" } }, "chat")).toBe("simple");
+  });
+
+  it("reads Core's prefs as they come: anything but simple or detailed is no choice", () => {
+    expect(detailLevel({ detail: "loud", screens: { chat: 3 } }, "chat")).toBe("simple");
+    expect(detailLevel({ detail: "detailed", screens: "chat" }, "chat")).toBe("detailed");
   });
 
   it("switching keeps the anchor, or the nearest item before it that still shows", () => {

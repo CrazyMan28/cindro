@@ -4,7 +4,7 @@
  */
 import { Outlet } from "@tanstack/react-router";
 import { ApprovalSheet } from "../screens/overlays/ApprovalSheet";
-import { useState } from "react";
+import { type UIEvent, useState } from "react";
 import { ActivityRail } from "./ActivityRail";
 import { AskBar } from "./AskBar";
 import { BottomBar, CompactStrip } from "./BottomBar";
@@ -14,6 +14,13 @@ import { layout, SIZES } from "./layout";
 import * as s from "./shell.css";
 import { Toaster } from "./Toaster";
 import { TopBar } from "./TopBar";
+
+/** Marks the centre column once it scrolls, so its content fades under the top bar (S02 UI 22). */
+function markScrolled(e: UIEvent<HTMLElement>) {
+  const el = e.currentTarget;
+  const scrolled = String(el.scrollTop > 0);
+  if (el.dataset.scrolled !== scrolled) el.dataset.scrolled = scrolled;
+}
 
 export function Shell() {
   const width = useWindowWidth();
@@ -31,7 +38,7 @@ export function Shell() {
         <div className={s.centerWrap}>
           {l.columns.map((c) =>
             c.name === "center" ? (
-              <main key="center" className={s.column.center} style={{ width: c.width }} data-region="center">
+              <main key="center" className={s.column.center} style={{ width: c.width }} data-region="center" onScroll={markScrolled}>
                 <Outlet />
               </main>
             ) : (
@@ -40,7 +47,7 @@ export function Shell() {
               </aside>
             ),
           )}
-          {/* In a chat the composer is the text box: a second one floating over it would stack. */}
+          {/* In a bot's chat the composer takes the floating ask's place (nothing floats over it). */}
           {compact && screen !== "bot" && <AskBar floating />}
         </div>
         {compact && <BottomBar />}

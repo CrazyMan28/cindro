@@ -19,6 +19,7 @@ import { useUrlLayer } from "../../shell/urlLayer";
 import { useReducedMotion } from "../../shell/useReducedMotion";
 import type { Approval, Question } from "../../store/ingest";
 import { ReceiptPill } from "../../ui/ReceiptPill";
+import * as s from "./chat.css";
 
 /** Keys already drawn once: scrolling a card back into view doesn't play its entrance again. */
 const entered = new Set<string>();
@@ -35,19 +36,24 @@ export function CardSlot({ card, botName, detail, face }: { card: ChatCard; botN
   const denied = card.kind === "approval-receipt" && card.resolved.decision === "deny";
   const move = reduced(motion.card, rm);
   return (
-    <AnimatePresence initial={first} mode="popLayout">
-      <m.div
-        key={stage}
-        data-stage={stage}
-        initial={rm ? { opacity: 0 } : stage === "receipt" ? { opacity: 0, scale: tokens.motion.approveSquish } : { opacity: 0, y: tokens.motion.nudge * 4, scale: tokens.motion.approveSquish }}
-        animate={{ opacity: 1, y: 0, x: 0, scale: 1 }}
-        // An answered card folds away: a yes squishes into its pill, a no slides off.
-        exit={rm ? { opacity: 0 } : denied ? { opacity: 0, x: -tokens.motion.nudge * 12 } : { opacity: 0, scale: tokens.motion.approveSquish }}
-        transition={stage === "receipt" ? reduced(motion.land, rm) : move}
-      >
-        <Card card={card} botName={botName} detail={detail} face={face} />
-      </m.div>
-    </AnimatePresence>
+    // The leaving stage and the arriving one share one grid cell while they cross (never "pop" mode:
+    // it positions the leaving child with an inline <style>, which the strict CSP blocks).
+    <div className={s.cardStack}>
+      <AnimatePresence initial={first}>
+        <m.div
+          key={stage}
+          className={s.cardStage}
+          data-stage={stage}
+          initial={rm ? { opacity: 0 } : stage === "receipt" ? { opacity: 0, scale: tokens.motion.approveSquish } : { opacity: 0, y: tokens.motion.nudge * 4, scale: tokens.motion.approveSquish }}
+          animate={{ opacity: 1, y: 0, x: 0, scale: 1 }}
+          // An answered card folds away: a yes squishes into its pill, a no slides off.
+          exit={rm ? { opacity: 0 } : denied ? { opacity: 0, x: -tokens.motion.nudge * 12 } : { opacity: 0, scale: tokens.motion.approveSquish }}
+          transition={stage === "receipt" ? reduced(motion.land, rm) : move}
+        >
+          <Card card={card} botName={botName} detail={detail} face={face} />
+        </m.div>
+      </AnimatePresence>
+    </div>
   );
 }
 

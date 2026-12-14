@@ -3,11 +3,12 @@ import { describe, expect, it, vi } from "vitest";
 import { IntentChip } from "./IntentChip";
 
 describe("IntentChip", () => {
-  it("is a ghost chip that opens its card on tap", () => {
+  it("is a ghost chip that opens its card on tap, and shows the Tab key that opens it (not ↵, which sends)", () => {
     const fn = vi.fn();
     render(<IntentChip label="Open phone setup card" onOpen={fn} />);
     const chip = screen.getByRole("button", { name: "Open phone setup card" });
-    expect(chip).toHaveTextContent("↵");
+    expect(chip).toHaveTextContent("Tab");
+    expect(chip).not.toHaveTextContent("↵");
     fireEvent.click(chip);
     expect(fn).toHaveBeenCalledTimes(1);
   });
