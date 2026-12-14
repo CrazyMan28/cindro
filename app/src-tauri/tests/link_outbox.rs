@@ -483,6 +483,49 @@ async fn watches_in_one_tick_coalesce_into_one_subscribe_of_the_union() {
     assert_eq!(subs[1]["session_ids"], json!(["a", "b"]));
 }
 
+/// S04: a chat's page reached seq 3, then it watches the same session again with what it
+/// holds. The union is unchanged and the cursor already passed 3 (5 came live), but Core must
+/// still be asked to replay after 3, and the replayed 4 must reach the window.
+#[tokio::test]
+async fn a_watch_with_what_it_holds_is_replayed_from_there_even_with_the_union_unchanged() {
+    let core = Core::start().await;
+    let rec = Arc::new(Rec::default());
+    let link = Link::with_outbox(rec.clone(), opts(&core.url), Outbox::in_memory());
+    link.watch("main", vec!["s".into()], BTreeMap::new()).await;
+    core.answer(|m, p| match m {
+        "session.subscribe" if p["since_seq"]["s"] == json!(3) => json!({"__before": [
+            {"v":1,"event":"session.event","data":{"session_id":"s","seq":4,"ev":{"kind":"message"}}},
+            {"v":1,"event":"session.event","data":{"session_id":"s","seq":5,"ev":{"kind":"message"}}},
+            {"v":1,"event":"session.replayed","data":{"session_id":"s","last_seq":5}},
+        ], "result": {"subscribed": p["session_ids"]}}),
+        _ => default_answer()(m, p),
+    });
+    link.connect("main").await.unwrap();
+    until("the first subscribe", 3000, || {
+        core.params("session.subscribe").len() == 1
+    })
+    .await;
+    let seqs = || -> Vec<i64> {
+        rec.events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e["event"] == "session.event")
+            .filter_map(|e| e["data"]["seq"].as_i64())
+            .collect()
+    };
+    core.push(json!({"v":1,"event":"session.event","data":{"session_id":"s","seq":5,"ev":{"kind":"message"}}}));
+    until("the live event", 3000, || seqs() == [5]).await;
+    link.watch("main", vec!["s".into()], BTreeMap::from([("s".into(), 3)]))
+        .await;
+    until("the replay", 3000, || seqs().contains(&4)).await;
+    assert_eq!(
+        core.params("session.subscribe")[1]["since_seq"],
+        json!({"s": 3})
+    );
+    assert_eq!(seqs(), [5, 4, 5]);
+}
+
 #[tokio::test]
 async fn a_window_watching_nothing_does_not_hold_the_link() {
     let core = Core::start().await;

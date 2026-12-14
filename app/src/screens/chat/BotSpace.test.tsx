@@ -122,6 +122,32 @@ describe("Chat thread (S04)", () => {
     });
   });
 
+  it("watches again from the page's last seq, so a row that landed after the page is replayed even when a later one came live", async () => {
+    const c = core();
+    // Core holds 0..2; the page was read when only 0 existed. 1 landed before the watch (lost),
+    // 2 arrived live before the page was in.
+    const held = [msg(0, "user", "hi"), msg(1, "assistant", "the reply that fell between"), msg(2, "assistant", "and the live one")];
+    c.handle("session.history", (p) => {
+      queueMicrotask(() => { c.emit("session.event", { session_id: "s_forge", ...held[2] }); });
+      return { events: [held[0]], session: { id: p.session_id, model: "big-model", state: "idle" }, last_seq: 0 };
+    });
+    c.handle("session.subscribe", (p) => {
+      const since = (p.since_seq as Obj | undefined)?.s_forge;
+      if (typeof since === "number") {
+        queueMicrotask(() => {
+          for (const r of held) if (r.seq > since) c.emit("session.event", { session_id: "s_forge", ...r });
+          c.emit("session.replayed", { session_id: "s_forge", last_seq: 2 });
+        });
+      }
+      return { subscribed: p.session_ids };
+    });
+    open("/team/forge", c);
+    const log = await thread("Forge");
+    await waitFor(() => { expect(log).toHaveTextContent("and the live one"); });
+    await waitFor(() => { expect(log).toHaveTextContent("the reply that fell between"); });
+    expect(c.seen("session.subscribe").some((p) => (p.since_seq as Obj | undefined)?.s_forge === 0)).toBe(true);
+  });
+
   it("opens a given session at /team/$botId/s/$sessionId", async () => {
     const { c } = open("/team/forge/s/s_other", core({ events: { s_other: [msg(0, "assistant", "An older chat")] } }));
     const log = await thread("Forge");

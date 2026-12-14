@@ -235,6 +235,21 @@ describe("sessions slice: the thread's rows (S04)", () => {
     expect(more.sessions.s1?.rows).toHaveLength(70);
   });
 
+  it("a late row a replay fills in (below the cursor, not held) joins the thread without replaying the turn", () => {
+    const s = run([
+      sessionEvent("s1", 3, { kind: "message", role: "user", text: "go" }, 300),
+      sessionEvent("s1", 5, { kind: "final" }, 500),
+      // Replayed after a gap: 4 was never seen, 5 was.
+      sessionEvent("s1", 4, { kind: "message", role: "assistant", text: "the missing reply" }, 400),
+      sessionEvent("s1", 5, { kind: "final" }, 500),
+    ]);
+    const v = s.sessions.s1;
+    expect(v?.rows.map((r) => r.seq)).toEqual([3, 4, 5]);
+    expect(v?.messages.map((m) => m.text)).toEqual(["go", "the missing reply"]);
+    expect(v?.lastSeq).toBe(5);
+    expect(v?.working).toBe(false);
+  });
+
   it("keeps the session's model and state from history for the model chip", () => {
     const s = run([rpc("session.history", { session_id: "s1" }, { session: { id: "s1", model: "m-2", brain: "api", state: "idle" }, events: [] })]);
     expect(s.sessions.s1?.model).toBe("m-2");
