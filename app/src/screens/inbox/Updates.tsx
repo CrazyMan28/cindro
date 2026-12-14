@@ -7,10 +7,12 @@ import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { inbox as t, pages } from "../../copy/strings";
 import { ITEM_ACTIONS, type Notification, type ProactiveItem, type Proposal } from "../../protocol/contractA/methods/inbox";
-import { agoWords, reviewText, senderName, useAckNotification, useBotName, useBotsById, useItemAct, useItems, useNotifications, useReviewAct, useReviews } from "../../services/inbox";
+import { aboutIds, agoWords, allLists, reviewText, senderName, useAckNotification, useBotName, useBotsById, useItemAct, useItems, useNotifications, useReviewAct, useReviews } from "../../services/inbox";
 import { useShownAt } from "../../services/panel";
 import { EXEC_BOT } from "../../store/selectors/activity";
 import { EmptyState } from "../../ui/EmptyState";
+import { ErrorState } from "../../ui/ErrorState";
+import { Skeleton } from "../../ui/Skeleton";
 import { Filters } from "./Filters";
 import { Row } from "./Row";
 import * as s from "./inbox.css";
@@ -23,7 +25,7 @@ type Entry =
 
 const BRIEFY = /brief|recap|digest|prep/;
 const cap = (w: string) => w.charAt(0).toUpperCase() + w.slice(1);
-const notifyLabel = (kind: string) => (BRIEFY.test(kind) ? t.brief : kind === "alert" ? t.alert : kind === "reminder" ? t.reminder : t.update);
+const notifyLabel = (kind: string) => (BRIEFY.test(kind) ? t.brief : kind === "alert" ? t.alert : kind === "reminder" ? t.reminder : kind === "task_done" ? t.done : t.update);
 const reviewLabel = (kind: string) => (kind === "memory" ? t.review.memory : kind === "skill" ? t.review.skill : kind === "calendar" ? t.review.calendar : t.review.other);
 
 function NotifyRow({ n, now, index }: { n: Notification; now: number; index: number }) {
@@ -32,6 +34,9 @@ function NotifyRow({ n, now, index }: { n: Notification; now: number; index: num
   const ack = useAckNotification();
   const [open, setOpen] = useState(false);
   const id = n.agent || EXEC_BOT;
+  // Core titles some notifications with the bot's own name (task_done): the body says more.
+  const titled = n.title !== "" && n.title !== nameOf(id);
+  const head = titled ? n.title : n.body || n.title;
   return (
     <Row rowKey={`notify:${String(n.id)}`} index={index} bot={bots.get(id)} fallbackName={nameOf(id)} source={t.source(nameOf(id), notifyLabel(n.kind))} time={agoWords(n.sent_at || n.created, now)} {...(n.state !== "acked" && !open ? { dot: "new" as const } : {})}>
       <button
@@ -43,9 +48,9 @@ function NotifyRow({ n, now, index }: { n: Notification; now: number; index: num
           ack(n);
         }}
       >
-        {n.title || n.body}
+        {head}
       </button>
-      {open && n.title && n.body && <p className={s.body}>{n.body}</p>}
+      {open && titled && n.body && <p className={s.body}>{n.body}</p>}
     </Row>
   );
 }
@@ -106,19 +111,32 @@ export function Updates() {
   const notes = useNotifications();
   const items = useItems();
   const reviews = useReviews();
-  const { gone: itemsGone, act } = useItemAct();
+  const lists = allLists(notes, items, reviews);
+  if (lists.error !== undefined) return <ErrorState what={t.updatesFailed} why={lists.error} action={{ label: t.tryAgain, onClick: lists.retry }} />;
+  return (
+    <Skeleton loading={!lists.loaded} onRetry={lists.retry}>
+      {lists.loaded && <UpdatesList notes={notes.rows} items={items.rows} known={items.all} reviews={reviews.rows} />}
+    </Skeleton>
+  );
+}
+
+function UpdatesList({ notes, items, known, reviews }: { notes: Notification[]; items: ProactiveItem[]; known: ReadonlySet<number>; reviews: Proposal[] }) {
+  const { gone: itemsGone, act } = useItemAct(notes);
   const { gone: reviewsGone, answer } = useReviewAct();
   const now = useShownAt();
   const navigate = useNavigate();
   const [pick, setPick] = useState<"all" | Kind>("all");
-  if (!notes.loaded || !items.loaded || !reviews.loaded) return null;
+  // A notification about a review, or about items listed here, is that row: shown once, there.
+  const own = notes.filter((n) => {
+    const about = aboutIds(n);
+    return about.proposal === undefined && !(about.items.length > 0 && about.items.every((id) => known.has(id)));
+  });
   const entries: Entry[] = [
-    ...notes.rows.map((n): Entry => ({ key: `notify:${String(n.id)}`, at: n.sent_at || n.created, kind: BRIEFY.test(n.kind) ? "briefs" : "alerts", n, type: "notify" })),
-    ...items.rows.filter((i) => !itemsGone.has(i.id)).map((item): Entry => ({ key: `item:${String(item.id)}`, at: item.told_at || item.created, kind: "alerts", item, type: "item" })),
-    ...reviews.rows.filter((p) => !reviewsGone.has(p.id)).map((p): Entry => ({ key: `review:${String(p.id)}`, at: p.created, kind: "reviews", p, type: "review" })),
+    ...own.map((n): Entry => ({ key: `notify:${String(n.id)}`, at: n.sent_at || n.created, kind: BRIEFY.test(n.kind) ? "briefs" : "alerts", n, type: "notify" })),
+    ...items.filter((i) => !itemsGone.has(i.id)).map((item): Entry => ({ key: `item:${String(item.id)}`, at: item.told_at || item.created, kind: "alerts", item, type: "item" })),
+    ...reviews.filter((p) => !reviewsGone.has(p.id)).map((p): Entry => ({ key: `review:${String(p.id)}`, at: p.created, kind: "reviews", p, type: "review" })),
   ].sort((a, b) => b.at - a.at);
-  // Empty is what Core says; a row acted on here leaves the list in place until Core reads again.
-  if (notes.rows.length + items.rows.length + reviews.rows.length === 0) {
+  if (entries.length === 0) {
     return <EmptyState title={pages.inbox.empty.updates} action={{ label: pages.actions.backToToday, onClick: () => { void navigate({ to: "/home" }); } }} />;
   }
   const shown = pick === "all" ? entries : entries.filter((e) => e.kind === pick);
@@ -131,11 +149,15 @@ export function Updates() {
   return (
     <>
       <Filters options={options} value={pick} onChange={(id) => { setPick(id as "all" | Kind); }} />
-      <ul className={s.list} aria-label={t.segment.updates}>
-        {shown.map((e, i) =>
-          e.type === "notify" ? <NotifyRow key={e.key} n={e.n} now={now} index={i} /> : e.type === "item" ? <ItemRow key={e.key} item={e.item} now={now} act={act} index={i} /> : <ReviewRow key={e.key} p={e.p} now={now} answer={answer} index={i} />,
-        )}
-      </ul>
+      {shown.length === 0 ? (
+        <EmptyState title={t.nothingHere} action={{ label: t.showAll, onClick: () => { setPick("all"); } }} />
+      ) : (
+        <ul className={s.list} aria-label={t.segment.updates}>
+          {shown.map((e, i) =>
+            e.type === "notify" ? <NotifyRow key={e.key} n={e.n} now={now} index={i} /> : e.type === "item" ? <ItemRow key={e.key} item={e.item} now={now} act={act} index={i} /> : <ReviewRow key={e.key} p={e.p} now={now} answer={answer} index={i} />,
+          )}
+        </ul>
+      )}
     </>
   );
 }

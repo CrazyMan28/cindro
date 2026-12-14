@@ -28,6 +28,33 @@ const NOTIFY_LIMIT = 100;
 /** Core's words for a refusal, else ours. */
 const why = (e: unknown) => (e instanceof CoreError && e.message ? e.message : t.failed);
 
+/**
+ * A list as a segment shows it: loaded once Core answered (or can't: an older Core without the
+ * method counts as empty), and the error to say otherwise, with its retry.
+ */
+export interface ListState {
+  loaded: boolean;
+  /** Core's words when the read failed for a reason other than an older Core. */
+  error: string | undefined;
+  retry: () => void;
+}
+
+const listState = (q: { data: unknown; isError: boolean; error: unknown; refetch: () => unknown }): ListState => {
+  const older = q.error instanceof CoreError && q.error.code === "unknown_method";
+  return {
+    loaded: q.data !== undefined || q.isError,
+    error: q.isError && !older ? (q.error instanceof Error && q.error.message ? q.error.message : t.failed) : undefined,
+    retry: () => { void q.refetch(); },
+  };
+};
+
+/** The first of several lists' errors, and one retry for them all. */
+export const allLists = (...lists: ListState[]): ListState => ({
+  loaded: lists.every((l) => l.loaded),
+  error: lists.find((l) => l.error !== undefined)?.error,
+  retry: () => { for (const l of lists) if (l.error !== undefined) l.retry(); },
+});
+
 /** The bots by id, for faces and names. */
 export function useBotsById(): ReadonlyMap<string, BotRow> {
   const rows = useBotRows();
@@ -82,29 +109,50 @@ export function useWaiting(): WaitRow[] {
 
 // ------------------------------------------------------------------ Updates
 
-/** Briefs and alerts Core has sent (one still waiting for its time is not shown yet). */
-export function useNotifications(): { rows: Notification[]; loaded: boolean } {
+/**
+ * Briefs and alerts Core has sent. One still waiting for its time (`queued`) or folded into a
+ * digest (`digested`, shown inside the digest) is not shown on its own.
+ */
+export function useNotifications(): ListState & { rows: Notification[] } {
   const q = useCoreQuery(qk.notify(), (link) => link.call("notify.list", { limit: NOTIFY_LIMIT }));
-  const rows = useMemo(() => (q.data?.notifications ?? []).filter((n) => n.state !== "queued").sort((a, b) => b.created - a.created), [q.data]);
-  return { rows, loaded: q.data !== undefined || q.isError };
+  const rows = useMemo(() => (q.data?.notifications ?? []).filter((n) => n.state === "sent" || n.state === "acked").sort((a, b) => b.created - a.created), [q.data]);
+  return { rows, ...listState(q) };
 }
 
-/** Acks a notification once, when it is first opened. */
+/** Acks a notification once, when it is first opened; the cache says so at once. */
 export function useAckNotification(): (n: Notification) => void {
   const { link } = useServices();
+  const client = useQueryClient();
   const [acked] = useState(() => new Set<number>());
   return useCallback((n: Notification) => {
     if (!link || n.state === "acked" || acked.has(n.id)) return;
     acked.add(n.id);
-    link.call("notify.ack", { id: n.id }).catch(() => { acked.delete(n.id); });
-  }, [link, acked]);
+    link.call("notify.ack", { id: n.id }).then(
+      (r) => {
+        if (r.ok === false) {
+          acked.delete(n.id);
+          return;
+        }
+        client.setQueryData<{ notifications: Notification[] }>(qk.notify(), (d) => d && { ...d, notifications: d.notifications.map((x) => (x.id === n.id ? { ...x, state: "acked" } : x)) });
+      },
+      () => { acked.delete(n.id); },
+    );
+  }, [link, acked, client]);
 }
 
-/** What Cindro told you about (or will), not what you already handled. */
-export function useItems(): { rows: ProactiveItem[]; loaded: boolean } {
+/** The ids a notification is about: a review's proposal, or the items an alert told you of. */
+export const aboutIds = (n: Notification): { proposal?: number; items: number[] } => {
+  const p = n.payload as Record<string, unknown>;
+  const items = Array.isArray(p.item_ids) ? p.item_ids.filter((v): v is number => typeof v === "number") : [];
+  return { ...(typeof p.proposal_id === "number" ? { proposal: p.proposal_id } : {}), items };
+};
+
+/** What Cindro told you about; `all` is every item Core knows (to tell which alerts they came in). */
+export function useItems(): ListState & { rows: ProactiveItem[]; all: ReadonlySet<number> } {
   const q = useCoreQuery(qk.items(), (link) => link.call("proactive.items.list", {}));
-  const rows = useMemo(() => (q.data?.items ?? []).filter((i) => i.state === "told" || i.state === "new").sort((a, b) => b.created - a.created), [q.data]);
-  return { rows, loaded: q.data !== undefined || q.isError };
+  const rows = useMemo(() => (q.data?.items ?? []).filter((i) => i.state === "told").sort((a, b) => b.created - a.created), [q.data]);
+  const all = useMemo(() => new Set((q.data?.items ?? []).map((i) => i.id)), [q.data]);
+  return { rows, all, ...listState(q) };
 }
 
 /** A sender's name: "Dana <dana@x.com>" is Dana. */
@@ -116,11 +164,13 @@ export const senderName = (sender: string): string => {
 const KEEPS: ReadonlySet<ItemAction> = new Set(["important_sender"]);
 
 /** An item's chip: the item goes at once (but "Always tell me" keeps it), and comes back if Core refuses. */
-export function useItemAct(): { gone: ReadonlySet<number>; act: (item: ProactiveItem, action: ItemAction) => void } {
+export function useItemAct(notes: readonly Notification[] = []): { gone: ReadonlySet<number>; act: (item: ProactiveItem, action: ItemAction) => void } {
   const { link } = useServices();
   const { show } = useToasts();
   const client = useQueryClient();
+  const ack = useAckNotification();
   const [gone, setGone] = useState<ReadonlySet<number>>(() => new Set());
+  const unhide = useCallback((id: number) => { setGone((g) => { const n = new Set(g); n.delete(id); return n; }); }, []);
   const act = useCallback((item: ProactiveItem, action: ItemAction) => {
     if (!link) return;
     const leaves = !KEEPS.has(action);
@@ -131,37 +181,43 @@ export function useItemAct(): { gone: ReadonlySet<number>; act: (item: Proactive
         if (action === "important_sender") show(t.alwaysTell(who));
         else if (action === "mute_sender") show(t.muted(who));
         else if (action === "later") show(t.later);
-        void client.invalidateQueries({ queryKey: qk.items() });
+        // The alert that told you about it is handled too.
+        for (const n of notes) if (aboutIds(n).items.includes(item.id)) ack(n);
+        void client.invalidateQueries({ queryKey: qk.items() }).then(() => { unhide(item.id); });
       },
       (e: unknown) => {
-        if (leaves) setGone((g) => { const n = new Set(g); n.delete(item.id); return n; });
+        if (leaves) unhide(item.id);
         show(why(e));
       },
     );
-  }, [link, show, client]);
+  }, [link, show, client, notes, ack, unhide]);
   return { gone, act };
 }
 
-/** What bots want to keep, waiting for your OK. */
-export function useReviews(): { rows: Proposal[]; loaded: boolean } {
-  const q = useCoreQuery(qk.reviews(), (link) => link.call("review.list", { state: "pending" }), { refetchInterval: REVIEWS_POLL_MS });
+/** What bots want to keep, waiting for your OK: read on open, on `proactive.changed` and while shown. */
+export function useReviews(): ListState & { rows: Proposal[] } {
+  const q = useCoreQuery(qk.reviews(), (link) => link.call("review.list", { state: "pending" }), { refetchInterval: REVIEWS_POLL_MS, refetchOnMount: "always" });
   const rows = useMemo(() => (q.data?.proposals ?? []).filter((p) => p.state === "" || p.state === "pending").sort((a, b) => b.created - a.created), [q.data]);
-  return { rows, loaded: q.data !== undefined || q.isError };
+  return { rows, ...listState(q) };
 }
 
 /** A review's Approve or Reject: the row goes at once and comes back if Core refuses. */
 export function useReviewAct(): { gone: ReadonlySet<number>; answer: (p: Proposal, yes: boolean) => void } {
   const { link } = useServices();
   const { show } = useToasts();
+  const client = useQueryClient();
   const [gone, setGone] = useState<ReadonlySet<number>>(() => new Set());
   const answer = useCallback((p: Proposal, yes: boolean) => {
     if (!link) return;
     setGone((g) => new Set(g).add(p.id));
-    link.call(yes ? "review.approve" : "review.reject", { id: p.id }).catch((e: unknown) => {
-      setGone((g) => { const n = new Set(g); n.delete(p.id); return n; });
-      show(why(e));
-    });
-  }, [link, show]);
+    link.call(yes ? "review.approve" : "review.reject", { id: p.id }).then(
+      () => client.invalidateQueries({ queryKey: qk.reviews() }),
+      (e: unknown) => {
+        setGone((g) => { const n = new Set(g); n.delete(p.id); return n; });
+        show(why(e));
+      },
+    );
+  }, [link, show, client]);
   return { gone, answer };
 }
 
@@ -187,7 +243,7 @@ export interface ThreadRow {
 }
 
 /** One row per thread, newest message first. */
-export function useThreads(): { rows: ThreadRow[]; loaded: boolean } {
+export function useThreads(): ListState & { rows: ThreadRow[] } {
   const q = useCoreQuery(qk.inbox(), (link) => link.call("inbox.list", {}));
   const rows = useMemo(() => {
     const by = new Map<string, ThreadRow>();
@@ -204,7 +260,7 @@ export function useThreads(): { rows: ThreadRow[]; loaded: boolean } {
     }
     return [...by.values()].sort((a, b) => b.last.created - a.last.created);
   }, [q.data]);
-  return { rows, loaded: q.data !== undefined || q.isError };
+  return { rows, ...listState(q) };
 }
 
 export interface ThreadView {
@@ -252,9 +308,9 @@ export function useThread(row: ThreadRow): ThreadView {
 }
 
 /** Recent calls, and whether a phone server is there to make them. */
-export function useCalls(): { recent: RecentCall[]; reachable: boolean; loaded: boolean } {
+export function useCalls(): ListState & { recent: RecentCall[]; reachable: boolean } {
   const q = useCoreQuery(qk.calls(), (link) => link.call("phone.calls.list", {}));
-  return { recent: q.data?.recent ?? [], reachable: q.data?.reachable ?? false, loaded: q.data !== undefined || q.isError };
+  return { recent: q.data?.recent ?? [], reachable: q.data?.reachable ?? false, ...listState(q) };
 }
 
 // ------------------------------------------------------------------ Captures (this app only)

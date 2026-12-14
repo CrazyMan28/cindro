@@ -152,6 +152,7 @@ const NOTES: Obj[] = [
   { id: 2, agent: "exec", kind: "brief", urgency: "normal", title: "Morning brief", body: "3 things today", state: "sent", created: 4, deliver_after: 4, sent_at: 4, payload: {} },
   { id: 3, agent: "exec", kind: "brief", urgency: "normal", title: "Tomorrow's brief", body: "later", state: "queued", created: 3, deliver_after: 9_999_999_999_999, sent_at: 0, payload: {} },
 ];
+const [ALERT, BRIEF] = NOTES as [Obj, Obj, Obj];
 const ITEM: Obj = { id: 7, source: "email", kind: "message", sender: "Dana <dana@x.com>", subject: "Lunch on Friday?", summary: "Dana asks about lunch.", urgency: "normal", state: "told", created: 6 };
 const REVIEW: Obj = { id: 3, kind: "memory", by: "forge", session_id: "s_forge", payload: { text: "Likes oat milk" }, state: "pending", created: 2 };
 
@@ -202,7 +203,8 @@ describe("Updates", () => {
       expect(within(row).getByRole("button", { name: chip })).toBeInTheDocument();
     }
     fireEvent.click(within(row).getByRole("button", { name: "Not important" }));
-    expect(within(rows).queryByText("Lunch on Friday?")).toBeNull();
+    // The last row leaving ends in the empty state, so look in the page, not the old list.
+    expect(within(main()).queryByText("Lunch on Friday?")).toBeNull();
     await waitFor(() => { expect(c.seen("proactive.items.act")).toEqual([{ id: 7, action: "not_important", request_id: RID }]); });
   });
 
@@ -222,7 +224,7 @@ describe("Updates", () => {
     const rows = await list("Updates");
     fireEvent.click(within(rows).getByRole("button", { name: "Mute sender" }));
     expect(await screen.findByText("That item has no sender to make a rule for.")).toBeInTheDocument();
-    expect(await within(rows).findByText("Lunch on Friday?")).toBeInTheDocument();
+    expect(await within(main()).findByText("Lunch on Friday?")).toBeInTheDocument();
   });
 
   it("a review: Approve applies it, Reject drops it", async () => {
@@ -252,8 +254,8 @@ describe("Updates", () => {
 
 describe("Updates shows each thing once, and only what Core really told you (S09 fixes)", () => {
   it("a digested notification is not shown on its own, nor one still queued", async () => {
-    const digested = { ...NOTES[1], id: 20, title: "Folded into the digest", state: "digested" };
-    await open("/inbox/updates", core({ notifications: [NOTES[0], digested, NOTES[2]] }));
+    const digested = { ...BRIEF, id: 20, title: "Folded into the digest", state: "digested" };
+    await open("/inbox/updates", core({ notifications: [ALERT, digested, (NOTES[2] as Obj)] }));
     const rows = await list("Updates");
     expect(within(rows).getByText("Build broke")).toBeInTheDocument();
     expect(within(rows).queryByText("Folded into the digest")).toBeNull();
@@ -262,7 +264,7 @@ describe("Updates shows each thing once, and only what Core really told you (S09
   it("a notification about a review or an item that is listed is not shown twice", async () => {
     const aboutReview = { id: 30, agent: "exec", kind: "review", title: "Review a proposed memory", body: "", state: "sent", created: 9, sent_at: 9, payload: { proposal_id: 3 } };
     const aboutItem = { id: 31, agent: "exec", kind: "alert", title: "Dana wrote", body: "", state: "sent", created: 9, sent_at: 9, payload: { item_ids: [7] } };
-    await open("/inbox/updates", core({ notifications: [aboutReview, aboutItem, NOTES[0]], items: [ITEM], proposals: [REVIEW] }));
+    await open("/inbox/updates", core({ notifications: [aboutReview, aboutItem, ALERT], items: [ITEM], proposals: [REVIEW] }));
     const rows = await list("Updates");
     expect(within(rows).getByText("Likes oat milk")).toBeInTheDocument();
     expect(within(rows).getByText("Lunch on Friday?")).toBeInTheDocument();
@@ -295,7 +297,7 @@ describe("Updates shows each thing once, and only what Core really told you (S09
   });
 
   it("a notification opened and closed stays read (the cache says acked)", async () => {
-    await open("/inbox/updates", core({ notifications: [NOTES[0]] }));
+    await open("/inbox/updates", core({ notifications: [ALERT] }));
     const rows = await list("Updates");
     const btn = within(rows).getByRole("button", { name: /Build broke/ });
     const row = btn.closest("li") as HTMLElement;
@@ -313,7 +315,7 @@ describe("Updates shows each thing once, and only what Core really told you (S09
     await open("/inbox/updates", c);
     const rows = await list("Updates");
     fireEvent.click(within(rows).getByRole("button", { name: /^Later/ }));
-    expect(within(rows).queryByText("Lunch on Friday?")).toBeNull();
+    expect(within(main()).queryByText("Lunch on Friday?")).toBeNull();
     await act(async () => { await vi.advanceTimersByTimeAsync(7_000); });
     await waitFor(() => { expect(c.seen("proactive.items.act")).toHaveLength(1); });
     act(() => { c.emit("proactive.changed", { what: "items" }); });
@@ -337,7 +339,7 @@ describe("errors are said, not shown as empty (S09 fixes)", () => {
     const alert = await within(main()).findByRole("alert");
     expect(alert).toHaveTextContent("The notification store is unavailable.");
     expect(within(main()).queryByRole("heading", { name: "Nothing new" })).toBeNull();
-    c.handle("notify.list", () => ({ notifications: [NOTES[0]] }));
+    c.handle("notify.list", () => ({ notifications: [ALERT] }));
     fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
     expect(await within(main()).findByText("Build broke")).toBeInTheDocument();
   });
@@ -370,7 +372,7 @@ describe("errors are said, not shown as empty (S09 fixes)", () => {
 
 describe("empty and loading states (S09 fixes)", () => {
   it("a filter that matches nothing says so, with Show all", async () => {
-    await open("/inbox/updates", core({ notifications: [NOTES[0]] }));
+    await open("/inbox/updates", core({ notifications: [ALERT] }));
     await list("Updates");
     fireEvent.click(within(main()).getByRole("button", { name: "Reviews" }));
     expect(await within(main()).findByRole("heading", { name: "Nothing here" })).toBeInTheDocument();

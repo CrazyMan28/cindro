@@ -8,10 +8,12 @@ import { type DragEvent, useRef, useState } from "react";
 import { inbox as t, pages } from "../../copy/strings";
 import type { RecentCall } from "../../protocol/contractA/methods/inbox";
 import { useBotRows } from "../../services/bots";
-import { agoWords, canSend, type Capture, type ThreadRow, useBotName, useBotsById, useCalls, useCaptures, useThread, useThreads } from "../../services/inbox";
+import { agoWords, allLists, canSend, type Capture, type ThreadRow, useBotName, useBotsById, useCalls, useCaptures, useThread, useThreads } from "../../services/inbox";
 import { useShownAt } from "../../services/panel";
 import { useUrlLayer } from "../../shell/urlLayer";
 import { EmptyState } from "../../ui/EmptyState";
+import { ErrorState } from "../../ui/ErrorState";
+import { Skeleton } from "../../ui/Skeleton";
 import { Filters } from "./Filters";
 import { Row } from "./Row";
 import * as s from "./inbox.css";
@@ -178,15 +180,19 @@ function Captures({ now }: { now: number }) {
       onDragLeave={() => { setOver(false); }}
       onDrop={onDrop}
     >
-      <p className={s.hint}>{t.dropHint}</p>
       <input ref={input} type="file" multiple className={s.hiddenInput} aria-label={t.addCapture} tabIndex={-1} onChange={(e) => { take(e.target.files); e.target.value = ""; }} />
-      <div className={s.actions}>
-        <button type="button" className={s.chip} onClick={() => { input.current?.click(); }}>{t.addCapture}</button>
-      </div>
-      {view.rows.length > 0 && (
-        <ul className={s.list} aria-label={t.captures}>
-          {view.rows.map((c, i) => <CaptureItem key={c.id} c={c} view={view} now={now} index={i} />)}
-        </ul>
+      {view.rows.length === 0 ? (
+        <EmptyState title={t.capturesEmpty} body={t.dropHint} action={{ label: t.addCapture, onClick: () => { input.current?.click(); } }} />
+      ) : (
+        <>
+          <p className={s.hint}>{t.dropHint}</p>
+          <div className={s.actions}>
+            <button type="button" className={s.chip} onClick={() => { input.current?.click(); }}>{t.addCapture}</button>
+          </div>
+          <ul className={s.list} aria-label={t.captures}>
+            {view.rows.map((c, i) => <CaptureItem key={c.id} c={c} view={view} now={now} index={i} />)}
+          </ul>
+        </>
       )}
     </section>
   );
@@ -214,7 +220,23 @@ export function Messages() {
       </>
     );
   }
-  if (!threads.loaded || !calls.loaded) return filters;
+  const lists = pick === "calls" ? calls : pick === "messages" ? threads : allLists(threads, calls);
+  if (lists.error !== undefined) {
+    return (
+      <>
+        {filters}
+        <ErrorState what={pick === "calls" ? t.callsFailed : t.messagesFailed} why={lists.error} action={{ label: t.tryAgain, onClick: lists.retry }} />
+      </>
+    );
+  }
+  if (!lists.loaded) {
+    return (
+      <>
+        {filters}
+        <Skeleton loading onRetry={lists.retry}>{null}</Skeleton>
+      </>
+    );
+  }
   if (pick === "calls" && calls.recent.length === 0) {
     return (
       <>
