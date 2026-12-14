@@ -41,9 +41,11 @@ function OfflineNote({ updatedAt, retry }: { updatedAt: number; retry: () => voi
 /**
  * What Core said, or why there's nothing to say yet. A page that already holds what Core said
  * (`kept`) keeps showing it while offline or reconnecting, marked with its age, instead of
- * throwing it away; its controls that change Core check readiness themselves.
+ * throwing it away; its controls that change Core check readiness themselves. `offline` shows
+ * under the alert while Core is away: only what was saved from Core, labelled with its age
+ * (Home's Coming up).
  */
-export function Ready({ children, kept }: { children: ReactNode; kept?: { updatedAt: number } | undefined }) {
+export function Ready({ children, kept, offline }: { children: ReactNode; kept?: { updatedAt: number } | undefined; offline?: ReactNode }) {
   const readiness = useReadiness();
   const retry = useRetry();
   const navigate = useNavigate();
@@ -65,7 +67,12 @@ export function Ready({ children, kept }: { children: ReactNode; kept?: { update
     );
   }
   if (readiness === "offline") {
-    return <ErrorState what={errors.offline.what} why={errors.offline.why} action={{ label: errors.offline.fix, onClick: retry }} />;
+    return (
+      <>
+        <ErrorState what={errors.offline.what} why={errors.offline.why} action={{ label: errors.offline.fix, onClick: retry }} />
+        {offline}
+      </>
+    );
   }
   return (
     <Skeleton loading={readiness === "loading"} onRetry={retry}>

@@ -31,49 +31,71 @@ export const connect = {
   looking: "Looking for Cindro Core…",
   finding: "Looking on your tailnet…",
   pairing: (name: string) => `Pairing with ${name}…`,
+  where: "Where does Cindro Core run?",
   here: { title: "On this PC", hint: "Cindro Core runs on this computer." },
   remote: { title: "Another computer", hint: "Pair with Cindro Core over Tailscale." },
   found: "Pick your Cindro Core",
   unreachable: "Not answering",
+  offlineChip: "Offline",
+  addressTitle: "Type its address",
   address: "Address",
-  addressHint: "Its Tailscale name or IP, like cindro-core:8796.",
+  addressPlaceholder: "cindro-core:8796",
+  addressHint: "Its Tailscale name or IP. The port is 8796 unless you changed it.",
   next: "Next",
+  back: "Back",
   codeTitle: (name: string) => `Pair with ${name}`,
   codeHint: "On that computer, open Cindro and choose Add a device. Type the 6-digit code it shows.",
   code: "Pairing code",
   pair: "Pair",
   lendTitle: "What can bots use on this computer?",
-  lendHint: "You can change this any time in Devices.",
+  lendHint: "You can change this any time in the Cindro sheet, under Connected.",
   lend: {
-    files: { label: "Files", hint: "Read and write files you share with them." },
-    desktop: { label: "Desktop", hint: "See the screen and use the mouse and keys." },
-    claude: { label: "Claude Code", hint: "Run coding tasks with Claude Code here." },
+    files: { label: "Files", will: "This will: let bots read and write the files you share from this computer." },
+    desktop: { label: "An isolated desktop", will: "This will: give bots a separate desktop here, never your own screen." },
+    claude: { label: "Claude Code", will: "This will: let bots run coding tasks with Claude Code on this computer." },
   },
-  real: "Real-world actions",
+  real: "Your real screen",
   realAsk: "Ask me first",
   realNever: "Never",
+  realWill: { ask: "This will: ask you every time before a bot uses your real screen.", never: "This will: never let a bot use your real screen." },
   save: "Save",
-  saveFailed: "Couldn't save that. Try again.",
+  saveFailedWhat: "Not saved",
+  saveFailed: "Your choices weren't saved. Check the connection, then save again.",
+  notes: {
+    tailscale: "This version can't open Tailscale yet. Open or install it yourself, then choose Retry.",
+    install: "This version can't set Cindro Core up here yet. Install Cindro Core on this PC, then choose Retry.",
+  },
   actions: {
     retry: "Retry",
     open_tailscale: "Open Tailscale",
+    get_tailscale: "Get Tailscale",
     type_address: "Type the address",
     pair_again: "Pair again",
     use_local: "Use this PC",
+    another: "Another computer",
+    set_up_here: "Set up this PC",
   },
   errors: {
     none: { what: "No Cindro Core on your tailnet", why: "Check that cindro-core is on and signed in to the same Tailscale." },
     tailscale_missing: { what: "Tailscale isn't installed", why: "This app finds Cindro Core over Tailscale. Install it, sign in, then retry." },
     tailscale_signed_out: { what: "Tailscale is signed out", why: "Sign in to Tailscale, then retry." },
-    bad_address: { what: "That address doesn't look right", why: "Type a name or IP with an optional port, like cindro-core:8796." },
+    no_local: { what: "No Cindro Core on this PC", why: "It isn't running here, or isn't installed yet. Start it and retry, or pair with another computer." },
+    key_refused: { what: "Cindro Core didn't accept this app", why: "Its key on this PC changed or can't be read. Restart Cindro Core, then retry." },
+    bad_address: { what: "That address doesn't look right", why: "Type a name or IP, like" },
     bad_code: { what: "The code is 6 digits", why: "Type the 6 digits Cindro Core shows." },
     unreachable: (name: string) => ({ what: `Couldn't reach ${name}`, why: "Your code is kept. Check it's on, then retry." }),
-    refused: { what: "That code didn't work", why: "It may have expired. Get a new code on that computer." },
+    refused: (name: string) => ({ what: "That code didn't work", why: `It may have expired. Get a new code on ${name} and type it here.` }),
     identity: (name: string) => ({
       what: `This isn't the ${name} you paired with`,
       why: "Its identity changed, so this app won't connect until you pair again.",
     }),
-    failed: (code: string) => ({ what: "Pairing didn't finish", why: `Cindro Core said: ${code}.` }),
+    local: {
+      what: "This app couldn't pair",
+      unsupported: "Pairing needs the Cindro app for Windows, Linux or Android.",
+      keychain: "It couldn't reach this computer's key store. Unlock it, then retry.",
+      other: "Something went wrong on this computer. Try again.",
+    },
+    failed: { what: "Pairing didn't finish", why: "Cindro Core didn't take this pairing. Try again with a new code." },
   },
 } as const;
 
@@ -83,6 +105,9 @@ export const wake = {
   devicesOnline: (n: number) => `${String(n)} ${n === 1 ? "device" : "devices"} online`,
   needsYou: (n: number) => (n === 1 ? "1 thing needs you" : `${String(n)} things need you`),
   skipHint: "Press any key to skip",
+  skipHintTouch: "Tap to skip",
+  noCore: "No Cindro Core on this computer yet",
+  label: "Cindro is waking up",
 } as const;
 
 /** The bot's one-line activity (FEATURES P.activity-status-line). */
@@ -102,11 +127,23 @@ export const activity = {
 export const shell = {
   modeMinutesLeft: (label: string, n: number) => `${label} · ${String(n)} min left`,
   modeUntil: (label: string, time: string) => `${label} · until ${time}`,
+  /** The chip's short form (medium widths, the phone strip). */
+  modeMinutesShort: (label: string, n: number) => `${label} · ${String(n)}m`,
+  modeUntilShort: (label: string, time: string) => `${label} · ${time}`,
   modeChip: (text: string) => `Mode: ${text}`,
+  /** The popover's first line. */
+  modeUntilTitle: (label: string, time: string) => `${label} until ${time}`,
+  /** A mode a rule or a signal turned on, with no reason given: it isn't yours to end. */
+  modeAuto: "Cindro Core turned this on. It ends by itself.",
   modeEndNow: "End now",
+  modeEnded: (label: string) => `${label} ended`,
+  undo: "Undo",
   devices: "Devices",
   noDevices: "No other devices paired yet.",
+  devicesOpen: (online: number, total: number) => `Devices: ${String(online)} of ${String(total)} online`,
   deviceDot: (name: string, online: boolean) => `${name} · ${online ? "online" : "offline"}`,
+  /** Before the paired Core's name in the pill, for screen readers. */
+  connectedTo: "Connected to ",
   latencyUnder1: "<1 ms",
   latencyMs: (n: number) => `${String(n)} ms`,
   mainNav: "Main",
@@ -138,7 +175,8 @@ export const shell = {
   connect: "Connect",
   stopped: "Stopped everything",
   stopFailed: "Couldn't stop. Try again.",
-  side: { title: "Now", empty: "Live work and what each bot is doing show up here." },
+  /** The activity rail (S02): live work, what's next and the devices; on Home, the team and the devices. */
+  side: { title: "Now", team: "Team", pairPhone: "Pair your phone" },
   working: (n: number) => (n === 1 ? "1 task running" : `${String(n)} tasks running`),
   sheetTiles: {
     you: { title: "You", hint: "Name, voice, theme, quiet hours" },
@@ -150,10 +188,10 @@ export const shell = {
 
 /** How old a view restored from the saved cache is (PLAN F09). */
 export const freshness = {
-  justNow: "From just now",
-  minutes: (n: number) => `From ${String(n)} min ago`,
-  hours: (n: number) => `From ${String(n)} h ago`,
-  days: (n: number) => (n === 1 ? "From 1 day ago" : `From ${String(n)} days ago`),
+  justNow: "Updated just now",
+  minutes: (n: number) => `Updated ${String(n)} min ago`,
+  hours: (n: number) => `Updated ${String(n)} h ago`,
+  days: (n: number) => (n === 1 ? "Updated 1 day ago" : `Updated ${String(n)} days ago`),
   /** Offline over a view loaded before (Ready `kept`): what it is and how old. */
   offline: (age: string) => `Offline · ${age}`,
 } as const;
@@ -166,9 +204,53 @@ export const pages = {
   home: {
     title: "Today",
     lede: "What needs you, what's happening and what's next.",
-    needsYou: { title: "Needs you", empty: "Nothing needs you right now." },
+    needsYou: {
+      title: "Needs you",
+      empty: "Nothing needs you right now.",
+      handled: "See what was handled",
+      /** A resolved ask, a moment before it goes (MOTION §3.8). */
+      handledNow: "Handled",
+      /** Offline: what was waiting when Core went away (UI 14). */
+      wereWaiting: (n: number) =>
+        n === 1 ? "1 thing was waiting when cindro-core went away" : `${String(n)} things were waiting when cindro-core went away`,
+    },
     happening: { title: "Happening now", empty: "No work running." },
-    comingUp: { title: "Coming up", empty: "Routines, reminders and briefings show here." },
+    comingUp: {
+      title: "Coming up",
+      empty: "Routines, reminders and briefings show here.",
+      failed: "Couldn't read what's coming up",
+      failedWhy: "cindro-core didn't answer the question.",
+      setUp: "Set up a routine",
+      /** What the Ask layer opens with for "Set up a routine". */
+      setUpDraft: "Every weekday at 7:30, brief me on my day",
+    },
+    briefing: { title: "Briefing", open: "Open" },
+    /** The header (plan 4, UI 21). */
+    morning: "Good morning",
+    afternoon: "Good afternoon",
+    evening: "Good evening",
+    openBot: (name: string) => `Open ${name}`,
+    running: (n: number) => (n === 1 ? "1 task running" : `${String(n)} tasks running`),
+    next: (name: string, when: string) => `Next: ${name} ${when}`,
+    allQuiet: "All quiet. Nothing needs you.",
+    /** A Needs you row's second line: who asks, how long ago, when it runs out. */
+    justNow: "just now",
+    minAgo: (n: number) => `${String(n)} min ago`,
+    hoursAgo: (n: number) => `${String(n)} h ago`,
+    daysAgo: (n: number) => (n === 1 ? "1 day ago" : `${String(n)} days ago`),
+    expiresIn: (when: string) => `expires ${when}`,
+    forTime: (mins: number) => (mins < 60 ? `for ${String(mins)} min` : `for ${String(Math.floor(mins / 60))} h ${String(mins % 60)} min`),
+    problemKind: "Needs fixing",
+    reviewKind: "For your review",
+    fix: "Fix",
+    review: "Review",
+    signIn: (name: string) => `Your ${name} sign-in needs fixing`,
+    remember: (text: string) => `Remember \u201c${text}\u201d?`,
+    addSkill: (name: string) => `Add the skill \u201c${name}\u201d?`,
+    addEvent: (name: string) => `Add \u201c${name}\u201d to your calendar?`,
+    suggestion: "A suggestion waits for your review",
+    /** Coming up kinds: Core's briefing, recap and prep rows; everything else is a routine. */
+    kinds: { briefing: "Briefing", recap: "Recap", prep: "Prep", routine: "Routine" },
     /** Countdowns (S02). */
     soon: "in under a minute",
     inMin: (n: number) => `in ${String(n)} min`,
@@ -178,6 +260,8 @@ export const pages = {
     approvalKind: "Needs your OK",
     questionKind: "Asks you",
     waitingFor: "Waiting for you",
+    /** Sign-in names (auth.health keys) in plain words. */
+    signIns: { codex: "ChatGPT", claude: "Claude", server_claude: "Claude", gemini: "Gemini" } as Record<string, string>,
     waiting: (n: number) => (n === 1 ? "1 thing needs you" : `${String(n)} things need you`),
   },
   team: {

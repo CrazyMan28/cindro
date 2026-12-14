@@ -95,7 +95,7 @@ function Team({ bots }: { bots: BotsQuery }) {
   const facesFailure = pins.failure?.origin === "faces" ? pins.failure : undefined;
   return (
     <LayoutGroup>
-      <AnimatePresence mode="popLayout" initial={false}>
+      <AnimatePresence mode="wait" initial={false}>
         {pins.loadFailed ? (
           <Shift key="pins-failed">
             <p role="alert" className={s.alert}>
