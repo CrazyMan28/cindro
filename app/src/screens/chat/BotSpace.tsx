@@ -1,10 +1,11 @@
 /**
  * A bot's chat (S04, DESIGN §6.5): `/team/$botId` is its one chat, `/team/$botId/s/$sessionId`
- * any other. The header has the face, the live line, the model chip, Simple/Detailed and Stop;
- * the executive's chat has the Today strip; the thread fills the rest. The composer is S05.
+ * any other. The header has the face, the live line, the model chip and Simple/Detailed;
+ * the executive's chat has the Today strip; the thread fills the rest, and the composer (S05,
+ * with this chat's Stop beside Send) sits under it.
  */
 import { useParams } from "@tanstack/react-router";
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import { pages } from "../../copy/strings";
 import { tokens } from "../../design/tokens";
 import { Face } from "../../face/Face";
@@ -17,13 +18,14 @@ import {
   useChatSession,
   useDetail,
   useSaveFile,
-  useSendText,
   useSession,
   useStopTurn,
   useThreadFeed,
 } from "../../services/chat";
+import { useBubbles, useSendMessage } from "../../services/composer";
 import { useConnection, useReadiness } from "../../services/services";
 import * as s from "./chat.css";
+import { Composer } from "./Composer";
 import { ModelChip } from "./ModelChip";
 import { Thread } from "./Thread";
 import { runningModel, threadItems } from "./thread";
@@ -47,7 +49,6 @@ function Space({ botId, sessionId }: { botId: string; sessionId: string | undefi
   const feed = useThreadFeed(sid);
   const [detail, setDetail] = useDetail("chat");
   const stop = useStopTurn(sid);
-  const send = useSendText(sid);
   const save = useSaveFile(sid);
   const caughtUp = useCaughtUp(sid);
   const activity = useBotActivity(botId, sid);
@@ -56,16 +57,11 @@ function Space({ botId, sessionId }: { botId: string; sessionId: string | undefi
   const items = useMemo(() => threadItems(rows, { detail }), [rows, detail]);
   const model = runningModel(rows, session?.model);
 
-  // A reply chip shows as your bubble until Core echoes it back.
-  const [pending, setPending] = useState<{ text: string; after: number } | undefined>(undefined);
-  const echoed = pending !== undefined && rows.some((r) => r.seq > pending.after && r.ev.kind === "message" && r.ev.role === "user");
-  const shownPending = pending && !echoed ? pending.text : undefined;
-  const reply = (text: string) => {
-    setPending({ text, after: rows.at(-1)?.seq ?? -1 });
-    send(text);
-  };
-
   const working = session?.working === true;
+  const lastSeq = rows.at(-1)?.seq ?? -1;
+  // What you sent (a reply chip or the composer) shows as your bubble until Core echoes it back.
+  const pending = useBubbles(sid, rows);
+  const reply = useSendMessage(sid, lastSeq, working);
   const faceState = clientFaceState(working ? "working" : (row?.faceState ?? "idle"), { offline: state !== "connected" });
   const isExec = row?.kind === "executive";
   const t = pages.chat;
@@ -89,7 +85,6 @@ function Space({ botId, sessionId }: { botId: string; sessionId: string | undefi
             <span className={s.track}><span className={s.knob} /></span>
             {t.detailed}
           </button>
-          {working && <button type="button" className={s.stop} onClick={stop}>{t.stop}</button>}
         </div>
       </header>
       {isExec && <TodayStrip />}
@@ -101,14 +96,15 @@ function Space({ botId, sessionId }: { botId: string; sessionId: string | undefi
         working={working}
         streaming={session?.streaming ?? ""}
         offers={session?.offers ?? []}
-        pending={shownPending}
+        pending={pending}
         hasOlder={session?.hasOlder === true}
         loadingOlder={feed.loadingOlder}
         onLoadOlder={feed.loadOlder}
-        onReply={reply}
+        onReply={(text) => { reply(text); }}
         onSave={(o) => { save(o.file_id, o.name); }}
         caughtUp={caughtUp}
       />
+      <Composer sid={sid} botId={botId} name={name} working={working} model={model.model} lastSeq={lastSeq} stop={stop} />
     </div>
   );
 }

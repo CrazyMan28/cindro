@@ -54,9 +54,12 @@ const keyName = (k: string) => k.toLowerCase().replace(/-/g, "_");
 const PROVIDER_KEY = /\b(?:sk-(?:ant-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{30,})/g;
 /** A base64 run long enough to be a blob (an image, a key), not an id. */
 const B64_RUN = /[A-Za-z0-9+/_-]{120,}={0,2}/g;
-/** Real model ids (Core's config, handoff notes, model lists). `mock-model` is not one. */
+/**
+ * Real model ids (Core's config, handoff notes, model lists), and the bare family aliases a CLI
+ * resolves itself (Core's capability list names them as ids). `mock-model` is not one.
+ */
 export const MODEL_ID =
-  /\b(?:claude-(?:opus|sonnet|haiku|fable|instant|\d)(?:[\w.:-]*\w)?|gpt-\d(?:[\w.:-]*\w)?|o\d(?:-mini|-pro)?(?![\w.-])|gemini-\d(?:[\w.:-]*\w)?|mistral-[a-z](?:[\w.:-]*\w)?|grok-\d(?:[\w.:-]*\w)?|deepseek-(?:[\w.:-]*\w)|qwen\d(?:[\w.:-]*\w)?)/gi;
+  /\b(?:(?:opus|sonnet|haiku|fable)(?![\w.-])|claude-(?:opus|sonnet|haiku|fable|instant|\d)(?:[\w.:-]*\w)?|gpt-\d(?:[\w.:-]*\w)?|o\d(?:-mini|-pro)?(?![\w.-])|gemini-\d(?:[\w.:-]*\w)?|mistral-[a-z](?:[\w.:-]*\w)?|grok-\d(?:[\w.:-]*\w)?|deepseek-(?:[\w.:-]*\w)|qwen\d(?:[\w.:-]*\w)?)/gi;
 
 type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
 

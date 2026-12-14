@@ -2,6 +2,7 @@ import { motion as m } from "motion/react";
 import { pages } from "../../copy/strings";
 import { CopyButton } from "../../ui/CopyButton";
 import * as s from "./chat.css";
+import type { Bubble } from "../../services/composer";
 import type { MessageItem } from "./thread";
 
 /** One message: the bubble, Copy (always the full text) and the cap notice past 12k. */
@@ -26,11 +27,25 @@ export function StreamingBubble({ text, botName }: { text: string; botName: stri
   );
 }
 
-/** A reply chip on its way: it morphs from the chip into the user's bubble (shared layoutId). */
-export function PendingBubble({ text }: { text: string }) {
+/**
+ * Your message on its way (S05): the outbox's state under the bubble until Core echoes it. A
+ * reply chip morphs into it (shared layoutId).
+ */
+export function PendingBubble({ bubble }: { bubble: Bubble }) {
+  const t = pages.chat.bubble;
+  const note = bubble.status === "failed" ? t.failed(bubble.why ?? "") : bubble.status === "waiting" ? t.waiting : bubble.status === "queued" ? t.queued : t.sending;
   return (
-    <article className={s.msg} data-role="user" aria-label={pages.chat.you} aria-busy="true">
-      <m.div layoutId={`reply:${text}`} className={s.bubble}>{text}</m.div>
+    <article className={s.msg} data-role="user" data-status={bubble.status} aria-label={pages.chat.you} aria-busy={bubble.status !== "failed"}>
+      <m.div layoutId={`reply:${bubble.text}`} className={s.bubble} data-pending={bubble.status}>{bubble.text}</m.div>
+      <div className={s.msgFoot}>
+        <span className={bubble.status === "failed" ? s.noteBad : s.note} role={bubble.status === "failed" ? "alert" : undefined}>{note}</span>
+        {bubble.status === "failed" && (
+          <>
+            <button type="button" className={s.linkButton} onClick={bubble.retry}>{t.retry}</button>
+            <button type="button" className={s.linkButton} onClick={bubble.remove}>{t.delete}</button>
+          </>
+        )}
+      </div>
     </article>
   );
 }

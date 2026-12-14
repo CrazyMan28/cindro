@@ -38,6 +38,10 @@ const DECIDED: Record<Root, boolean> = {
   phone: true,
   manifest: true,
   tui: true,
+  // The / menu's lists (S05): fine to show from the last visit while Core answers.
+  commands: true,
+  skills: true,
+  agentDefs: true,
   auth: false,
   // Live subagents: a saved list would claim work Core hasn't confirmed (X9).
   agents: false,
@@ -46,6 +50,8 @@ const DECIDED: Record<Root, boolean> = {
   history: false,
   // Image bytes: memory only.
   attachment: false,
+  // Plan mode (S05): the pill must show what Core says now, not what it said last time.
+  plan: false,
 };
 const roots = (keep: boolean) => new Set(Object.entries(DECIDED).filter(([, v]) => v === keep).map(([k]) => k));
 /** The query key roots that are saved. Anything else stays in memory. */

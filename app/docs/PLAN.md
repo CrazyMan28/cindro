@@ -427,6 +427,25 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
   - **Intent ghost chips:** `src/copy/intents.ts` is a fixed local table, never the model. It matches phrases in the field to an app place (for example "open my inbox" → Inbox, "pair my phone"/"set up my phone" → the Cindro sheet's Connected tile). One chip shows above the composer. Tab (with the caret at the end) or a tap opens it and keeps the draft. S11 and S06 add their card intents to the same table.
   - **Haptics hook:** `services/haptics.ts` `haptic("send" | "stop")`. It does nothing on web and desktop; A-units wire it on Android.
   - **Not in S05:** the paste guard (a key pasted into the field becomes a vault card; setup S3/V7); the mic and dictation (N05, L05); approving from `/y` and `/n` (S06); the StatusLine above the composer (S07).
+- **Outcome (2026-12-14):**
+  - Built as the build notes say: `Composer.tsx`, `SlashMenu.tsx` and `AttachmentChips.tsx`, with the hooks in `services/composer.ts`. The methods are typed in `protocol/contractA/methods/composer.ts`. BotSpace renders the composer under the thread; the header's Stop is gone.
+  - **No `QueueChip.tsx`:** the queued state is the "Will send after this step" note on the pending bubble (`Message.tsx` `PendingBubble`), with the other outbox states.
+  - **Reply chips and the composer share one send path** (`useSendMessage`); bubbles come from `useBubbles(sid, rows)`, which reads the outbox and the connection.
+  - **Intent chip:** opening a place keeps the draft. Tab opens it only with the caret at the end, so Tab mid-edit still leaves the field. `IntentChip` shows a label's leading ↵ once.
+  - **IME:** `slash.ts` `isImeEnter` reads `isComposing`, `key === "Process"`, and keyCode 229 (read by name, since keyCode is deprecated but is the only signal right after composition ends).
+  - **Haptics:** `haptic()` calls `navigator.vibrate` where the webview has it (Android), a no-op elsewhere; the A units may swap in the native plugin.
+  - **Glossary:** "Co-worker" is an allowed phrase (`glossary.json`, DESIGN §9); "worker" alone still fails. The safety intent's phrase is "stop settings" (the glossary bans "emergency stop").
+  - **Cassette:** `app-chat-turn.json` was re-recorded, because the composer's reads (`ui.manifest.get`, `command.list`, `skills.list`, `agents.list`, `model.list`, `models.capabilities`, `plan.status`) are now part of the chat's connect. The recorder now also scrubs bare model aliases (`opus`, `sonnet`, `haiku`, `fable`), which Core's capability list names as ids (test in `cassettes.test.ts`).
+  - **Checks:**
+
+    | Check | Result |
+    |---|---|
+    | lint, typecheck, tokens:check | clean |
+    | unit | 118 files, 1631 passed |
+    | e2e | 52 passed |
+    | visual | 20 passed |
+    | live | 11 passed (chat.live 6, incl. queued-after-turn, Plan on Core, image to the brain) |
+    | contract (turn suite excluded) | 9 files, 39 passed |
 
 **S06 Card registry, approvals and questions**
 - Features: A.approvals-actions, P.approval-fingerprint (UI), P.question-cards, N.approvals-and-questions, C.signed-approvals (UI), C.jobs-questions-coding (questions), P.setup-card-kinds (registry), X5 (inline fix).

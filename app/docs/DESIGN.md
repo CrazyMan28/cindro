@@ -567,6 +567,7 @@ The table lives in `app/src/copy/glossary.json`, the one source read by `src/cop
 - **browser profile** (and plural): Chrome's own word, in Vault under More.
 - **home-screen widget** (and plural, "home screen widget" too): Android's own word for launcher widgets.
 - **Grant … access** ("Grant access", "Grant microphone access", up to three words between): Android permission flows.
+- **Co-worker** (and plural): the chat mode where a bot works on its own desktop (§6.5 mode pill). "worker" on its own fails.
 
 **What the lint checks.** In `src/copy/`: every string value (not keys, imports, types, `z.literal(…)` arguments, `switch` cases or lookups by key). In `.tsx` under `src/`: JSX text; strings inside JSX expressions (`{"…"}`, `{ok && "…"}`, template literals, both sides of a ternary); the visible props (`title`, `label`, `aria-label`, `aria-description`, `placeholder`, `alt`, `footnote`, `tooltip`, `description`, and the `src/ui` text props `what`, `why`, `body`, `effect`, `panel`, `parts`); and the text keys of object literals (`label`, `title`, `what`, `why`, `body`, `effect`, …), which covers `action={{ label }}` and `steps={[{ label }]}`. It reports every banned word in a string, not only the first.
 

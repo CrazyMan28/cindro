@@ -83,7 +83,7 @@ function core(opts: CoreOpts = {}) {
   c.handle("skills.list", () => ({ skills: [{ name: "internal_docs", description: "What Cindro can do" }] }));
   c.handle("skills.invoke", (p) => ({ message: `[skill ${String(p.name)}] ${String(p.args)}` }));
   c.handle("agents.list", () => ({ agents: [{ name: "researcher", description: "Digs into a topic" }] }));
-  c.handle("agents.dispatch", () => ({ ok: true }));
+  c.handle("agents.dispatch", () => ({ session_id: "s_ag1" }));
   c.handle("plan.status", () => plan);
   c.handle("plan.enter", () => { plan = { restricted: true, source: "self" }; return {}; });
   c.handle("plan.exit", () => { plan = { restricted: false, source: "" }; return {}; });
@@ -155,6 +155,7 @@ describe("Composer (S05)", () => {
     const { c } = open("/team/forge", core({ events: running, state: "running" }));
     await field();
     const queue = await screen.findByRole("button", { name: "Queue" });
+    expect(sendBtn()).toBe(queue);
     const stop = screen.getByRole("button", { name: "Stop", exact: true } as never);
     expect(queue.parentElement).toBe(stop.parentElement);
     const busyClass = queue.className;
@@ -435,6 +436,21 @@ describe("Intent ghost chips (S05)", () => {
     expect(chip).toBeInTheDocument();
     fireEvent.keyDown(f, { key: "Tab" });
     await waitFor(() => { expect(history.location.pathname).toBe("/inbox"); });
+  });
+
+  it("keeps the draft after opening the place, and Tab mid-edit just leaves the field", async () => {
+    const { history } = open("/team/forge");
+    const f = await field();
+    type(f, "open my inbox please");
+    await screen.findByRole("button", { name: "↵ Open Inbox" });
+    (f as HTMLTextAreaElement).setSelectionRange(3, 3);
+    fireEvent.keyDown(f, { key: "Tab" });
+    await act(async () => { await Promise.resolve(); });
+    expect(history.location.pathname).toBe("/team/forge");
+    fireEvent.click(screen.getByRole("button", { name: "↵ Open Inbox" }));
+    await waitFor(() => { expect(history.location.pathname).toBe("/inbox"); });
+    act(() => { history.push("/team/forge"); });
+    expect(await field()).toHaveValue("open my inbox please");
   });
 
   it("shows no chip for ordinary text", async () => {

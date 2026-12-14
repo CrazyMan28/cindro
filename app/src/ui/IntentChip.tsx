@@ -16,7 +16,7 @@ export function IntentChip({ label, onOpen }: { label: string; onOpen: () => voi
       }}
     >
       <span aria-hidden="true">↵</span>
-      <span aria-hidden="true">{label}</span>
+      <span aria-hidden="true">{label.replace(/^↵\s*/, "")}</span>
     </button>
   );
 }

@@ -132,6 +132,21 @@ describe("cassette redaction", () => {
     expect(out.result).toMatchObject({ sort_key: "b-001", public_key: "pk-abc" });
   });
 
+  it("maps a bare model alias (a family name a CLI resolves itself) to a stand-in too", () => {
+    // Core's capability list names aliases as ids; "opus" and friends must not reach a cassette.
+    const frame = JSON.stringify({
+      v: 1,
+      id: 4,
+      ok: true,
+      result: { models: [{ id: "opus", provider: "x" }, { id: "sonnet" }, { id: "haiku" }, { id: "fable" }], note: "pick opus or sonnet" },
+    });
+    const out = redactFrame(frame, []);
+    expect(out).not.toMatch(/\b(opus|sonnet|haiku|fable)\b/i);
+    const r = JSON.parse(out) as { result: { models: { id: string }[]; note: string } };
+    expect(new Set(r.result.models.map((m) => m.id)).size).toBe(4);
+    expect(r.result.note).toBe(`pick ${r.result.models[0]?.id ?? ""} or ${r.result.models[1]?.id ?? ""}`);
+  });
+
   it("maps each real model id to its own stable stand-in, in id fields and in free text alike", () => {
     // Made-up ids in the shape of Core's model lists (no real model is named here).
     const frame = JSON.stringify({

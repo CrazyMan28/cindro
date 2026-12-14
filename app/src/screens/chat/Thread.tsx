@@ -6,6 +6,7 @@ import { FileOfferCard } from "../../cards/FileOfferCard";
 import { pages } from "../../copy/strings";
 import { useVirtualList } from "../../services/virtualList";
 import { tokens } from "../../design/tokens";
+import type { Bubble } from "../../services/composer";
 import type { FileOffer } from "../../store/ingest";
 import * as s from "./chat.css";
 import { Message, PendingBubble, StreamingBubble } from "./Message";
@@ -16,7 +17,7 @@ import { type Item, restoreAnchor } from "./thread";
 type Entry =
   | { kind: "item"; key: string; item: Item }
   | { kind: "offer"; key: string; offer: FileOffer }
-  | { kind: "pending"; key: string; text: string }
+  | { kind: "pending"; key: string; bubble: Bubble }
   | { kind: "streaming"; key: string; text: string };
 
 export interface ThreadProps {
@@ -28,7 +29,8 @@ export interface ThreadProps {
   working: boolean;
   streaming: string;
   offers: readonly FileOffer[];
-  pending: string | undefined;
+  /** What you sent that Core hasn't echoed yet (S05: from the outbox). */
+  pending: readonly Bubble[];
   hasOlder: boolean;
   loadingOlder: boolean;
   onLoadOlder: () => void;
@@ -48,7 +50,7 @@ export function Thread(p: ThreadProps) {
     const out: Entry[] = [];
     for (const item of p.items) out.push({ kind: "item", key: item.key, item });
     for (const offer of p.offers) out.push({ kind: "offer", key: `o${offer.file_id}`, offer });
-    if (p.pending !== undefined) out.push({ kind: "pending", key: "pending", text: p.pending });
+    for (const b of p.pending) out.push({ kind: "pending", key: `pending:${b.key}`, bubble: b });
     if (p.streaming) out.push({ kind: "streaming", key: "streaming", text: p.streaming });
     return out;
   }, [p.items, p.offers, p.pending, p.streaming]);
@@ -108,7 +110,7 @@ export function Thread(p: ThreadProps) {
       case "offer":
         return <FileOfferCard name={e.offer.name} size={e.offer.size} onSave={() => { p.onSave(e.offer); }} />;
       case "pending":
-        return <PendingBubble text={e.text} />;
+        return <PendingBubble bubble={e.bubble} />;
       case "streaming":
         return <StreamingBubble text={e.text} botName={p.botName} />;
       case "item":
@@ -157,7 +159,7 @@ function ItemView({ item, botName, sessionId, working, pending, onReply }: Threa
       return (
         <>
           <Message item={item} botName={botName} />
-          {item.chips.length > 0 && pending === undefined && <ReplyChips chips={item.chips} onPick={onReply} />}
+          {item.chips.length > 0 && pending.length === 0 && <ReplyChips chips={item.chips} onPick={onReply} />}
         </>
       );
     case "thinking":
