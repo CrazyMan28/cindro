@@ -372,6 +372,33 @@ describe("security slice (X5)", () => {
     expect(run([e(ev.security_applied)], allowed).security.ap_sec?.state).toBe("applied");
   });
 
+  // S12 review (B2, M1): the wait remembers which switches it changes, so the sheet finds it again
+  // after a remount, and Core reading the wanted value can settle it. Only true/false values are
+  // kept: a patch may also hold secrets (api_keys), which never reach the store.
+  it("a settings.set wait keeps the switches it changes, and nothing else", () => {
+    const params = { patch: { let_jarvis_use_computer: true, api_keys: { openai: "sk-secret" }, user_name: "Ana" } };
+    const s = ingest(emptyState(), rpc("settings.set", params, ev.authority_result));
+    expect(s.security.ap_sec?.patch).toEqual({ let_jarvis_use_computer: true });
+    expect(JSON.stringify(s.security)).not.toContain("sk-secret");
+    expect(ingest(emptyState(), rpc("settings.set", { patch: {} }, ev.authority_result)).security.ap_sec?.patch).toBeUndefined();
+  });
+
+  // approval.status (admin and client only) says how a held change ended after a missed event.
+  it.each([
+    [{ ok: true, error: "" }, { state: "applied" }],
+    [{ ok: false, error: "The security configuration or requesting device changed." }, { state: "failed", error: "The security configuration or requesting device changed." }],
+  ] as const)("approval.status with Core's action result settles the wait (%o)", (actionResult, want) => {
+    const pending = ingest(emptyState(), rpc("settings.set", { patch: { let_jarvis_use_computer: true } }, ev.authority_result));
+    const out = ingest(pending, rpc("approval.status", { approval_id: "ap_sec" }, { approval_id: "ap_sec", state: "allow", action_state: "completed", action_result: { approval_id: "ap_sec", method: "settings.set", ...actionResult } }));
+    expect(out.security.ap_sec).toMatchObject(want);
+  });
+
+  it("approval.status of an allow with no result yet keeps waiting", () => {
+    const pending = ingest(emptyState(), rpc("settings.set", { patch: { let_jarvis_use_computer: true } }, ev.authority_result));
+    const out = ingest(pending, rpc("approval.status", { approval_id: "ap_sec" }, { approval_id: "ap_sec", state: "allow", action_state: "approved" }));
+    expect(out.security.ap_sec?.state).toBe("awaiting");
+  });
+
   // Core announces the approval (registerAsk) before it answers the RPC, so either order works.
   it.each([["event first", true], ["result first", false]] as const)("a wait runs out at its approval's expiry (%s)", (_name, eventFirst) => {
     const ask: Input = e({ event: "approval.requested", data: { ...ev.approval_requested.data, approval_id: "ap_sec", session_id: "", kind: "security-configuration", created_at: 1_000, expires_at: 301_000 } }, 50_000);

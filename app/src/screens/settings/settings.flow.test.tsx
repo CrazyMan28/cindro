@@ -6,7 +6,8 @@
  */
 import { createMemoryHistory } from "@tanstack/react-router";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { StrictMode } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../../app";
 import type { LinkRole } from "../../protocol/contractA/errors";
 import { FakeCore, FakeLink } from "../../protocol/link/FakeLink";
@@ -43,7 +44,7 @@ function setWidth(w: number) {
   window.dispatchEvent(new Event("resize"));
 }
 
-function open(path: string, c: FakeCore, role: LinkRole = "admin", width = 1280) {
+function open(path: string, c: FakeCore, role: LinkRole = "admin", width = 1280, strict = false) {
   setWidth(width);
   class RoleLink extends FakeLink {
     override get role(): LinkRole {
@@ -52,13 +53,16 @@ function open(path: string, c: FakeCore, role: LinkRole = "admin", width = 1280)
   }
   const link = new RoleLink(c, { outbox: memoryStore() });
   const history = createMemoryHistory({ initialEntries: [path] });
-  render(<App link={link} history={history} />);
+  render(strict ? <StrictMode><App link={link} history={history} /></StrictMode> : <App link={link} history={history} />);
   return { history, link };
 }
 
 const sheet = () => screen.findByRole("dialog", { name: "Cindro" });
 
-afterEach(() => { setWidth(1024); });
+afterEach(() => {
+  setWidth(1024);
+  vi.useRealTimers();
+});
 
 describe("the four tiles", () => {
   it("carry live summaries from Core, never made-up values", async () => {
@@ -68,7 +72,7 @@ describe("the four tiles", () => {
     await waitFor(() => { expect(within(d).getByRole("button", { name: /^You/ })).toHaveAccessibleName(/Nova/); });
     expect(within(d).getByRole("button", { name: /^You/ })).toHaveAccessibleName(/1 to set up/);
     expect(within(d).getByRole("button", { name: /^Connected/ })).toHaveAccessibleName(/1 to set up/);
-    await waitFor(() => { expect(within(d).getByRole("button", { name: /^Safety/ })).toHaveAccessibleName(/Can't use this PC/); });
+    await waitFor(() => { expect(within(d).getByRole("button", { name: /^Safety/ })).toHaveAccessibleName(/Can't use this computer/); });
     await waitFor(() => { expect(within(d).getByRole("button", { name: /^About/ })).toHaveAccessibleName(/Core 1\.4\.2/); });
   });
 
@@ -174,16 +178,22 @@ describe("host-only rows (X8)", () => {
 
 describe("the computer toggle (X5)", () => {
   const AWAIT = { needs_approval: true, pending_approval: true, applied: false, state: "awaiting_authorization", approval_id: "sec_1" };
+  const SWITCH = "Let Cindro use this computer";
 
-  it("waits for your fingerprint, then lands on when Core applies it", async () => {
+  async function safetyPanel() {
+    const safety = await within(await sheet()).findByRole("region", { name: "Safety" });
+    const sw = await within(safety).findByRole("switch", { name: SWITCH });
+    return { safety, sw };
+  }
+
+  it("waits for your phone, then lands on when Core applies it", async () => {
     const t = core({ set: () => AWAIT });
     open("/home?sheet=safety", t.c);
-    const safety = await within(await sheet()).findByRole("region", { name: "Safety" });
-    const sw = await within(safety).findByRole("switch", { name: "Let Cindro use this computer" });
+    const { safety, sw } = await safetyPanel();
     await waitFor(() => { expect(sw).toHaveAttribute("aria-checked", "false"); });
     fireEvent.click(sw);
     await waitFor(() => { expect(sw).toHaveAttribute("aria-busy", "true"); });
-    expect(within(safety).getByText("Waiting for your fingerprint")).toBeInTheDocument();
+    expect(within(safety).getByText("Waiting for your phone")).toBeInTheDocument();
     expect(t.c.seen("settings.set")[0]).toEqual({ patch: { let_jarvis_use_computer: true } });
     t.turnOn();
     act(() => { t.c.emit("security.configuration_applied", { approval_id: "sec_1", ok: true, method: "settings.set" }); });
@@ -191,37 +201,219 @@ describe("the computer toggle (X5)", () => {
     expect(sw).not.toHaveAttribute("aria-busy");
   });
 
-  it("a deny lands it back off with Core's words", async () => {
+  it("on a phone it waits for your fingerprint", async () => {
+    const t = core({ set: () => AWAIT });
+    open("/home?sheet=safety", t.c, "phone");
+    const { safety, sw } = await safetyPanel();
+    await waitFor(() => { expect(sw).toHaveAttribute("aria-checked", "false"); });
+    fireEvent.click(sw);
+    expect(await within(safety).findByText("Waiting for your fingerprint")).toBeInTheDocument();
+  });
+
+  it("the Safety tile says it is waiting too", async () => {
     const t = core({ set: () => AWAIT });
     open("/home?sheet=safety", t.c);
-    const safety = await within(await sheet()).findByRole("region", { name: "Safety" });
-    const sw = await within(safety).findByRole("switch", { name: "Let Cindro use this computer" });
+    const d = await sheet();
+    const { sw } = await safetyPanel();
+    await waitFor(() => { expect(sw).toHaveAttribute("aria-checked", "false"); });
+    fireEvent.click(sw);
+    await waitFor(() => { expect(within(d).getByRole("button", { name: /^Safety/ })).toHaveAccessibleName(/Waiting for your OK/); });
+  });
+
+  it("a deny lands it back off with plain words, not as a failure", async () => {
+    const t = core({ set: () => AWAIT });
+    open("/home?sheet=safety", t.c);
+    const { safety, sw } = await safetyPanel();
+    await waitFor(() => { expect(sw).toHaveAttribute("aria-checked", "false"); });
     fireEvent.click(sw);
     await waitFor(() => { expect(sw).toHaveAttribute("aria-busy", "true"); });
     act(() => { t.c.emit("approval.resolved", { approval_id: "sec_1", decision: "deny" }); });
     await waitFor(() => { expect(sw).toHaveAttribute("aria-checked", "false"); });
     expect(sw).not.toHaveAttribute("aria-busy");
-    expect(within(safety).getByRole("status")).toHaveTextContent(/didn't turn on/);
+    const note = within(safety).getByRole("status");
+    expect(note).toHaveTextContent("It didn't turn on.");
+    expect(note).toHaveTextContent("You said no.");
+    expect(note).toHaveAttribute("data-tone", "quiet");
   });
 
-  it("with no independent approver it shows the fix in place", async () => {
-    const t = core({ set: () => ({ error: { code: "independent_authorization_required", message: "Set a recovery PIN or enroll your phone before enabling computer use." } }) });
+  it("a wait that runs out lands it back off, and offers to ask again", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: 5_000_000 });
+    const t = core({ set: () => AWAIT });
     open("/home?sheet=safety", t.c);
-    const safety = await within(await sheet()).findByRole("region", { name: "Safety" });
-    fireEvent.click(await within(safety).findByRole("switch", { name: "Let Cindro use this computer" }));
-    expect(await within(safety).findByText(/Set a recovery PIN first/)).toBeInTheDocument();
-    expect(within(safety).getByRole("switch", { name: "Let Cindro use this computer" })).toHaveAttribute("aria-checked", "false");
+    const { safety, sw } = await safetyPanel();
+    await waitFor(() => { expect(sw).toHaveAttribute("aria-checked", "false"); });
+    fireEvent.click(sw);
+    act(() => { t.c.emit("approval.requested", { approval_id: "sec_1", session_id: "", kind: "security-configuration", question: "Confirm a change to Security & Permissions", options: ["Allow", "Deny"], created_at: 1_000, expires_at: 301_000 }); });
+    await waitFor(() => { expect(sw).toHaveAttribute("aria-busy", "true"); });
+    vi.setSystemTime(5_000_000 + 300_500);
+    await waitFor(() => { expect(sw).not.toHaveAttribute("aria-busy"); });
+    expect(sw).toHaveAttribute("aria-checked", "false");
+    expect(within(safety).getByRole("status")).toHaveTextContent("The ask ran out.");
+    fireEvent.click(within(safety).getByRole("button", { name: "Ask again" }));
+    await waitFor(() => { expect(t.c.seen("settings.set")).toHaveLength(2); });
+    vi.useRealTimers();
   });
 
-  it("turning it off applies at once", async () => {
+  it("Core's own refusal shows its words on their own line", async () => {
+    const t = core({ set: () => AWAIT });
+    open("/home?sheet=safety", t.c);
+    const { safety, sw } = await safetyPanel();
+    await waitFor(() => { expect(sw).toHaveAttribute("aria-checked", "false"); });
+    fireEvent.click(sw);
+    await waitFor(() => { expect(sw).toHaveAttribute("aria-busy", "true"); });
+    act(() => { t.c.emit("security.configuration_applied", { approval_id: "sec_1", ok: false, method: "settings.set", error: "The security configuration or requesting device changed. Submit the change again." }); });
+    await waitFor(() => { expect(sw).not.toHaveAttribute("aria-busy"); });
+    const note = within(safety).getByRole("status");
+    expect(note).toHaveTextContent("It didn't turn on.");
+    expect(note).toHaveTextContent("The security configuration or requesting device changed. Submit the change again.");
+    expect(note.textContent).not.toMatch(/\.\./);
+    expect(note).toHaveAttribute("data-tone", "failed");
+  });
+
+  // B2: a phone gets no security.configuration_applied (DeviceServer forwards it to clients only).
+  it("on a phone, an allow lands it on once Core reads the new value", async () => {
+    const t = core({ set: () => AWAIT });
+    open("/home?sheet=safety", t.c, "phone");
+    const { sw } = await safetyPanel();
+    await waitFor(() => { expect(sw).toHaveAttribute("aria-checked", "false"); });
+    fireEvent.click(sw);
+    await waitFor(() => { expect(sw).toHaveAttribute("aria-busy", "true"); });
+    t.turnOn();
+    act(() => { t.c.emit("approval.resolved", { approval_id: "sec_1", decision: "allow", by_device: "device:p" }); });
+    await waitFor(() => { expect(sw).toHaveAttribute("aria-checked", "true"); });
+    expect(sw).not.toHaveAttribute("aria-busy");
+  });
+
+  it("after a reconnect that missed the event, Core's value lands it", async () => {
+    const t = core({ set: () => AWAIT });
+    const { link } = open("/home?sheet=safety", t.c);
+    const { sw } = await safetyPanel();
+    await waitFor(() => { expect(sw).toHaveAttribute("aria-checked", "false"); });
+    fireEvent.click(sw);
+    await waitFor(() => { expect(sw).toHaveAttribute("aria-busy", "true"); });
+    act(() => { t.c.drop(); });
+    t.turnOn();
+    await act(async () => { await link.retryNow(); });
+    await waitFor(() => { expect(sw).toHaveAttribute("aria-checked", "true"); });
+    expect(sw).not.toHaveAttribute("aria-busy");
+  });
+
+  // M1: the wait lives in the store, not in the row.
+  it("the wait survives switching tiles and closing the sheet", async () => {
+    const t = core({ set: () => AWAIT });
+    const { history } = open("/home?sheet=safety", t.c);
+    const d = await sheet();
+    const first = await safetyPanel();
+    await waitFor(() => { expect(first.sw).toHaveAttribute("aria-checked", "false"); });
+    fireEvent.click(first.sw);
+    await waitFor(() => { expect(first.sw).toHaveAttribute("aria-busy", "true"); });
+    fireEvent.click(within(d).getByRole("button", { name: /^You/ }));
+    await within(d).findByRole("region", { name: "You" });
+    fireEvent.click(within(d).getByRole("button", { name: /^Safety/ }));
+    const again = await safetyPanel();
+    expect(again.sw).toHaveAttribute("aria-busy", "true");
+    act(() => { history.push("/home"); });
+    await waitFor(() => { expect(screen.queryByRole("dialog", { name: "Cindro" })).toBeNull(); });
+    act(() => { history.push("/home?sheet=safety"); });
+    const reopened = await safetyPanel();
+    expect(reopened.sw).toHaveAttribute("aria-busy", "true");
+    fireEvent.click(reopened.sw);
+    expect(t.c.seen("settings.set")).toHaveLength(1);
+  });
+
+  // M2: a second press before Core answers sends nothing.
+  it("a double press sends one change", async () => {
+    const t = core({ set: () => t.c.defer() });
+    open("/home?sheet=safety", t.c);
+    const { sw } = await safetyPanel();
+    await waitFor(() => { expect(sw).toHaveAttribute("aria-checked", "false"); });
+    fireEvent.click(sw);
+    fireEvent.click(sw);
+    await waitFor(() => { expect(sw).toHaveAttribute("aria-busy", "true"); });
+    expect(t.c.seen("settings.set")).toHaveLength(1);
+    act(() => { t.c.settle("settings.set", AWAIT); });
+    await waitFor(() => { expect(screen.getByText("Waiting for your phone")).toBeInTheDocument(); });
+    expect(t.c.seen("settings.set")).toHaveLength(1);
+  });
+
+  it("under StrictMode one press is one change", async () => {
+    const t = core({ set: () => AWAIT });
+    open("/home?sheet=safety", t.c, "admin", 1280, true);
+    const { sw } = await safetyPanel();
+    await waitFor(() => { expect(sw).toHaveAttribute("aria-checked", "false"); });
+    fireEvent.click(sw);
+    await waitFor(() => { expect(sw).toHaveAttribute("aria-busy", "true"); });
+    expect(t.c.seen("settings.set")).toHaveLength(1);
+  });
+
+  it("with no independent approver, a recovery PIN set in place turns it on", async () => {
+    let held = false;
+    const t = core({
+      set: () => (held ? AWAIT : { error: { code: "independent_authorization_required", message: "Set a recovery PIN or enroll your phone before enabling computer use." } }),
+    });
+    t.c.handle("recovery_pin.set", () => { held = true; return {}; });
+    t.c.handle("approval.respond", () => ({}));
+    open("/home?sheet=safety", t.c);
+    const { safety, sw } = await safetyPanel();
+    await waitFor(() => { expect(sw).toHaveAttribute("aria-checked", "false"); });
+    fireEvent.click(sw);
+    expect(await within(safety).findByText("Set a recovery PIN first, so you can OK this from here.")).toBeInTheDocument();
+    expect(sw).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(within(safety).getByRole("button", { name: "Set a recovery PIN" }));
+    const pin = within(safety).getByLabelText("New recovery PIN");
+    const again = within(safety).getByLabelText("The same PIN again");
+    const save = within(safety).getByRole("button", { name: "Save and turn on" });
+    expect(save).toBeDisabled();
+    fireEvent.change(pin, { target: { value: "482913" } });
+    fireEvent.change(again, { target: { value: "482913" } });
+    await waitFor(() => { expect(save).toBeEnabled(); });
+    fireEvent.click(save);
+    await waitFor(() => { expect(t.c.seen("approval.respond")).toHaveLength(1); });
+    expect(t.c.seen("recovery_pin.set")[0]).toEqual({ pin: "482913" });
+    expect(t.c.seen("settings.set")).toHaveLength(2);
+    expect(t.c.seen("approval.respond")[0]).toMatchObject({ approval_id: "sec_1", decision: "allow", recovery_pin: "482913" });
+    expect(document.body.innerHTML).not.toContain("482913");
+    t.turnOn();
+    act(() => { t.c.emit("security.configuration_applied", { approval_id: "sec_1", ok: true, method: "settings.set" }); });
+    await waitFor(() => { expect(sw).toHaveAttribute("aria-checked", "true"); });
+  });
+
+  it.each([
+    ["too_many_pending", "Too many changes are waiting for your OK. Answer those first."],
+    ["approval_unavailable", "Couldn't save the ask for your OK. Try again."],
+    ["forbidden", "This app needs Cindro's admin key"],
+    ["timeout", "Cindro Core didn't answer"],
+  ])("%s shows plain words and leaves it off", async (code, words) => {
+    const t = core({ set: () => ({ error: { code, message: "settings.set got no answer in 30000 ms" } }) });
+    open("/home?sheet=safety", t.c);
+    const { safety, sw } = await safetyPanel();
+    await waitFor(() => { expect(sw).toHaveAttribute("aria-checked", "false"); });
+    fireEvent.click(sw);
+    await waitFor(() => { expect(within(safety).getByRole("status")).toHaveTextContent(words); });
+    expect(within(safety).getByRole("status").textContent).not.toMatch(/settings\.set|ms$/);
+    expect(sw).toHaveAttribute("aria-checked", "false");
+  });
+
+  it("turning it off applies at once, and the tile follows", async () => {
     const t = core({ computer: true });
     open("/home?sheet=safety", t.c);
-    const safety = await within(await sheet()).findByRole("region", { name: "Safety" });
-    const sw = await within(safety).findByRole("switch", { name: "Let Cindro use this computer" });
+    const d = await sheet();
+    const { sw } = await safetyPanel();
     await waitFor(() => { expect(sw).toHaveAttribute("aria-checked", "true"); });
+    await waitFor(() => { expect(within(d).getByRole("button", { name: /^Safety/ })).toHaveAccessibleName(/Can use this computer/); });
     fireEvent.click(sw);
     await waitFor(() => { expect(sw).toHaveAttribute("aria-checked", "false"); });
     expect(t.c.seen("settings.set")[0]).toEqual({ patch: { let_jarvis_use_computer: false } });
+    await waitFor(() => { expect(within(d).getByRole("button", { name: /^Safety/ })).toHaveAccessibleName(/Can't use this computer/); });
+  });
+
+  it("its label is part of the switch's hit area", async () => {
+    const t = core({ set: () => AWAIT });
+    open("/home?sheet=safety", t.c);
+    const { safety, sw } = await safetyPanel();
+    await waitFor(() => { expect(sw).toHaveAttribute("aria-checked", "false"); });
+    fireEvent.click(within(safety).getByText(SWITCH));
+    await waitFor(() => { expect(t.c.seen("settings.set")).toHaveLength(1); });
   });
 });
 
