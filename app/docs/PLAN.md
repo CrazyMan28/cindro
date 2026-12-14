@@ -1398,6 +1398,80 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Tests first: `widget.render/remove/clear`; leases at 15 s; `widget_state` patches; pop-out window shares the link (subscription union); app iframe sandbox attributes (no `allow-same-origin`); the postMessage schema; the "hasn't built its app yet" state.
 - Live test: e2e `@live`: the mock brain renders a widget → visible → pop out (tauri-driver on Linux) → still live.
 - DoD: red team confirms the iframe cannot reach IPC.
+- **Build notes (2026-12-14, from a read of Core: `core/src/WidgetSpec.cpp`, `daemon/src/ControlServerWidgets.cpp`, `ControlServer.cpp` `render_widget` / `session.history` / `broadcastSessionEvent`, `ControlServerUi.cpp` `ui.prefs.set`; digest in the session scratchpad).**
+  - **What Core has (the plan's names mapped).** There is no `widget.render/remove/clear` for chats: that is the legacy local-engine file bus, not used here. A bot's live card is the gateway tool `render_widget {spec, title?, id?}` (not for talkers: the exec bot must be classic), stored as a chat event `chat_card {card_id:"widget_<sha>", card_type:"widget", title, spec}`. A change to the card is a new `chat_card` with the same `card_id`. Live readings come as `widget_state {card_id, values}` inside `session.event`. These have no seq, are sampled every 5 s, are sent only when they change, and are sent only while someone holds a `widget.viewing` lease: kind `chat` with scope the session id, or kind `popout` with scope `widget:<card_id>`. A lease's TTL is 45 s; `active:false` ends it at once. Leases are keyed by socket and scope. There is no widget delete or list RPC, no `canvas.*` and no bot apps (gaps).
+  - **The thread.** `thread.ts` folds a card's revisions into one item, by `card_id`: it keeps the first one's place and takes the newest one's title and spec (live frames send every revision; a history page has only the newest). `card_type:"widget"` renders `LiveCard` (registered in `cards/registry.ts` as `widget`). Other card types stay as before. `__todo__:` cards are L04's.
+  - **The store.** `widget_state` goes into `widgets: Record<cardId, values>`, the newest values only, at most 64 cards (oldest dropped). It is ephemeral, so it is never persisted. A card's bound state keys read from there. Until a reading arrives they are `null`, and bound text shows "Waiting for a reading…".
+  - **LiveCard (`src/cards/LiveCard.tsx` + `src/cards/live/`).** A native React renderer: no HTML from the spec, no `dangerouslySetInnerHTML`, no iframe.
+    - `live/spec.ts` reads a spec defensively, with Core's own limits (≤ 96 nodes, depth 10, known types and their props only, state ≤ 32 primitives, bindings ≤ 8 to known sources). A spec it can't read shows "This card can't be shown here." instead of half a card.
+    - `live/expr.ts` evaluates `{get}` / `{op,args}`: the 16 ops, a 128-node budget, depth 6. `divide` by 0 gives null, and `format_duration` gives "3h 20m".
+    - `live/actions.ts` runs a button's `action`. `set` evaluates against the current state and never touches bound keys. `validate` names the first empty required control ("Fill in {label}"). `correct` shows "Right" or "Not quite" on the button. `next`/`prev`/`goto` move the nearest enclosing pager, tabs, accordion or carousel.
+    - Every one of Core's 39 component types has a renderer:
+      - Layouts are flex and grid.
+      - `pager`/`carousel` use a sliding motion track with dots; `tabs` is a real tablist; `accordion` uses disclosure buttons.
+      - Controls are the app's own `ui/` inputs where they exist and are bound to local state.
+      - `chart` is SVG: line, area, bar, pie, donut and scatter, axes scaled to the data, series colours from the spec or else the chart token ramp.
+      - `canvas` ops become SVG shapes.
+      - `svg` is re-parsed with `DOMParser` and rebuilt as React elements from the same allow-list as Core (elements, attributes, no `url(`), so nothing outside the list survives.
+      - `markdown` uses the app's `Markdown`.
+      - `image` is a `data:image/png;base64` URL under 24 000 chars, or nothing.
+      - `link` is https only and opens outside the app (`rel="noopener noreferrer"`, `target="_blank"`).
+      - `anim` (pulse, fade, spin, float) is motion, and still under reduced motion.
+    - **Rule 0 for cards:** the look is ours. Sizes (`gap`, `pad`, `radius`, `size`) snap to the nearest token step. Colours are honoured only on marks (chart series, canvas, svg, badge, row dot, progress fill, text colour), and only if they still meet 3:1 against the card in the current theme; otherwise the theme's ink is used. `bg`/`border` on layout nodes are ignored, so light and dark both stay right.
+    - Local state is the card's own and resets when the spec changes. Core keeps none (gap), so it is gone after a reload.
+  - **Leases (`services/widgets.ts`).** `useWidgetLease(scope, kind, on)`: `widget.viewing {scope, kind, active:true}` at once, every 15 s (`leaseRenew`) and on reconnect; `active:false` when the last holder leaves. A per-window reference count per scope means two holders of one scope never cut each other off. The thread holds `chat`/sid while a chat with a live card (one with bindings) is shown; the Canvas tab does the same for the bot's chat; a pop-out holds `popout`/`widget:<id>`. Windows share one socket (the Rust link), and each window uses only its own scopes (main: `chat`; a pop-out: `widget:<id>`), so no window ends another's lease. Not mutating, no `request_id`.
+  - **Canvas tab (ST.Canvas, `stage/CanvasView.tsx`).** It shows the bot's live cards from its chat (the same feed as the chat: `useThreadFeed` of the standing chat), newest first, in a masonry-ish grid. Each card has **Pop out** (desktop only) and **Pin to Home** / **Unpin**. With none: "{name} hasn't made any live cards yet".
+  - **App tab (ST.App, `stage/AppView.tsx`).** Core has no bot apps (gap), so it always shows "{name} hasn't built its app yet", plus one line on what an app will be.
+    - `AppFrame` is built and tested for when Core lists apps:
+      - It loads `cindro-app://<botId>/` with `sandbox="allow-scripts allow-forms"` (never `allow-same-origin`, `allow-top-navigation`, `allow-popups` or `allow-modals`), `allow=""`, `referrerPolicy="no-referrer"`, and no `name`.
+      - Messages are read only when `e.source` is that frame's window, and parsed with a strict zod union (`services/apps.ts`): `{v:1,type:"ready"}` and `{v:1,type:"resize",height:1..4000}`. Anything else is dropped.
+      - The parent sends only `{v:1,type:"theme",theme}`.
+    - Red team: the frame's origin is opaque (`null`). No capability lists a `remote` URL, and every capability names its windows (`main`, `popout-*`), so Tauri refuses IPC from the frame. A Rust test checks the capabilities, and a component test checks the attributes.
+  - **Pop-out (N.widget-popout).**
+    - Route `/popout/$sessionId/$cardId`. The Shell draws no chrome there: a frameless page with a drag bar (`data-tauri-drag-region`), the card's title, Close, and the `LiveCard`, filling the window.
+    - It loads the chat with `useThreadFeed(sessionId)`, so the session is watched: Rust's per-window subscription union means the main window's watch is untouched. It holds the `popout` lease.
+    - A card that is gone says "This card is gone."
+    - Rust (`src-tauri/src/desktop/popout.rs`): `popout_open {session_id, card_id, title}` checks the ids (session `[A-Za-z0-9_-]{1,64}`, card `[A-Za-z0-9_:-]{1,96}`) and the title (≤ 100 chars, control characters stripped). It opens, or focuses if already open, a frameless, always-on-top 380×460 window labelled `popout-<hash of the ids>` at `popout/<sid>/<card>` (URL-encoded).
+    - `capabilities/popout.json` (windows `popout-*`) grants only listen and unlisten, `link_connect`/`call`/`close`/`watch`/`outbox` (what `TauriLink` uses), and window close and start-dragging. `popout_open` is granted to `main` only. A pop-out's link lets go when its window closes (F12's `window_closed`).
+    - In the browser dev build there is no pop-out (the button hides).
+  - **Home pins (C.live-widgets-home, in-app part).**
+    - Core's `ui.prefs.pins` (≤ 24 strings, shared) also holds the Team's pinned bots. A pinned card is stored as `card:<sessionId>:<cardId>`.
+    - `usePins()` (bots) now leaves `card:` entries out, and the bot pin saver puts them back on save. The card saver keeps the bots, so neither erases the other.
+    - Home gets a "Pinned cards" part (after Needs you), shown only when there are pins. Each pin is a `LiveCard` loaded from its chat, with Unpin.
+    - At 24 pins: "Home holds 24 pins. Unpin one first."
+    - The phone's home-screen widget (`widget.pin`, device WS) is A05.
+  - **Stage.** The tab row is **Computer · Code · Browser · Canvas · App**. Canvas and App work on a phone too; pop-out is desktop only.
+  - **Copy.** Card words go in `cards.live`, Stage words in `stageWords.canvas/app`, and pop-out words in `pages.popout`.
+  - **Methods.** `widget.viewing` stays as is. `ui.prefs.set` pins are typed already.
+  - **Not in L03, with owners:**
+    - Removing a card or a chat-wide clear: Core has no RPC (gap) → Core follow-up.
+    - Cards from all chats on one canvas (Core has no listing; this is the bot's own chat only) → Core follow-up.
+    - Bot apps (`apps.*`, the `cindro-app` scheme) → Core E32 + N-phase.
+    - Phone home-screen widgets → A05.
+    - Legacy file-bus widgets → not planned.
+    - tauri-driver pop-out e2e → V01, which runs the desktop build.
+  - **Tests first.**
+    - ingest (`widget_state` → `widgets`, the cap, other sessions unaffected)
+    - `thread.ts` revisions fold
+    - expr (every op, budget, null rules)
+    - actions
+    - spec reader (limits, unknown types, unknown props dropped)
+    - svg rebuild (script, `on*`, `href`, `url(`, `foreignObject` dropped)
+    - chart and canvas geometry
+    - LiveCard component: controls bind, set, validate, quiz, pager nav, bound values from the store, waiting text, a bad spec
+    - leases (15 s renew, refcount, `active:false` once, reconnect)
+    - Canvas and App tabs
+    - AppFrame attributes and the message schema
+    - popout route
+    - pins kept apart
+    - Rust: `popout_target` validation and label, capabilities (`popout.json` grants, no `remote`, `popout_open` main-only)
+  - **Contract test.** With the mock brain and the exec bot classic:
+    - A `render_widget` call becomes a `chat_card` (`card_type:"widget"`, `widget_` id).
+    - A second call with the same id is a revision with the same `card_id`.
+    - A bound card (`core.cpu_percent`) sends `widget_state` once a `chat` lease is held.
+    - `widget.viewing active:false` is accepted.
+    - `ui.prefs.set` keeps a `card:` pin next to a bot pin.
+  - **Live test.** e2e `@live` against jarvisd with the mock brain: the card shows in the chat, a bound reading fills in, the Canvas tab shows it, and the pop-out route shows it on its own and keeps updating.
 
 **L04 Replay, Todo and Plan cards, plan mode**
 - Features: M.session-replay, M.live-todo-plan-card, A.plan-mode (cards).
