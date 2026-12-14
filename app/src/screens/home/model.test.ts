@@ -5,8 +5,25 @@
  */
 import { describe, expect, it } from "vitest";
 import { stagger } from "../../design/motion";
+import { tokens } from "../../design/tokens";
 import type { Approval, Job, Question } from "../../store/ingest";
-import { comingUp, countdown, HOME_SECTIONS, happeningItems, needsYouItems, sectionDelay, setupLeft } from "./model";
+import {
+  comingUp,
+  countdown,
+  enterFrom,
+  greeting,
+  HOME_SECTIONS,
+  happeningItems,
+  homeOrder,
+  kindLabel,
+  needsYouItems,
+  problemItems,
+  reviewItems,
+  sectionDelay,
+  setupLeft,
+  setupProgress,
+  summaryLine,
+} from "./model";
 
 const NOW = Date.UTC(2026, 11, 14, 8, 0, 0); // Mon 14 Dec 2026, 08:00 UTC
 const fmt = {
@@ -155,5 +172,94 @@ describe("setupLeft", () => {
     expect(setupLeft({ done: true, objectives: { devices: "open" } })).toBeNull();
     expect(setupLeft({ done: false, objectives: { identity: "addressed" } })).toBeNull();
     expect(setupLeft(undefined)).toBeNull();
+  });
+});
+
+// ── S02 review: the parts Home was missing ───────────────────────────────────
+
+describe("homeOrder (UI 8)", () => {
+  it("leads with Needs you while something waits", () => {
+    expect(homeOrder(2)).toEqual(["needs-you", "happening", "coming-up"]);
+  });
+  it("moves a calm Needs you below Happening now when nothing waits", () => {
+    expect(homeOrder(0)).toEqual(["happening", "needs-you", "coming-up"]);
+  });
+});
+
+describe("enterFrom (plan 14, MOTION 2)", () => {
+  it("rises a little into place, and only fades under reduced motion", () => {
+    expect(enterFrom(false)).toEqual({ opacity: 0, y: tokens.motion.rise });
+    expect(enterFrom(true)).toEqual({ opacity: 0 });
+  });
+});
+
+describe("greeting (plan 4)", () => {
+  it.each([
+    [5, "Good morning"],
+    [11, "Good morning"],
+    [12, "Good afternoon"],
+    [17, "Good afternoon"],
+    [18, "Good evening"],
+    [2, "Good evening"],
+  ])("at %d h says %s", (hour, text) => {
+    expect(greeting(hour)).toBe(text);
+  });
+});
+
+describe("summaryLine (UI 21)", () => {
+  it("says what needs you, what runs and what's next, skipping what's zero", () => {
+    expect(summaryLine(2, 1, { name: "Morning brief", at: NOW + 20 * 60_000 }, NOW, fmt)).toBe(
+      "2 things need you · 1 task running · Next: Morning brief in 20 min",
+    );
+    expect(summaryLine(0, 3, undefined, NOW, fmt)).toBe("3 tasks running");
+    expect(summaryLine(0, 0, undefined, NOW, fmt)).toBe("All quiet. Nothing needs you.");
+  });
+});
+
+describe("problemItems (plan 6, BRIEF 2.3)", () => {
+  it("lists each broken sign-in Core knows of, in plain words, never an unknown one", () => {
+    const items = problemItems({
+      codex: { ok: false, detail: "Signed out of ChatGPT" },
+      claude: { ok: true },
+      gemini: { ok: false, unknown: true },
+    });
+    expect(items).toEqual([
+      { kind: "problem", id: "auth:codex", text: "Your ChatGPT sign-in needs fixing", detail: "Signed out of ChatGPT", sessionId: "", botId: undefined, at: 0 },
+    ]);
+  });
+  it("is empty before Core has said anything", () => {
+    expect(problemItems(undefined)).toEqual([]);
+  });
+});
+
+describe("reviewItems (plan 6)", () => {
+  it("lists what a bot suggested for your review, with who suggested it", () => {
+    const items = reviewItems([
+      { id: 3, kind: "memory", by: "forge", session_id: "s_forge", payload: { text: "Dana prefers mornings" }, state: "pending", created: NOW - 5 },
+      { id: 4, kind: "skill", by: "exec", session_id: "", payload: { name: "Weekly report" }, state: "approved", created: NOW },
+    ]);
+    expect(items).toEqual([
+      { kind: "review", id: "review:3", text: "Remember \u201cDana prefers mornings\u201d?", sessionId: "s_forge", botId: "forge", at: NOW - 5 },
+    ]);
+  });
+});
+
+describe("kindLabel (plan 16)", () => {
+  it.each([
+    ["briefing", "Briefing"],
+    ["recap", "Recap"],
+    ["prep", "Prep"],
+    ["job", "Routine"],
+    ["checkin", "Routine"],
+    ["", "Routine"],
+  ])("%s reads %s", (kind, text) => {
+    expect(kindLabel(kind)).toBe(text);
+  });
+});
+
+describe("setupProgress (UI 9)", () => {
+  it("counts what's done out of all the objectives", () => {
+    expect(setupProgress({ done: false, objectives: { a: "addressed", b: "open", c: "skipped", d: "open" } })).toEqual({ done: 2, total: 4 });
+    expect(setupProgress(undefined)).toBeNull();
   });
 });

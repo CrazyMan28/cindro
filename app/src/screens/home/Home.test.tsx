@@ -14,7 +14,7 @@ import { memoryStore } from "../../protocol/outbox";
 
 const HOUR = 3_600_000;
 
-function core(opts: { objectives?: Record<string, string>; done?: boolean } = {}) {
+function core(opts: { objectives?: Record<string, string>; done?: boolean; proposals?: unknown[]; auth?: Record<string, unknown> } = {}) {
   const c = new FakeCore();
   const now = Date.now();
   c.handle("ping", () => ({ pong: true }));
@@ -27,10 +27,10 @@ function core(opts: { objectives?: Record<string, string>; done?: boolean } = {}
     ],
   }));
   c.handle("jobs.list", () => ({
-    jobs: [{ id: "j1", session_id: "s_forge", title: "Fix the login page", state: "running", status: "Running the tests", active: true }],
+    jobs: [{ id: "j1", session_id: "s_forge", title: "Fix the login page", state: "running", status: "Running the tests", active: true, started: now - 6 * 60_000 }],
   }));
   c.handle("approval.pending", () => ({
-    approvals: [{ approval_id: "ap_1", session_id: "s_exec", question: "Send the invoice to Dana?", created_at: 1, expires_at: now + HOUR }],
+    approvals: [{ approval_id: "ap_1", session_id: "s_exec", question: "Send the invoice to Dana?", created_at: now, expires_at: now + HOUR }],
   }));
   c.handle("question.list", () => ({ questions: [{ question_id: "q_1", session_id: "s_forge", question: "Which branch?", options: ["main", "dev"] }] }));
   c.handle("phone.calls.list", () => ({ live: [] }));
@@ -46,6 +46,15 @@ function core(opts: { objectives?: Record<string, string>; done?: boolean } = {}
     objectives: opts.objectives ?? { identity: "addressed", devices: "open", goals: "open", memory: "open" },
   }));
   c.handle("devices.overview", () => ({ devices: [{ id: "d1", name: "Pixel", kind: "phone", online: true }] }));
+  // Home's summary (ControlServerUi home.summary): the faces, the latest briefing, suggestions.
+  c.handle("home.summary", () => ({
+    executive: { name: "Cindro", face: { body: "blob", colour: "#E07A5F", state: "idle" } },
+    team: [{ id: "forge", name: "Forge", face: { body: "pebble", colour: "#6E8BD9", state: "working" } }],
+    briefing: { id: 7, kind: "morning", title: "Your morning brief", text: "Three things today.", created: now - 30 * 60_000 },
+    proposals: opts.proposals ?? [],
+    mode: { mode: "normal" },
+  }));
+  c.handle("auth.health", () => opts.auth ?? {});
   c.handle("mode.get_active", () => ({ mode: "normal", source: "default" }));
   return c;
 }
@@ -322,5 +331,148 @@ describe("the activity rail", () => {
     const side = await waitFor(() => document.querySelector<HTMLElement>('[data-region="side"]') ?? Promise.reject(new Error("no side")));
     await waitFor(() => { expect(side).toHaveTextContent("No work running."); });
     await act(async () => { await Promise.resolve(); });
+  });
+});
+
+describe("Home's header, briefing and problems (S02 review: plan 3, 4, 6; UI 21)", () => {
+  it("greets you beside the executive's face, with the date and a live summary", async () => {
+    const { history } = renderApp();
+    const m = await screen.findByRole("main");
+    await waitFor(() => { expect(m).toHaveTextContent(/Good (morning|afternoon|evening)/); });
+    await waitFor(() => { expect(m).toHaveTextContent("2 things need you · 1 task running · Next: Morning briefing in 20 min"); });
+    fireEvent.click(within(m).getByRole("button", { name: "Open Cindro" }));
+    await waitFor(() => { expect(history.location.pathname).toBe("/team/exec"); });
+  });
+
+  it("shows the latest briefing with one way into it", async () => {
+    const { history } = renderApp();
+    const brief = await region("Briefing");
+    await waitFor(() => { expect(brief).toHaveTextContent("Your morning brief"); });
+    expect(within(brief).getAllByRole("button")).toHaveLength(1);
+    fireEvent.click(within(brief).getByRole("button", { name: /Open/ }));
+    await waitFor(() => { expect(history.location.pathname).toBe("/team/exec"); });
+    expect(history.location.search).toContain("card=briefing");
+  });
+
+  it("lists a broken sign-in in plain words with its one fix", async () => {
+    const { history } = renderApp("/home", core({ auth: { codex: { ok: false, detail: "Signed out of ChatGPT" } } }));
+    const needs = await region("Needs you");
+    await waitFor(() => { expect(needs).toHaveTextContent("Your ChatGPT sign-in needs fixing"); });
+    expect(needs).toHaveTextContent("Signed out of ChatGPT");
+    fireEvent.click(within(needs).getByRole("button", { name: /ChatGPT sign-in/ }));
+    await waitFor(() => { expect(history.location.pathname).toBe("/setup"); });
+  });
+
+  it("lists what a bot suggested for your review, and opens it in the Inbox", async () => {
+    const proposals = [{ id: 3, kind: "memory", by: "forge", session_id: "s_forge", payload: { text: "Dana prefers mornings" }, state: "pending", created: 1 }];
+    const { history } = renderApp("/home", core({ proposals }));
+    const needs = await region("Needs you");
+    await waitFor(() => { expect(needs).toHaveTextContent("Dana prefers mornings"); });
+    fireEvent.click(within(needs).getByRole("button", { name: /Dana prefers mornings/ }));
+    await waitFor(() => { expect(history.location.pathname).toBe("/inbox/needs-you"); });
+  });
+});
+
+describe("Home's rows lead somewhere (S02 review: plan 7, 8, 12, 16, 18; UI 2, 3, 8, 14, 16, 18, 19)", () => {
+  it("each thing that needs you names who asks and when it runs out, and opens on its card", async () => {
+    const { history } = renderApp();
+    const needs = await region("Needs you");
+    const row = await within(needs).findByRole("button", { name: /Send the invoice to Dana\?/ });
+    expect(row).toHaveTextContent("Cindro");
+    expect(row).toHaveTextContent(/expires in (1 h|59 min)/);
+    expect(row).toHaveTextContent("Open");
+    fireEvent.click(row);
+    await waitFor(() => { expect(history.location.pathname).toBe("/team/exec/s/s_exec"); });
+    expect(history.location.search).toContain("card=ap_1");
+  });
+
+  it("titles Needs you with the count and keeps Open Inbox in its header", async () => {
+    const { history } = renderApp();
+    const needs = await region("Needs you");
+    await waitFor(() => { expect(within(needs).getByRole("heading", { level: 2 })).toHaveTextContent("2 things need you"); });
+    fireEvent.click(within(needs).getByRole("button", { name: "Open Inbox" }));
+    await waitFor(() => { expect(history.location.pathname).toBe("/inbox/needs-you"); });
+  });
+
+  it("when nothing needs you, says so calmly below Happening now, with what was handled", async () => {
+    const c = core();
+    c.handle("approval.pending", () => ({ approvals: [] }));
+    c.handle("question.list", () => ({ questions: [] }));
+    const { history } = renderApp("/home", c);
+    const needs = await region("Needs you");
+    await waitFor(() => { expect(needs).toHaveTextContent("Nothing needs you right now."); });
+    const parts = within(main()).getAllByRole("region").map((p) => p.getAttribute("aria-label"));
+    expect(parts.slice(0, 3)).toEqual(["Happening now", "Needs you", "Coming up"]);
+    fireEvent.click(within(needs).getByRole("button", { name: "See what was handled" }));
+    await waitFor(() => { expect(history.location.pathname).toBe("/inbox/updates"); });
+  });
+
+  it("Coming up, when empty, offers to set up a routine by asking", async () => {
+    const c = core();
+    c.handle("schedule.list", () => ({ schedules: [] }));
+    const { history } = renderApp("/home", c);
+    const next = await region("Coming up");
+    fireEvent.click(await within(next).findByRole("button", { name: "Set up a routine" }));
+    await waitFor(() => { expect(screen.getByRole("dialog", { name: "Ask" })).toBeInTheDocument(); });
+    expect(decodeURIComponent(history.location.search.replace(/\+/g, " "))).toContain("Every weekday at 7:30");
+  });
+
+  it("each piece of live work opens its chat and says how long it has run", async () => {
+    const { history } = renderApp();
+    const now = await region("Happening now");
+    const row = await within(now).findByRole("button", { name: /Fix the login page/ });
+    expect(row).toHaveTextContent("for 6 min");
+    fireEvent.click(row);
+    await waitFor(() => { expect(history.location.pathname).toBe("/team/forge/s/s_forge"); });
+  });
+
+  it("work waiting for you says so in the waiting colour", async () => {
+    const c = core();
+    c.handle("jobs.list", () => ({ jobs: [{ id: "j2", session_id: "s_forge", title: "Draft the update", state: "needs_input", status: "Asked you which projects", active: true }] }));
+    renderApp("/home", c);
+    const now = await region("Happening now");
+    const waiting = await within(now).findByText("Waiting for you");
+    expect(waiting.dataset.tone).toBe("waiting");
+  });
+
+  it("each routine says whose and what kind, and opens that bot", async () => {
+    const { history } = renderApp();
+    const next = await region("Coming up");
+    const row = await within(next).findByRole("button", { name: /Morning briefing/ });
+    expect(row).toHaveTextContent("Cindro · Briefing");
+    fireEvent.click(row);
+    await waitFor(() => { expect(history.location.pathname).toBe("/team/exec"); });
+  });
+
+  it("offline, says how many things were waiting, with a way to them", async () => {
+    const { c, link, history } = renderApp();
+    const needs = await region("Needs you");
+    await waitFor(() => { expect(needs).toHaveTextContent("Which branch?"); });
+    c.refuseKeys();
+    c.drop();
+    await waitFor(() => { expect(link.state).not.toBe("connected"); });
+    await waitFor(() => { expect(main()).toHaveTextContent("2 things were waiting when cindro-core went away"); });
+    fireEvent.click(within(main()).getByRole("button", { name: "Open Inbox" }));
+    await waitFor(() => { expect(history.location.pathname).toBe("/inbox/needs-you"); });
+  });
+
+  it("arrow keys move through a list; Home and End jump to its ends", async () => {
+    renderApp();
+    const needs = await region("Needs you");
+    const rows = await waitFor(() => {
+      const r = within(needs).getAllByRole("button").filter((b) => b.closest("li"));
+      expect(r).toHaveLength(2);
+      return r;
+    });
+    const [first, second] = rows as [HTMLElement, HTMLElement];
+    first.focus();
+    fireEvent.keyDown(first, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(second);
+    fireEvent.keyDown(second, { key: "Home" });
+    expect(document.activeElement).toBe(first);
+    fireEvent.keyDown(first, { key: "End" });
+    expect(document.activeElement).toBe(second);
+    fireEvent.keyDown(second, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(first);
   });
 });
