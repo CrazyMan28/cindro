@@ -37,7 +37,7 @@ const at = (cls: string) => `${app}[data-size='${cls}'] &`;
 const wide = `${at("expanded")}, ${at("large")}`;
 
 /** Compact: what floats over the page's foot (the Now pill over the ask bar, with their padding). */
-export const FLOAT_CLEARANCE = `calc(${vars.space.s7} + ${vars.size.chip} + ${vars.space.s3} + ${vars.size.control} + ${vars.space.s5} + env(safe-area-inset-bottom))`;
+const floatClearance = `calc(${vars.space.s7} + ${vars.size.chip} + ${vars.space.s3} + ${vars.size.control} + ${vars.space.s5} + env(safe-area-inset-bottom))`;
 
 export const column = styleVariants({
   chatList: { flex: "none", borderRight: `${vars.size.hairline} solid ${vars.color.line}`, overflow: "auto" },
@@ -52,7 +52,7 @@ export const column = styleVariants({
     selectors: {
       // The page's last row (Team's Hire a bot) can always scroll clear of the floating bars, and
       // a focused row is never left under them.
-      [at("compact")]: { paddingBottom: FLOAT_CLEARANCE, scrollPaddingBottom: FLOAT_CLEARANCE },
+      [at("compact")]: { paddingBottom: floatClearance, scrollPaddingBottom: floatClearance },
       // The chat scrolls its own thread and keeps that room under its last row itself (S04
       // chat.css endSpace), so the column adds none there: the thread runs to the screen's foot.
       [`${app}[data-size='compact'][data-screen='bot'] &`]: { paddingBottom: 0, scrollPaddingBottom: 0 },
@@ -582,9 +582,9 @@ export const toaster = style({
   zIndex: Z.toast,
   pointerEvents: "none",
   selectors: {
-    // Above the bottom bar and the floating ask layer (the ask bar and the Now pill over it, S09),
-    // or the composer, when one is up.
-    [at("compact")]: { bottom: `calc(${px(SIZES.bottomBar)} + ${FLOAT_CLEARANCE} + ${fallbackVar(composerLift, "0rem")})` },
+    // Above the bottom bar and the floating ask bar (or the composer, when one is up): all that
+    // floats there (S09), since the Now pill moved to the top strip (S07).
+    [at("compact")]: { bottom: `calc(${px(SIZES.bottomBar)} + ${vars.size.control} + ${vars.space.s5} * 3 + env(safe-area-inset-bottom) + ${fallbackVar(composerLift, "0rem")})` },
   },
 });
 
