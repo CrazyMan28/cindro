@@ -39,7 +39,8 @@ export function Shell() {
               </aside>
             ),
           )}
-          {compact && <AskBar floating />}
+          {/* In a bot's chat the composer takes the floating ask's place (nothing floats over it). */}
+          {compact && screen !== "bot" && <AskBar floating />}
         </div>
         {compact && <BottomBar />}
         <Toaster />

@@ -136,11 +136,15 @@ test("@live a message sent while a turn runs is queued, then delivered after it"
   await expect(log(page)).not.toContainText("Will send after this step");
   await finals(admin, sid, 2);
   await expect(page.getByRole("button", { name: "Send" })).toBeVisible();
-  // In order: the second message started its turn after the first turn's final.
+  // In order: Core records the second message at once but holds it; the turn that reads it starts
+  // only after the first turn's final, and its answer comes after that.
   const evs = await rows(admin, sid);
   const firstFinal = evs.find((e) => e.ev.kind === "final")?.seq ?? Infinity;
-  const second = evs.find((e) => e.ev.kind === "message" && e.ev.role === "user" && String(e.ev.text).includes("SECOND_MSG"))?.seq ?? -1;
-  expect(second).toBeGreaterThan(firstFinal);
+  const starts = evs.filter((e) => e.ev.kind === "turn_started").map((e) => e.seq);
+  expect(starts).toHaveLength(2);
+  expect(starts[1] ?? -1).toBeGreaterThan(firstFinal);
+  const answered = evs.find((e) => e.ev.kind === "message" && e.ev.text === "Second answered.")?.seq ?? -1;
+  expect(answered).toBeGreaterThan(starts[1] ?? Infinity);
   const text = (await log(page).textContent()) ?? "";
   expect(text.indexOf("First done.")).toBeGreaterThanOrEqual(0);
   expect(text.indexOf("First done.")).toBeLessThan(text.indexOf("Second answered."));

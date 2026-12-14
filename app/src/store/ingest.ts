@@ -56,6 +56,13 @@ export interface SessionView {
   offers?: FileOffer[];
   /** The highest seq seen; -1 before any (Core's seqs start at 0). */
   lastSeq: number;
+  /** A history page was applied, so the seqs after it are known to follow on. */
+  paged?: true;
+  /**
+   * The first seq Core skipped live (S05): it pushes no session.event for a user message in a chat
+   * that isn't a talker's, only stores it. Cleared by a history page that reaches past it.
+   */
+  hole?: number;
   // Liveness times are this app's receipt times (`Input.at`), never Core's ts: one clock, so a
   // skewed Core cannot fake silence. Core's ts stays on messages for display.
   working: boolean;
@@ -288,6 +295,7 @@ function endTurn(next: SessionView): void {
 function sessionStep(s: SessionView, ev: Obj, seq: number | undefined, ts: number | undefined, at: number): SessionView {
   if (seq !== undefined && seq <= s.lastSeq) return s;
   const next: SessionView = { ...s };
+  if (seq !== undefined && s.paged && s.hole === undefined && seq > s.lastSeq + 1) next.hole = s.lastSeq + 1;
   if (seq !== undefined) next.rows = mergeRows(s.rows, [{ seq, ts: ts ?? at, ev }]);
   if (next.oldestSeq === undefined && seq !== undefined) next.oldestSeq = seq;
   return applyEvent(next, ev, seq, ts, at, false) ? next : s;
@@ -359,6 +367,9 @@ function sessionHistory(st: AppState, params: unknown, result: unknown, at: numb
     if (r.seq === undefined || r.seq <= next.lastSeq) continue;
     applyEvent(next, r.ev, r.seq, r.ts, at, true);
   }
+
+  next.paged = true;
+  if (next.hole !== undefined && histLast >= next.hole) delete next.hole;
 
   const state = str(sess.state);
   if (state !== undefined && !RUNNING_STATES.has(state) && histLast >= live.lastSeq && next.working) endTurn(next);

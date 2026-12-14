@@ -24,6 +24,8 @@ export const ui = {
     "This app connects to cindro-core from another device. Options that change cindro-core's own computer are set on cindro-core itself.",
   askCindro: "Ask Cindro instead",
   askCindroPrefill: (panel: string) => `Help me with ${panel}: `,
+  /** The key that opens an intent chip from the composer. */
+  intentKey: "Tab",
 } as const;
 
 /** Connect (S01): pairing this app with Cindro Core. Every problem names its fix. */
@@ -211,6 +213,7 @@ export const pages = {
     loadEarlier: "Load earlier",
     loadingEarlier: "Loading earlier…",
     stop: "Stop",
+    stopping: "Stopping…",
     stopped: "Stopped",
     stopFailed: "Couldn't stop it. Try again.",
     sendFailed: "Couldn't send that. It's waiting to go.",
@@ -255,7 +258,10 @@ export const pages = {
       chat: "Chat",
       plan: "Plan",
       coworker: "Co-worker",
-      planEverywhere: "Plan mode is on for every chat in Settings",
+      planEverywhere: "Plan mode is on for every chat",
+      planParent: "Plan mode comes from the chat that started this one",
+      openSafety: "Open Safety",
+      switchBusy: "Switch the brain after this step, or stop it first.",
       modeFailed: "Couldn't change the mode. Try again.",
       coworkerFailed: "Couldn't start a co-worker. Try again.",
       actionFailed: "Couldn't do that. Try again.",
@@ -284,6 +290,9 @@ export const pages = {
       bots: "Bots",
       brains: "Brains",
       useBrain: "Use this brain here",
+      now: "Now",
+      seesImages: "Sees images",
+      noImages: "No images",
       none: (filter: string) => `No command matches /${filter}. Press Enter to send it as a message.`,
       close: "Close",
     },

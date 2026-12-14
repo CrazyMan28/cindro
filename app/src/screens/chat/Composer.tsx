@@ -6,12 +6,15 @@
  * around the field. Every send goes through the outbox (the thread shows its bubble).
  */
 import { useNavigate } from "@tanstack/react-router";
-import { useEffect, useId, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from "react";
+import { AnimatePresence, motion as m } from "motion/react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from "react";
 import { matchIntent, type Intent } from "../../copy/intents";
 import { pages } from "../../copy/strings";
+import { motion, reduced } from "../../design/motion";
 import {
   hasDesktop,
   usePlanMode,
+  useRefreshSlash,
   useRunSlash,
   useSeesImages,
   useSendMessage,
@@ -19,9 +22,12 @@ import {
   useStartCoworker,
   useSwitchBrain,
   useDraft,
+  useVision,
 } from "../../services/composer";
 import { MAX_IMAGES, prepareImage, type PreparedImage } from "../../services/images";
 import { useConnection, useToasts } from "../../services/services";
+import { useReducedMotion } from "../../shell/useReducedMotion";
+import { useUrlLayer } from "../../shell/urlLayer";
 import { IntentChip } from "../../ui/IntentChip";
 import { AttachmentChips } from "./AttachmentChips";
 import * as s from "./chat.css";
@@ -34,6 +40,8 @@ interface Props {
   name: string;
   /** A turn is running: Send reads Queue and Stop shows. */
   working: boolean;
+  /** Stop was pressed and Core hasn't ended the turn yet: "Stopping…". */
+  stopping: boolean;
   /** The running model, for the "can't see images" hint. */
   model: string | undefined;
   /** Your last message in this chat: Up in an empty field brings it back to edit. */
@@ -42,9 +50,12 @@ interface Props {
 }
 
 /** The menu: open on a bare `/word`, or from Commands / Switch; `only` shows one group. */
-interface Menu { only?: "brains" }
+interface Menu { only?: "brains"; visionFirst?: boolean }
 
-export function Composer({ sid, botId, name, working, model, lastMine, stop }: Props) {
+/** Whether this webview sizes a field to its content (WebKitGTK builds may not). */
+const sizesItself = () => typeof CSS !== "undefined" && CSS.supports("field-sizing", "content");
+
+export function Composer({ sid, botId, name, working, stopping, model, lastMine, stop }: Props) {
   const t = pages.chat.composer;
   const navigate = useNavigate();
   const { show } = useToasts();
@@ -65,6 +76,13 @@ export function Composer({ sid, botId, name, working, model, lastMine, stop }: P
   const preparingRef = useRef(0);
   const sendWhenReady = useRef(false);
   useEffect(() => { textRef.current = text; }, [text]);
+  // Where the webview can't size the field to its content, size it from script (up to its CSS max).
+  useLayoutEffect(() => {
+    const el = fieldRef.current;
+    if (!el || sizesItself()) return;
+    el.style.height = "auto";
+    el.style.height = `${String(el.scrollHeight)}px`;
+  }, [text]);
   const menuId = useId();
   const { state: link } = useConnection();
   const online = link === "connected";
@@ -79,6 +97,8 @@ export function Composer({ sid, botId, name, working, model, lastMine, stop }: P
   const plan = usePlanMode(sid);
   const coworker = useStartCoworker();
   const sees = useSeesImages(model);
+  const vision = useVision();
+  const calm = useReducedMotion();
 
   // ---- the / menu
   const word = SLASH_WORD.exec(text);
@@ -87,11 +107,13 @@ export function Composer({ sid, botId, name, working, model, lastMine, stop }: P
   const open = menu !== undefined;
   const only = menu?.only;
   const filter = word?.[1] ?? "";
+  const visionFirst = menu?.visionFirst === true;
   const groups = useMemo(() => {
     if (!open) return [];
-    const all = slashGroups(sources, filter);
+    const all = slashGroups(sources, filter, { now: model, sees: vision, visionFirst });
     return only === "brains" ? all.filter((g) => g.name === pages.chat.slash.brains) : all;
-  }, [open, only, sources, filter]);
+  }, [open, only, sources, filter, model, vision, visionFirst]);
+  useRefreshSlash(open);
   const items = useMemo(() => groups.flatMap((g) => g.items), [groups]);
   const active = items.length > 0 ? items[Math.min(activeIndex, items.length - 1)] : undefined;
 
@@ -317,21 +339,37 @@ export function Composer({ sid, botId, name, working, model, lastMine, stop }: P
 
   const blind = images.length > 0 && sees === false;
   const busyLabel = working ? t.queue : t.send;
+  const pop = {
+    initial: calm ? { opacity: 0 } : { opacity: 0, scale: 0.9 },
+    animate: { opacity: 1, scale: 1 },
+    exit: calm ? { opacity: 0, transition: motion.fade } : { opacity: 0, scale: 0.9, transition: motion.tap },
+    transition: reduced(motion.land, calm),
+  };
   return (
     <div className={s.dock}>
-      {menu && <SlashMenu id={menuId} groups={groups} active={active?.key} filter={filter} onPick={pick} />}
-      {intent && <IntentChip label={intent.label} onOpen={() => { openIntent(intent); }} />}
-      <div className={s.composer} onDragOver={onDragOver} onDrop={onDrop}>
+      <AnimatePresence>
+        {menu && <SlashMenu key="slash" id={menuId} groups={groups} active={active?.key} filter={filter} onPick={pick} />}
+      </AnimatePresence>
+      <AnimatePresence>
+        {intent && (
+          <m.div key="intent" {...pop} style={{ alignSelf: "flex-start" }}>
+            <IntentChip label={intent.label} onOpen={() => { openIntent(intent); }} />
+          </m.div>
+        )}
+      </AnimatePresence>
+      <div className={s.composer} data-part="well" onDragOver={onDragOver} onDrop={onDrop}>
+        <PlanNote from={plan.from} />
         <AttachmentChips images={images} onRemove={(i) => { putImages(imagesRef.current.filter((_, j) => j !== i)); }} />
-        {preparing > 0 && <p role="status" className={s.hint}>{t.adding}</p>}
+        {preparing > 0 && <p role="status" className={s.fieldNote}>{t.adding}</p>}
         {blind && (
           <p className={s.hint}>
+            <EyeOff />
             <span>{t.blind(name)}</span>
             <button
               type="button"
-              className={s.linkButton}
+              className={s.softPill}
               onClick={() => {
-                setForced({ only: "brains" });
+                setForced({ only: "brains", visionFirst: true });
                 setDismissed(false);
                 fieldRef.current?.focus();
               }}
@@ -357,62 +395,111 @@ export function Composer({ sid, botId, name, working, model, lastMine, stop }: P
           onPaste={onPaste}
         />
         <div className={s.composerRow}>
-          <ModePill sid={sid} botId={botId} plan={plan} coworker={coworker} />
-          <button type="button" className={s.iconButton} aria-label={t.addImage} onClick={() => { fileRef.current?.click(); }}>
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <rect x="3.5" y="5" width="17" height="14" rx="3" />
-              <circle cx="9" cy="10" r="1.6" />
-              <path d="m20.5 16-5-5-8 8" />
-            </svg>
-          </button>
-          <input
-            ref={fileRef}
-            type="file"
-            accept="image/*"
-            multiple
-            hidden
-            aria-label={t.attach}
-            onChange={(e) => {
-              addFiles(Array.from(e.target.files ?? []));
-              e.target.value = "";
-            }}
-          />
-          <button
-            type="button"
-            className={s.iconButton}
-            aria-label={t.commands}
-            aria-expanded={forced !== undefined}
-            onClick={() => {
-              if (forced) closeMenu();
-              else setForced({});
-              fieldRef.current?.focus();
-            }}
-          >
-            <span aria-hidden="true">/</span>
-          </button>
-          <span className={s.grow} />
-          {working && (
-            <button type="button" className={s.stopTurn} onClick={stopTurn}>
-              <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><rect width="12" height="12" rx="2.5" fill="currentColor" /></svg>
-              <span>{pages.chat.stop}</span>
+          <div className={s.composerTools}>
+            <ModePill sid={sid} botId={botId} plan={plan} coworker={coworker} />
+            <button type="button" className={s.iconButton} aria-label={t.addImage} onClick={() => { fileRef.current?.click(); }}>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <rect x="3.5" y="5" width="17" height="14" rx="3" />
+                <circle cx="9" cy="10" r="1.6" />
+                <path d="m20.5 16-5-5-8 8" />
+              </svg>
             </button>
-          )}
-          <button type="button" className={s.send} aria-label={busyLabel} onClick={submit} disabled={!sid}>
-            {working ? (
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-                <circle cx="12" cy="12" r="8.5" />
-                <path d="M12 7.5V12l3 2" />
+            <input
+              ref={fileRef}
+              type="file"
+              accept="image/*"
+              multiple
+              hidden
+              aria-label={t.attach}
+              onChange={(e) => {
+                addFiles(Array.from(e.target.files ?? []));
+                e.target.value = "";
+              }}
+            />
+            <button
+              type="button"
+              className={s.iconButton}
+              aria-label={t.commands}
+              aria-expanded={forced !== undefined}
+              onClick={() => {
+                if (forced) closeMenu();
+                else setForced({});
+                fieldRef.current?.focus();
+              }}
+            >
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <rect x="3.5" y="4.5" width="17" height="15" rx="3" />
+                <path d="m14 8-4 8" />
               </svg>
-            ) : (
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M12 19V5M6 11l6-6 6 6" />
-              </svg>
-            )}
-            <span aria-hidden="true">{busyLabel}</span>
-          </button>
+            </button>
+          </div>
+          <div className={s.composerActions}>
+            <AnimatePresence initial={false}>
+              {working && (
+                <m.button key="stop" type="button" className={s.stopTurn} onClick={stopTurn} disabled={stopping} {...pop}>
+                  <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><rect width="12" height="12" rx="2.5" fill="currentColor" /></svg>
+                  <span className={s.actionWord}>{stopping ? pages.chat.stopping : pages.chat.stop}</span>
+                </m.button>
+              )}
+            </AnimatePresence>
+            <m.button layout={!calm} type="button" className={s.send} aria-label={busyLabel} onClick={submit} disabled={!sid} transition={reduced(motion.card, calm)}>
+              <AnimatePresence mode="popLayout" initial={false}>
+                <m.span
+                  key={working ? "queue" : "send"}
+                  className={s.sendFace}
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={motion.fade}
+                >
+                  {working ? (
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                      <circle cx="12" cy="12" r="8.5" />
+                      <path d="M12 7.5V12l3 2" />
+                    </svg>
+                  ) : (
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M12 19V5M6 11l6-6 6 6" />
+                    </svg>
+                  )}
+                  <span className={s.actionWord} aria-hidden="true">{busyLabel}</span>
+                </m.span>
+              </AnimatePresence>
+            </m.button>
+          </div>
         </div>
       </div>
     </div>
+  );
+}
+
+function EyeOff() {
+  return (
+    <svg className={s.noteGlyph} width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M3 3l18 18M10.6 6.1A9.8 9.8 0 0 1 12 6c5 0 8.5 4.5 9.5 6a17 17 0 0 1-2.9 3.4M6.4 7.6C4.4 9 3 11 2.5 12c1 1.5 4.5 6 9.5 6a9.6 9.6 0 0 0 4.2-1" />
+      <path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" />
+    </svg>
+  );
+}
+
+/** Why this chat can't leave plan mode: its parent chat, or every chat (with Safety, where it is turned off). */
+function PlanNote({ from }: { from: "parent" | "everywhere" | undefined }) {
+  const t = pages.chat.composer;
+  const sheet = useUrlLayer("sheet");
+  if (!from) return null;
+  return (
+    <p className={s.fieldNote}>
+      <svg className={s.noteGlyph} width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <rect x="5" y="10.5" width="14" height="10" rx="2.5" />
+        <path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5" />
+      </svg>
+      <span>{from === "parent" ? t.planParent : t.planEverywhere}</span>
+      {from === "everywhere" && (
+        <button type="button" className={s.softPill} onClick={() => { sheet.open("safety"); }}>
+          {t.openSafety}
+        </button>
+      )}
+    </p>
   );
 }
 
@@ -431,40 +518,37 @@ function ModePill({
   const navigate = useNavigate();
   const disabled = !sid || plan.busy;
   return (
-    <>
-      <div role="group" aria-label={t.modes} className={s.modes}>
+    <div role="group" aria-label={t.modes} className={s.modes}>
+      <button
+        type="button"
+        className={s.mode}
+        aria-pressed={plan.mode === "chat"}
+        disabled={disabled || plan.everywhere}
+        onClick={() => { if (plan.mode !== "chat") plan.set("chat"); }}
+      >
+        {t.chat}
+      </button>
+      <button
+        type="button"
+        className={s.mode}
+        aria-pressed={plan.mode === "plan"}
+        disabled={disabled}
+        onClick={() => { if (plan.mode !== "plan") plan.set("plan"); }}
+      >
+        {t.plan}
+      </button>
+      {hasDesktop() && (
         <button
           type="button"
           className={s.mode}
-          aria-pressed={plan.mode === "chat"}
-          disabled={disabled || plan.everywhere}
-          onClick={() => { if (plan.mode !== "chat") plan.set("chat"); }}
+          disabled={coworker.starting}
+          onClick={() => {
+            coworker.start((sessionId) => { void navigate({ to: "/team/$botId/s/$sessionId", params: { botId, sessionId } }); });
+          }}
         >
-          {t.chat}
+          {t.coworker}
         </button>
-        <button
-          type="button"
-          className={s.mode}
-          aria-pressed={plan.mode === "plan"}
-          disabled={disabled}
-          onClick={() => { if (plan.mode !== "plan") plan.set("plan"); }}
-        >
-          {t.plan}
-        </button>
-        {hasDesktop() && (
-          <button
-            type="button"
-            className={s.mode}
-            disabled={coworker.starting}
-            onClick={() => {
-              coworker.start((sessionId) => { void navigate({ to: "/team/$botId/s/$sessionId", params: { botId, sessionId } }); });
-            }}
-          >
-            {t.coworker}
-          </button>
-        )}
-      </div>
-      {plan.everywhere && <span className={s.modeNote}>{t.planEverywhere}</span>}
-    </>
+      )}
+    </div>
   );
 }

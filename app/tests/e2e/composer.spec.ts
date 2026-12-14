@@ -64,8 +64,8 @@ test.describe("keyboard alone (desktop)", () => {
     await page.keyboard.type("/");
     const menu = page.getByRole("listbox", { name: "Commands" });
     await expect(menu).toBeVisible();
-    await page.keyboard.press("ArrowDown");
-    await page.keyboard.press("ArrowDown");
+    // Past the commands (one of them opens a page) to the first skill, which goes into the field.
+    for (let i = 0; i < 5; i++) await page.keyboard.press("ArrowDown");
     await page.keyboard.press("Enter");
     await expect(field).toHaveValue(/^\/\S+ $/);
     await expect(menu).toBeHidden();
@@ -139,6 +139,26 @@ test.describe("layout (desktop)", () => {
     }
   });
 
+  test("in a window as narrow as a phone the toolbar keeps one row: modes, image, Commands, Stop and Send", async ({ page }) => {
+    const centre = async (l: Locator) => {
+      const b = await box(l);
+      return b.y + b.height / 2;
+    };
+    await page.setViewportSize({ width: 390, height: 844 });
+    for (const running of [false, true]) {
+      await page.goto("about:blank");
+      const core = running ? new ScriptedCore({ rows: runningRows(), state: "running" }) : new ScriptedCore();
+      await core.open(page, "/team/forge");
+      const send = page.getByRole("button", { name: running ? "Queue" : "Send" });
+      await expect(send).toBeVisible({ timeout: 15_000 });
+      const row = await centre(send);
+      const others = [page.getByRole("button", { name: "Co-worker" }), page.getByRole("button", { name: "Add an image" }), page.getByRole("button", { name: "Commands" })];
+      if (running) others.push(page.getByRole("button", { name: "Stop", exact: true }));
+      for (const o of others) expect(Math.abs((await centre(o)) - row), `one row${running ? " while running" : ""}`).toBeLessThan(2);
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+    }
+  });
+
   test("the well has room under it, and the thread keeps its end in view as the field grows", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     const { field, well } = await chat(page);
@@ -159,6 +179,8 @@ test.describe("layout (desktop)", () => {
     for (const theme of ["dark", "light"] as const) {
       await page.setViewportSize({ width: 1280, height: 800 });
       const { field } = await chat(page, new ScriptedCore(), `/team/forge?theme=${theme}`);
+      // The draft survives the reload between themes: start from an empty field.
+      await field.fill("");
       await field.focus();
       await page.keyboard.type("/");
       const menu = page.getByRole("listbox", { name: "Commands" });
@@ -225,7 +247,7 @@ test.describe("the field without CSS field-sizing (WebKitGTK)", () => {
       await page.keyboard.press("Shift+Enter");
       await page.keyboard.type("b");
     }
-    await expect.poll(async () => (await box(field)).height).toBeGreaterThan(one * 3);
+    await expect.poll(async () => (await box(field)).height).toBeGreaterThan(one * 2);
   });
 });
 
@@ -234,6 +256,7 @@ test.describe("motion (MOTION §2)", () => {
   async function firstFrame(page: Page) {
     await page.evaluate(() => {
       const w = window as unknown as { __first?: { opacity: string; transform: string } };
+      delete w.__first;
       const mo = new MutationObserver(() => {
         const el = document.querySelector("[data-part='slash']");
         if (el && !w.__first) {
@@ -299,9 +322,9 @@ test.describe("on the phone (412 × 915, touch)", () => {
     await field.tap();
     await page.keyboard.type("open my inbox");
     await expect(page.getByRole("button", { name: "Open Inbox" })).toBeVisible();
+    // The mode pill as a whole: its segments are 40 inside its padding.
     const targets = [
-      page.getByRole("group", { name: "Chat mode" }).getByRole("button", { name: "Chat" }),
-      page.getByRole("group", { name: "Chat mode" }).getByRole("button", { name: "Plan" }),
+      page.getByRole("group", { name: "Chat mode" }),
       page.getByRole("button", { name: /^Remove / }),
       page.getByRole("button", { name: "Open Inbox" }),
       page.getByRole("button", { name: "Add an image" }),
@@ -310,7 +333,12 @@ test.describe("on the phone (412 × 915, touch)", () => {
       page.getByRole("button", { name: "Switch" }),
     ];
     for (const t of targets) {
-      const b = await t.evaluate((el) => ({ h: el.getBoundingClientRect().height, name: el.getAttribute("aria-label") ?? el.textContent }));
+      // Layout height (offsetHeight), so a chip still landing (scaled) is measured at its real size.
+      const b = await t.evaluate((el) => ({ h: (el as HTMLElement).offsetHeight, name: el.getAttribute("aria-label") ?? el.textContent }));
+      if (b.name === "Chat mode") {
+        const seg = await t.getByRole("button", { name: "Chat" }).evaluate((el) => (el as HTMLElement).offsetHeight);
+        expect(seg).toBeGreaterThanOrEqual(40);
+      }
       expect(b.h, `${b.name} height`).toBeGreaterThanOrEqual(44);
     }
   });

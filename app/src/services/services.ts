@@ -16,6 +16,7 @@ import { attachInvalidation } from "../query/invalidation";
 import { persistQueryCache, type PersistStore, restoreQueryCache } from "../query/persist";
 import { createConnectionStore, type ConnectionState } from "../store/connection";
 import { type AppState, type AppStore, createAppStore } from "../store/ingest";
+import { fillHoles } from "./holes";
 
 /**
  * What the stores are seeded from on every connect. The four list results (F08 Outcome,
@@ -114,6 +115,7 @@ export function createServices(link: CoreLink | null, opts: { persist?: PersistS
       const offs = [
         app.getState().attach(link),
         attachInvalidation(link, query),
+        fillHoles(link, app),
         link.onState((st) => {
           if (st === "connected") {
             seedOnce();

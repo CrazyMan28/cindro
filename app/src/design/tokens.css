@@ -8,6 +8,9 @@
   --s3: #18140f;
   --s4: #2b251e;
   --s4-hover: #362e25;
+  --pick: #3a3127;
+  --mode-on: #efe7da;
+  --mode-on-fg: #16120d;
   --line: #352d24;
   --line2: #463c30;
   --control-line: #75695a;
@@ -134,6 +137,7 @@
   --size-bubble-image: 120px;
   --size-slash-menu: 420px;
   --size-mode-touch: 40px;
+  --size-tool-fine: 36px;
   --opacity-disabled: 0.5;
   --opacity-track: 0.22;
   --opacity-pending: 0.72;
@@ -290,6 +294,7 @@
   --press-scale: 0.97;
   --tint-scrim: 0.55;
   --tint-blur: 14px;
+  --tint-ink-hover: 1.12;
   --e0-bg: var(--bg);
   --e0-border: transparent;
   --e0-shadow: none;
@@ -321,6 +326,9 @@
   --s3: #efe8dc;
   --s4: #e9dfcf;
   --s4-hover: #ded3c1;
+  --pick: #e6dbc9;
+  --mode-on: #fffdf8;
+  --mode-on-fg: #221d17;
   --line: #e6dccb;
   --line2: #d9cdb9;
   --control-line: #8f836f;
@@ -393,6 +401,9 @@
     --s3: #efe8dc;
     --s4: #e9dfcf;
     --s4-hover: #ded3c1;
+    --pick: #e6dbc9;
+    --mode-on: #fffdf8;
+    --mode-on-fg: #221d17;
     --line: #e6dccb;
     --line2: #d9cdb9;
     --control-line: #8f836f;

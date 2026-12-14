@@ -4,8 +4,11 @@
  * `/word` runs, plan mode, a co-worker session, and whether the running brain sees images.
  */
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { pages } from "../copy/strings";
+import { wait } from "../design/motion";
+import type { StoreApi } from "zustand/vanilla";
+import type { AppStore } from "../store/ingest";
 import { platformOf } from "../native/connect";
 import { qk } from "../query/keys";
 import type { SlashAction, SlashSources } from "./slash";
@@ -71,6 +74,8 @@ export interface Bubble {
   why?: string;
   /** A reply chip sent it (the chip morphs into the bubble). */
   fromChip: boolean;
+  /** Says its status under it: a run of waiting (or queued) bubbles says it once, under the last. */
+  note: boolean;
   retry: () => void;
   remove: () => void;
 }
@@ -96,7 +101,7 @@ export function useBubbles(sid: string | undefined): Bubble[] {
   return useMemo(() => {
     if (!sid || !sender) return [];
     const connected = state === "connected";
-    return snap.entries
+    const list = snap.entries
       .filter((e) => e.sid === sid)
       .sort((a, b) => a.order - b.order)
       .map((e): Bubble => {
@@ -108,10 +113,14 @@ export function useBubbles(sid: string | undefined): Bubble[] {
           status: statusOf(e, { failed: failed !== undefined, connected, working }),
           ...(failed ? { why: whyNot(failed) } : {}),
           fromChip: e.fromChip,
+          note: true,
           retry: () => { sender.retry(e.id); },
           remove: () => { sender.remove(e.id); },
         };
       });
+    // A run of bubbles waiting the same way says it once, under the last (review UI #4).
+    const quiet = (b: Bubble, next: Bubble | undefined) => (b.status === "waiting" || b.status === "queued") && next?.status === b.status;
+    return list.map((b, i) => (quiet(b, list[i + 1]) ? { ...b, note: false } : b));
   }, [sid, sender, snap, state, working]);
 }
 
@@ -148,6 +157,23 @@ export function useSlashSources(): SlashSources {
       brains: brains.data ? { brain: brains.data.brain, models: brains.data.models.map(modelId) } : undefined,
     };
   }, [manifest.data, commands.data, skills.data, agents.data, brains.data, bots]);
+}
+
+/** Skills and agents have no Core event: the menu reads them again each time it opens. */
+export function useRefreshSlash(open: boolean): void {
+  const client = useQueryClient();
+  useEffect(() => {
+    if (!open) return;
+    void client.invalidateQueries({ queryKey: qk.skills() });
+    void client.invalidateQueries({ queryKey: qk.agentDefs() });
+  }, [open, client]);
+}
+
+/** Which models see images, from `models.capabilities` (undefined: Core doesn't list it). */
+export function useVision(): (model: string) => boolean | undefined {
+  const q = useCoreQuery(qk.capabilities(), (l) => l.call("models.capabilities", {}));
+  const models = q.data?.models;
+  return useCallback((model: string) => models?.find((x) => x.id === model)?.vision, [models]);
 }
 
 /**
@@ -188,30 +214,108 @@ export function useRunSlash(sid: string | undefined, send: (text: string) => voi
   }, [link, sid, send, stop, show]);
 }
 
-/** Switches this chat's brain at once (a Brains pick in the / menu). */
+/** A brain switch this app made: the model, and the chat's last seq then (older usage rows are the old model's). */
+export interface Switched { model: string; after: number }
+
+class Switches {
+  private map = new Map<string, Switched>();
+  private readonly fns = new Set<() => void>();
+  readonly subscribe = (fn: () => void) => {
+    this.fns.add(fn);
+    return () => { this.fns.delete(fn); };
+  };
+  get(sid: string): Switched | undefined {
+    return this.map.get(sid);
+  }
+  set(sid: string, s: Switched) {
+    this.map = new Map(this.map).set(sid, s);
+    for (const fn of [...this.fns]) fn();
+  }
+}
+const switchesByApp = new WeakMap<StoreApi<AppStore>, Switches>();
+function switchesFor(app: StoreApi<AppStore>): Switches {
+  let s = switchesByApp.get(app);
+  if (!s) {
+    s = new Switches();
+    switchesByApp.set(app, s);
+  }
+  return s;
+}
+
+/** The last brain switch made here for this chat, so the model chip and the image hint follow it at once. */
+export function useSwitched(sid: string | undefined): Switched | undefined {
+  const { app } = useServices();
+  const sw = switchesFor(app);
+  return useSyncExternalStore(sw.subscribe, () => (sid ? sw.get(sid) : undefined));
+}
+
+/** Switches this chat's brain at once (a Brains pick in the / menu). Core refuses while a turn runs. */
 export function useSwitchBrain(sid: string | undefined): (brain: string, model: string) => void {
-  const { link } = useServices();
+  const { link, app } = useServices();
   const { show } = useToasts();
   const client = useQueryClient();
   return useCallback((brain: string, model: string) => {
     if (!link || !sid) return;
     link.call("session.switch_brain", { session_id: sid, brain, model }).then(
-      () => { void client.invalidateQueries({ queryKey: qk.history(sid) }); },
-      () => { show(pages.chat.composer.actionFailed); },
+      () => {
+        switchesFor(app).set(sid, { model, after: app.getState().data.sessions[sid]?.lastSeq ?? -1 });
+        void client.invalidateQueries({ queryKey: qk.history(sid) });
+      },
+      (e: unknown) => { show((e as { code?: unknown }).code === "busy" ? pages.chat.composer.switchBusy : pages.chat.composer.actionFailed); },
     );
-  }, [link, sid, client, show]);
+  }, [link, app, sid, client, show]);
+}
+
+// ------------------------------------------------------------------ Stop
+
+/**
+ * Stop, Ctrl+. and `/stop` freeze the turn (DESIGN §8.2): "Stopping…" until Core's `final`, one
+ * `session.cancel` however often you press, and Stop again if no final comes within stopWait.
+ */
+export function useStopping(working: boolean, stop: () => void): { stopping: boolean; stop: () => void } {
+  const [asked, setAsked] = useState(false);
+  // The turn ended: the next one starts with a plain Stop.
+  if (asked && !working) setAsked(false);
+  const stopping = asked && working;
+  useEffect(() => {
+    if (!asked) return undefined;
+    const t = setTimeout(() => { setAsked(false); }, wait("stopWait"));
+    return () => { clearTimeout(t); };
+  }, [asked]);
+  const busy = useRef(false);
+  useEffect(() => { busy.current = stopping; }, [stopping]);
+  const freeze = useCallback(() => {
+    if (busy.current) return;
+    busy.current = true;
+    setAsked(true);
+    stop();
+  }, [stop]);
+  return { stopping, stop: freeze };
 }
 
 // ------------------------------------------------------------------ mode pill
 
 export type ChatMode = "chat" | "plan";
 
-/** Plan mode for this chat: what Core says, and setting it (`plan.enter` / `plan.exit`). */
-export function usePlanMode(sid: string | undefined): { mode: ChatMode; everywhere: boolean; set: (m: ChatMode) => void; busy: boolean } {
+/** Where plan mode comes from when this chat can't leave it: its parent chat, or every chat. */
+export type PlanFrom = "parent" | "everywhere";
+
+/**
+ * Plan mode for this chat: what Core says, and setting it (`plan.enter` / `plan.exit`). Core
+ * sends no event when the brain (`plan.exit` as a tool) or another place changes it, so it is
+ * read again when a turn ends (and on every reconnect).
+ */
+export function usePlanMode(sid: string | undefined): { mode: ChatMode; everywhere: boolean; from: PlanFrom | undefined; set: (m: ChatMode) => void; busy: boolean } {
   const { link } = useServices();
   const { show } = useToasts();
   const client = useQueryClient();
   const q = useCoreQuery(qk.plan(sid ?? ""), (l) => l.call("plan.status", { session_id: sid ?? "" }), { when: !!sid });
+  const working = useAppData((d) => (sid ? d.sessions[sid]?.working === true : false));
+  const wasWorking = useRef(working);
+  useEffect(() => {
+    if (wasWorking.current && !working && sid) void client.invalidateQueries({ queryKey: qk.plan(sid) });
+    wasWorking.current = working;
+  }, [working, sid, client]);
   const change = useMutation({
     mutationFn: async (m: ChatMode) => {
       if (!link || !sid) return;
@@ -222,8 +326,10 @@ export function usePlanMode(sid: string | undefined): { mode: ChatMode; everywhe
     onError: () => { show(pages.chat.composer.modeFailed); },
   });
   const restricted = q.data?.restricted === true;
-  const everywhere = restricted && (q.data?.source ?? "self") !== "self";
-  return { mode: restricted ? "plan" : "chat", everywhere, set: change.mutate, busy: change.isPending };
+  const source = q.data?.source ?? "self";
+  const everywhere = restricted && source !== "self";
+  const from: PlanFrom | undefined = everywhere ? (source === "parent" ? "parent" : "everywhere") : undefined;
+  return { mode: restricted ? "plan" : "chat", everywhere, from, set: change.mutate, busy: change.isPending };
 }
 
 /** Starts a co-worker on its own desktop (`session.create{profile:coworker,target:agent}`), once at a time. */

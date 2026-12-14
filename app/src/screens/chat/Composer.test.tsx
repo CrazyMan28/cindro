@@ -7,7 +7,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as haptics from "../../services/haptics";
 import * as images from "../../services/images";
-import { core, enter, field, log, open, running, sendBtn, type } from "../../../tests/setup/chatCore";
+import { core, enter, field, log, open, running, sendBtn, settle, type } from "../../../tests/setup/chatCore";
 
 beforeEach(() => {
   vi.spyOn(images, "prepareImage").mockImplementation((file: File) =>
@@ -76,11 +76,18 @@ describe("Composer (S05)", () => {
     await field();
     fireEvent.click(await screen.findByRole("button", { name: "Stop", exact: true } as never));
     await waitFor(() => { expect(c.seen("session.cancel")).toHaveLength(1); });
+    // Core ends that turn and starts another: Ctrl+. stops this one too.
+    act(() => { c.emit("session.event", { session_id: "s_forge", seq: 2, ts: 2_000, ev: { kind: "final", cancelled: true } }); });
+    act(() => { c.emit("session.event", { session_id: "s_forge", seq: 3, ts: 2_100, ev: { kind: "message", role: "user", text: "again" } }); });
+    act(() => { c.emit("session.event", { session_id: "s_forge", seq: 4, ts: 2_200, ev: { kind: "turn_started" } }); });
+    await screen.findByRole("button", { name: "Stop", exact: true } as never);
     fireEvent.keyDown(document.body, { key: ".", ctrlKey: true });
     await waitFor(() => { expect(c.seen("session.cancel")).toHaveLength(2); });
   });
 
-  it("says Will send after this step for a message sent mid-turn, until Core echoes it", async () => {
+  it("says Will send after this step for a message sent mid-turn until Core starts the turn that reads it", async () => {
+    // Core records a message sent mid-turn at once but holds it until the running turn ends
+    // (DESIGN §6.5): the note stays on Core's row until the next turn starts.
     const { c } = open("/team/forge", core({ events: running, state: "running" }));
     const f = await field();
     type(f, "and also this");
@@ -88,8 +95,14 @@ describe("Composer (S05)", () => {
     const thread = await log();
     await waitFor(() => { expect(thread).toHaveTextContent("Will send after this step"); });
     act(() => { c.emit("session.event", { session_id: "s_forge", seq: 2, ts: 2_000, ev: { kind: "message", role: "user", text: "and also this" } }); });
+    await waitFor(() => { expect(within(thread).getAllByText("and also this")).toHaveLength(1); });
+    await settle();
+    expect(within(thread).getAllByText("Will send after this step")).toHaveLength(1);
+    expect(within(thread).getAllByRole("article", { name: "You" }).at(-1)).toHaveTextContent("Will send after this step");
+    act(() => { c.emit("session.event", { session_id: "s_forge", seq: 3, ts: 2_100, ev: { kind: "message", role: "assistant", text: "First done." } }); });
+    act(() => { c.emit("session.event", { session_id: "s_forge", seq: 4, ts: 2_200, ev: { kind: "final" } }); });
+    act(() => { c.emit("session.event", { session_id: "s_forge", seq: 5, ts: 2_300, ev: { kind: "turn_started" } }); });
     await waitFor(() => { expect(thread).not.toHaveTextContent("Will send after this step"); });
-    expect(within(thread).getAllByText("and also this")).toHaveLength(1);
   });
 
   it("shows Waiting to send while offline", async () => {

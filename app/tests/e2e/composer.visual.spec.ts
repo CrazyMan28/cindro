@@ -19,7 +19,8 @@ const SIZES = [["compact", 412, 915], ["expanded", 1280, 800]] as const;
 async function shot(page: Page, name: string) {
   await page.evaluate(() => document.fonts.ready);
   await page.waitForTimeout(300);
-  await expect(page).toHaveScreenshot(name, { animations: "disabled", caret: "hide" });
+  // The ping round trip in the top bar changes from run to run.
+  await expect(page).toHaveScreenshot(name, { animations: "disabled", caret: "hide", mask: [page.getByText(/^(<1|\d+) ms$/)] });
 }
 
 async function start(page: Page, theme: string, width: number, height: number, core: ScriptedCore) {
@@ -56,7 +57,9 @@ for (const theme of ["dark", "light"] as const) {
       await expect(page.getByText("Will send after this step")).toBeVisible();
       await field.fill("and tag the release");
       await field.press("Enter");
-      await expect(page.getByText("Will send after this step")).toHaveCount(2);
+      await expect(page.getByText("and tag the release")).toBeVisible();
+      // Two messages waiting for the step say so once, under the last.
+      await expect(page.getByText("Will send after this step")).toHaveCount(1);
       await field.blur();
       await shot(page, `composer-${theme}-${size}-working.png`);
     });

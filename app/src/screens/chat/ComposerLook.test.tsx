@@ -10,7 +10,7 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as images from "../../services/images";
-import { core, enter, field, log, open, paste, png, type } from "../../../tests/setup/chatCore";
+import { core, enter, field, log, open, paste, png, running, type } from "../../../tests/setup/chatCore";
 
 beforeEach(() => {
   vi.spyOn(images, "prepareImage").mockImplementation((file: File) =>
@@ -52,12 +52,28 @@ describe("Waiting bubbles (S05 fixes)", () => {
     const articles = within(thread).getAllByRole("article", { name: "You" });
     expect(articles.at(-1)).toHaveTextContent("Waiting to send");
   });
+
+  it("several messages sent mid-turn say Will send after this step once, under the last", async () => {
+    open("/team/forge", core({ events: running, state: "running" }));
+    const f = await field();
+    await screen.findByRole("button", { name: "Queue" });
+    type(f, "first after");
+    enter(f);
+    type(f, "second after");
+    enter(f);
+    const thread = await log();
+    await waitFor(() => { expect(thread).toHaveTextContent("second after"); });
+    expect(within(thread).getAllByText("Will send after this step")).toHaveLength(1);
+    const articles = within(thread).getAllByRole("article", { name: "You" });
+    expect(articles.at(-1)).toHaveTextContent("Will send after this step");
+  });
 });
 
 describe("The field grows without CSS field-sizing (S05 fixes)", () => {
   it("sets its height from its content where the webview lacks field-sizing", async () => {
-    const supports = CSS.supports.bind(CSS);
-    vi.spyOn(CSS, "supports").mockImplementation((...a: [string, string?]) => (a[0] === "field-sizing" ? false : supports(...(a as [string, string]))));
+    // happy-dom hands out a new CSS object on each read, so the method is replaced on its class.
+    const proto = Object.getPrototypeOf(CSS) as { supports: (a: string, b?: string) => boolean };
+    vi.spyOn(proto, "supports").mockImplementation((a: string) => a !== "field-sizing");
     vi.spyOn(HTMLTextAreaElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLTextAreaElement) {
       return 24 * Math.max(1, this.value.split("\n").length);
     });

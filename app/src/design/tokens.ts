@@ -8,6 +8,9 @@ export const tokens = {
   "s3": "#18140f",
   "s4": "#2b251e",
   "s4Hover": "#362e25",
+  "pick": "#3a3127",
+  "modeOn": "#efe7da",
+  "modeOnFg": "#16120d",
   "line": "#352d24",
   "line2": "#463c30",
   "controlLine": "#75695a",
@@ -56,6 +59,9 @@ export const tokens = {
   "s3": "#efe8dc",
   "s4": "#e9dfcf",
   "s4Hover": "#ded3c1",
+  "pick": "#e6dbc9",
+  "modeOn": "#fffdf8",
+  "modeOnFg": "#221d17",
   "line": "#e6dccb",
   "line2": "#d9cdb9",
   "controlLine": "#8f836f",
@@ -204,7 +210,8 @@ export const tokens = {
   "thumb": 28,
   "bubbleImage": 120,
   "slashMenu": 420,
-  "modeTouch": 40
+  "modeTouch": 40,
+  "toolFine": 36
  },
  "opacity": {
   "disabled": 0.5,
@@ -440,11 +447,13 @@ export const tokens = {
   "clockHidden": 1000,
   "stillWorking": 30000,
   "prefetchHover": 120,
-  "agentsPoll": 5000
+  "agentsPoll": 5000,
+  "stopWait": 10000
  },
  "tint": {
   "scrim": 0.55,
-  "blur": 14
+  "blur": 14,
+  "inkHover": 1.12
  },
  "elevation": {
   "dark": {

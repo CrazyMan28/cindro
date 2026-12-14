@@ -329,7 +329,7 @@ Each screen lists its anatomy, data, states and motion. Every empty or error sta
 - **Simple vs Detailed:** Simple shows messages, approvals, errors, the status line and chips. Detailed adds tool calls (args and results), steps, `aside` text, policy decisions, routing, timings, model/provider, token usage and evidence links. Switching keeps the scroll anchor on the same message (lossless; nothing is re-fetched).
 - **Status line + composer:**
   - The composer is an e3 well with radius 18, auto-growing to 8 lines.
-  - Left: attach and mode pill (Chat · Plan · Build · Co-worker).
+  - Left: attach and mode pill (Chat · Plan · Co-worker; Build is not a per-chat mode, §12).
   - Right: mic, then **Send** and **Stop** side by side. Stop shows only while a turn runs and never replaces Send. While a turn runs, Send becomes **Queue** (icon and label change, colour does not), and a queued chip says "Will send after this step".
   - Attachment chips warn before sending ("Atlas's brain can't see images · Switch").
   - Intent ghost chips and the `/` menu sit above the composer.
@@ -526,7 +526,7 @@ Per MOTION.md §2. Reduced motion is on when the OS says so (`prefers-reduced-mo
 ### 8.4 Progress you can feel
 
 - **Job card:** steps (✓ done, ● current with an elapsed timer, ◌ next if known) and a 2 px progress hairline in the bot colour.
-- **Haptics (Android):** a light tick on send, a double tick on approve success, one heavy tick on STOP. Desktop is silent by default (optional soft cues).
+- **Haptics (Android):** a light tick on send, a double tick on approve success, one heavy tick on STOP (stop everything), and an error buzz when a message didn't send (S05). The chat's own Stop and "Stopped" have no haptic. Desktop is silent by default (optional soft cues).
 - **Completion:** the job card holds "Done" for 6 s (`doneHold`), then collapses into a receipt, and the Now item moves to Handled. The face is separate. It shows `happy` for as long as Core reports it: Core's `face_state` is `happy` for 30 s after a verified task (`kHappyWindowMs`), unless a higher state wins. The app never shortens or overrides it (§12).
 
 ---
@@ -740,6 +740,8 @@ Suspend and resume use `onboarding.suspend`, `onboarding.retry` and `onboarding.
 | Home: a TodayStrip in chat (Direction 0) vs a Home page (plan) | **Home page** is primary; the TodayStrip is a collapsible line in the executive chat | The plan says the app opens on Home |
 | Settings window: separate OS window vs in-window | **In-window sheet** | No second socket, a real shared element, less disorientation |
 | Inbox segments: 6 vs fewer | **3 segments** + Captures filter | Scannability |
+| Build in the composer's mode pill (§6.5) vs Core's one global `agent_mode` | **No Build in the pill.** Build is L04's PlanCard "Approve & build" plus the global plan/build setting (P06 Permissions, also sayable in chat) | Core has no per-chat Build; a pill that changed every chat would lie (S05) |
+| Cut-in with a "Steering" pill (MOTION §4, C1) vs Queue and "Will send after this step" (§6.5) | **Queue until Core ships C1.** The message waits for the running turn, and says so on your message until Core starts the turn that reads it; then the Steering pill (L02 with C1) | Core holds a message sent mid-turn (S05) |
 | Esc as stop-turn | **No.** Esc only closes layers; Ctrl . stops the turn | Accidental stops |
 | Done duration: 30 s (face-spec and Core) vs 6 s (`doneHold`) | **Both, for different things.** The **face** shows `happy` for as long as Core's `face_state` says so. That is 30 s after a verified task (face-spec `truthfulStates` "task verified in the last 30 s", Core `kHappyWindowMs` in `core/include/jarvis/BotFaceState.h`), unless a higher state wins. The app never overrides it (F03 `clientFaceState`). The **UI's Done moment** (the job card's "Done", the Undo toast) holds 6 s (`doneHold` and `undoHold` tokens), then becomes a receipt that persists. | The face must be truthful and match Core and the other surfaces. A 6 s face would need a Core change to the shared spec. The card is the app's own timing, and a long Done card reads as stale. |
 | Skeleton delay (60 ms) | **150 ms show, 300 ms minimum** | Avoids flashes and flicker |

@@ -431,3 +431,35 @@ describe("the app store", () => {
     expect(fns.size).toBe(0);
   });
 });
+
+describe("rows Core skips live (S05: a chat that isn't a talker's)", () => {
+  // Core stores such a chat's user messages but pushes no session.event for them, so the live seqs
+  // jump; the first missing seq is kept as `hole` until a history page reaches past it.
+  const page = (events: { seq: number; ev: Record<string, unknown> }[], last = events.at(-1)?.seq ?? -1) =>
+    rpc("session.history", { session_id: "s", limit: 60 }, { session: { id: "s", state: "running" }, events: events.map((r) => ({ ts: 1, ...r })), last_seq: last });
+
+  it("marks the first seq a paged chat skipped live", () => {
+    const s = run([page([]), sessionEvent("s", 1, { kind: "turn_started" }), sessionEvent("s", 2, { kind: "thread_started" })]);
+    expect(s.sessions.s?.hole).toBe(0);
+  });
+
+  it("keeps no hole while the seqs follow on, nor for a chat no page was loaded for", () => {
+    expect(run([page([{ seq: 0, ev: { kind: "message", role: "user", text: "go" } }]), sessionEvent("s", 1, { kind: "turn_started" })]).sessions.s?.hole).toBeUndefined();
+    expect(run([sessionEvent("s", 5, { kind: "turn_started" })]).sessions.s?.hole).toBeUndefined();
+  });
+
+  it("a page that reaches past the hole fills it and clears it", () => {
+    const s = run([
+      page([]),
+      sessionEvent("s", 1, { kind: "turn_started" }),
+      page([{ seq: 0, ev: { kind: "message", role: "user", text: "go" } }, { seq: 1, ev: { kind: "turn_started" } }]),
+    ]);
+    expect(s.sessions.s?.hole).toBeUndefined();
+    expect(s.sessions.s?.rows.map((r) => r.seq)).toEqual([0, 1]);
+  });
+
+  it("keeps the first hole when another opens before it is filled", () => {
+    const s = run([page([]), sessionEvent("s", 1, { kind: "turn_started" }), sessionEvent("s", 4, { kind: "final" })]);
+    expect(s.sessions.s?.hole).toBe(0);
+  });
+});

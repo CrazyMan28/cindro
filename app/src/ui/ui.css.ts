@@ -321,8 +321,24 @@ export const chip = style([
     fontWeight: vars.type.chip.weight,
     cursor: "pointer",
     selectors: { "&:hover": { color: vars.color.fg, borderStyle: "solid", background: vars.color.s4 } },
+    "@media": { "(pointer: coarse)": { minHeight: vars.size.control } },
   },
 ]);
+
+/** The intent chip's sparkle, in the brand's warm accent. */
+export const chipIcon = style({ flex: "none", color: vars.color.terraText });
+
+/** The key that opens the chip (desktop only: a phone has no Tab key). */
+export const chipKey = style({
+  flex: "none",
+  fontFamily: vars.font.mono,
+  fontSize: vars.type.tiny.size,
+  color: vars.color.mut,
+  border: `${vars.size.hairline} solid ${vars.color.line2}`,
+  borderRadius: vars.radius.r1,
+  padding: `0 ${vars.space.s2}`,
+  "@media": { "(pointer: coarse)": { display: "none" } },
+});
 
 export const pill = styleVariants({
   done: { color: vars.color.greenText, background: vars.color.greenDim },

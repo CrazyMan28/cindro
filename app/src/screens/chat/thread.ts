@@ -254,10 +254,22 @@ export function restoreAnchor(items: readonly Item[], key: string): number {
   return best;
 }
 
-/** The model actually running: the last turn's reported model, else the session's. */
-export function runningModel(rows: readonly Row[], asked: string | undefined): { model: string | undefined; instead: string | undefined } {
+/**
+ * The model actually running: the last turn's reported model, else the session's. After a brain
+ * switch made here (`switched`), the switch is what was asked, and usage rows from before it are
+ * the old model's, so they no longer count.
+ */
+export function runningModel(
+  rows: readonly Row[],
+  sessionModel: string | undefined,
+  switched?: { model: string; after: number },
+): { model: string | undefined; instead: string | undefined } {
+  const last = rows.at(-1)?.seq ?? -1;
+  const asked = switched && last <= switched.after ? switched.model : sessionModel;
   for (let i = rows.length - 1; i >= 0; i--) {
-    const ev = rows[i]?.ev;
+    const r = rows[i];
+    const ev = r?.ev;
+    if (switched && r && r.seq <= switched.after) break;
     if (ev?.kind === "usage" && typeof ev.model === "string" && ev.model) {
       return { model: ev.model, instead: asked && asked !== ev.model ? asked : undefined };
     }
@@ -270,6 +282,21 @@ export function lastUserText(rows: readonly Row[]): string | undefined {
   for (let i = rows.length - 1; i >= 0; i--) {
     const ev = rows[i]?.ev;
     if (ev?.kind === "message" && ev.role === "user" && typeof ev.text === "string") return ev.text;
+  }
+  return undefined;
+}
+
+/**
+ * Where Core's held messages start (S05, DESIGN §6.5 "Will send after this step"): the running
+ * turn's `turn_started` seq. Core records a message sent mid-turn at once but holds it until that
+ * turn's `final`; your rows after this seq wait for the next turn. Undefined when no turn runs.
+ */
+export function heldAfter(rows: readonly Row[], working: boolean): number | undefined {
+  if (!working) return undefined;
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const r = rows[i];
+    if (r?.ev.kind === "final") return undefined;
+    if (r?.ev.kind === "turn_started") return r.seq;
   }
   return undefined;
 }

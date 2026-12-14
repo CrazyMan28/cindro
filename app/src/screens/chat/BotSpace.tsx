@@ -22,13 +22,13 @@ import {
   useStopTurn,
   useThreadFeed,
 } from "../../services/chat";
-import { useBubbles, useSendMessage } from "../../services/composer";
+import { useBubbles, useSendMessage, useStopping, useSwitched } from "../../services/composer";
 import { useConnection, useReadiness } from "../../services/services";
 import * as s from "./chat.css";
 import { Composer } from "./Composer";
 import { ModelChip } from "./ModelChip";
 import { Thread } from "./Thread";
-import { lastUserText, runningModel, threadItems } from "./thread";
+import { heldAfter, lastUserText, runningModel, threadItems } from "./thread";
 import { TodayStrip } from "./TodayStrip";
 
 export function BotSpace() {
@@ -48,17 +48,20 @@ function Space({ botId, sessionId }: { botId: string; sessionId: string | undefi
   const session = useSession(sid);
   const feed = useThreadFeed(sid);
   const [detail, setDetail] = useDetail("chat");
-  const stop = useStopTurn(sid);
+  const cancel = useStopTurn(sid);
   const save = useSaveFile(sid);
   const caughtUp = useCaughtUp(sid);
   const activity = useBotActivity(botId, sid);
   const { state } = useConnection();
   const rows = sessionRows(session);
   const items = useMemo(() => threadItems(rows, { detail }), [rows, detail]);
-  const model = runningModel(rows, session?.model);
+  const switched = useSwitched(sid);
+  const model = runningModel(rows, session?.model, switched);
   const lastMine = useMemo(() => lastUserText(rows), [rows]);
 
   const working = session?.working === true;
+  // Stop freezes the turn until Core's final: "Stopping…", no caret, one cancel.
+  const { stopping, stop } = useStopping(working, cancel);
   // What you sent (a reply chip or the composer) shows as your bubble until Core echoes it back.
   const pending = useBubbles(sid);
   const reply = useSendMessage(sid);
@@ -94,9 +97,11 @@ function Space({ botId, sessionId }: { botId: string; sessionId: string | undefi
         items={items}
         detail={detail}
         working={working}
+        stopping={stopping}
         streaming={session?.streaming ?? ""}
         offers={session?.offers ?? []}
         pending={pending}
+        heldAfter={heldAfter(rows, working)}
         hasOlder={session?.hasOlder === true}
         loadingOlder={feed.loadingOlder}
         onLoadOlder={feed.loadOlder}
@@ -104,7 +109,7 @@ function Space({ botId, sessionId }: { botId: string; sessionId: string | undefi
         onSave={(o) => { save(o.file_id, o.name); }}
         caughtUp={caughtUp}
       />
-      <Composer sid={sid} botId={botId} name={name} working={working} model={model.model} lastMine={lastMine} stop={stop} />
+      <Composer sid={sid} botId={botId} name={name} working={working} stopping={stopping} model={model.model} lastMine={lastMine} stop={stop} />
     </div>
   );
 }

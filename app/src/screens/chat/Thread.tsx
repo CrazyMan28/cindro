@@ -27,10 +27,14 @@ export interface ThreadProps {
   /** Which Simple/Detailed level the items are for (the anchor is kept across a switch). */
   detail: string;
   working: boolean;
+  /** Stop was pressed: the streaming reply freezes until Core's final. */
+  stopping?: boolean;
   streaming: string;
   offers: readonly FileOffer[];
   /** What you sent that Core hasn't echoed yet (S05: from the outbox). */
   pending: readonly Bubble[];
+  /** The running turn's start: your rows after it wait for the next turn (thread.ts `heldAfter`). */
+  heldAfter?: number | undefined;
   hasOlder: boolean;
   loadingOlder: boolean;
   onLoadOlder: () => void;
@@ -91,6 +95,20 @@ export function Thread(p: ThreadProps) {
     if (atEnd.current && count > 0) v.scrollToIndex(count - 1, { align: "end" });
   }, [count, v, p.streaming]);
 
+  // The thread got shorter (the composer grew, a chip or Stop appeared): stay at the end if you were there.
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el || typeof ResizeObserver === "undefined") return undefined;
+    let last = el.clientHeight;
+    const ro = new ResizeObserver(() => {
+      const h = el.clientHeight;
+      if (h < last && atEnd.current) el.scrollTop = el.scrollHeight;
+      last = h;
+    });
+    ro.observe(el);
+    return () => { ro.disconnect(); };
+  }, []);
+
   // Older rows above, or a Simple/Detailed switch: keep the first item you were reading in place.
   const firstKey = p.items[0]?.key;
   useEffect(() => {
@@ -105,6 +123,13 @@ export function Thread(p: ThreadProps) {
     p.caughtUp.dismiss();
   };
 
+  // Your messages Core holds for the next turn say so once, under the last of them, unless a
+  // message still on its way after them says it already.
+  const held = p.heldAfter;
+  const heldNote = held === undefined || p.pending.some((b) => b.status === "queued")
+    ? undefined
+    : p.items.findLast((i) => i.type === "message" && i.role === "user" && i.seq > held)?.seq;
+
   const draw = (e: Entry): ReactNode => {
     switch (e.kind) {
       case "offer":
@@ -112,9 +137,9 @@ export function Thread(p: ThreadProps) {
       case "pending":
         return <PendingBubble bubble={e.bubble} />;
       case "streaming":
-        return <StreamingBubble text={e.text} botName={p.botName} />;
+        return <StreamingBubble text={e.text} botName={p.botName} stopping={p.stopping === true} />;
       case "item":
-        return <ItemView item={e.item} {...p} />;
+        return <ItemView item={e.item} {...p} heldNote={heldNote} />;
     }
   };
 
@@ -153,12 +178,12 @@ export function Thread(p: ThreadProps) {
   );
 }
 
-function ItemView({ item, botName, sessionId, working, pending, onReply }: ThreadProps & { item: Item }) {
+function ItemView({ item, botName, sessionId, working, pending, onReply, heldNote }: ThreadProps & { item: Item; heldNote: number | undefined }) {
   switch (item.type) {
     case "message":
       return (
         <>
-          <Message item={item} botName={botName} />
+          <Message item={item} botName={botName} note={item.seq === heldNote ? pages.chat.bubble.queued : undefined} />
           {item.chips.length > 0 && pending.length === 0 && <ReplyChips chips={item.chips} onPick={onReply} />}
         </>
       );

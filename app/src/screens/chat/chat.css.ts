@@ -360,8 +360,23 @@ export const retryButton = style([
 
 /* ── S05: the composer ─────────────────────────────────────────────── */
 
-/** Holds the composer and its / menu (the menu floats above it). */
-export const dock = style({ position: "relative", flex: "none" });
+/** On compact the composer stands in for the floating ask bar (shell): inset from the edges. */
+const compact = "[data-size='compact'] &";
+
+/** Holds the composer and its / menu (the menu floats above it); room under the well. */
+export const dock = style({
+  position: "relative",
+  flex: "none",
+  display: "flex",
+  flexDirection: "column",
+  gap: vars.space.s2,
+  paddingBottom: vars.space.s5,
+  selectors: {
+    [compact]: {
+      padding: `${vars.space.s2} ${vars.space.s4} calc(${vars.space.s3} + env(safe-area-inset-bottom))`,
+    },
+  },
+});
 
 /** The well: e3, radius r3; the ring shows the focus of anything inside it. */
 export const composer = style({
@@ -374,10 +389,13 @@ export const composer = style({
   border: `${vars.size.hairline} solid ${vars.elevation.e3.border}`,
   boxShadow: vars.elevation.e3.shadow,
   transition: `box-shadow ${vars.duration.tap} ${vars.curve.out}`,
-  selectors: { "&:focus-within": { boxShadow: `0 0 0 ${vars.size.focus} ${vars.color.focus}, ${vars.elevation.e3.shadow}` } },
+  selectors: {
+    "&:focus-within": { boxShadow: `0 0 0 ${vars.size.focus} ${vars.color.focus}, ${vars.elevation.e3.shadow}` },
+    [compact]: { paddingLeft: vars.space.s4 },
+  },
 });
 
-/** The field: grows with the text up to eight lines, then scrolls. */
+/** The field: grows with the text up to eight lines, then scrolls (script sizes it where field-sizing is missing). */
 export const field = style({
   width: "100%",
   border: 0,
@@ -394,13 +412,18 @@ export const field = style({
   overflowY: "auto",
   fieldSizing: "content",
   selectors: {
+    // The well's ring is the field's: never a second box inside it.
+    "&:focus-visible": { outline: "none" },
     "&::placeholder": { fontFamily: vars.type.ask.family, fontStyle: "italic", fontSize: vars.type.ask.size, color: vars.color.mut },
   },
 });
 
-/** The row under the field: mode pill and tools on the left, Stop and Send on the right. */
-export const composerRow = style({ display: "flex", alignItems: "center", gap: vars.space.s2, flexWrap: "wrap" });
-export const grow = style({ flex: 1 });
+/** The row under the field: modes and tools on the left (they may wrap), Stop and Send on the right (never apart). */
+/** In a compact window the row tightens so it keeps one line (review UI #10). */
+const tightInCompact = { [compact]: { gap: vars.space.s1 } };
+export const composerRow = style({ display: "flex", alignItems: "center", gap: vars.space.s2, selectors: tightInCompact });
+export const composerTools = style({ display: "flex", alignItems: "center", gap: vars.space.s2, flexWrap: "wrap", minWidth: 0, flex: 1, selectors: tightInCompact });
+export const composerActions = style({ display: "flex", alignItems: "center", gap: vars.space.s2, flexWrap: "nowrap", flex: "none", marginLeft: "auto", selectors: tightInCompact });
 
 /** A round icon button (attach, commands). */
 export const iconButton = style([
@@ -409,6 +432,7 @@ export const iconButton = style([
     ...quiet,
     display: "inline-grid",
     placeItems: "center",
+    flex: "none",
     width: vars.size.control,
     height: vars.size.control,
     borderRadius: vars.radius.pill,
@@ -419,8 +443,20 @@ export const iconButton = style([
       "&:focus-visible": focus,
       '&[aria-expanded="true"]': { color: vars.color.fg, background: vars.color.s3 },
     },
+    "@media": {
+      // A mouse needs less than a finger: in a compact window on a fine pointer the icons shrink a little.
+      "(pointer: fine)": { selectors: { [compact]: { width: vars.size.toolFine, height: vars.size.toolFine } } },
+    },
   },
 ]);
+
+/** Send and Stop as round icon buttons in a compact window: 44 for a finger, 36 for a mouse. */
+const roundInCompact = { [compact]: { justifyContent: "center", width: vars.size.control, minWidth: vars.size.control, padding: 0, gap: 0 } };
+const roundFine = {
+  "(pointer: fine)": {
+    selectors: { [compact]: { width: vars.size.toolFine, minWidth: vars.size.toolFine, minHeight: vars.size.toolFine, height: vars.size.toolFine } },
+  },
+};
 
 /** Send / Queue: one ink pill whose colour never changes; only the label and icon do. */
 export const send = style([
@@ -439,13 +475,31 @@ export const send = style([
     fontSize: vars.type.button.size,
     fontWeight: vars.type.button.weight,
     cursor: "pointer",
+    overflow: "hidden",
+    transition: `background-color ${vars.duration.tap} ${vars.curve.out}, transform ${vars.duration.tap} ${vars.curve.out}, filter ${vars.duration.tap} ${vars.curve.out}`,
     selectors: {
+      "&:hover:not(:disabled)": { filter: `brightness(${vars.tint.inkHover})` },
       "&:active": { transform: `scale(${vars.pressScale})` },
       "&:focus-visible": focus,
       "&:disabled": { opacity: vars.opacity.disabled, cursor: "default", transform: "none" },
+      ...roundInCompact,
     },
+    "@media": roundFine,
   },
 ]);
+/** Send's icon and word, cross-faded when it turns into Queue. */
+export const sendFace = style({ display: "inline-flex", alignItems: "center", gap: vars.space.s2 });
+
+/**
+ * Send's and Stop's word. In a compact window only the icon shows, so modes, image, Commands, Stop
+ * and Send keep one row (DESIGN §6.5); the word stays in the accessible name.
+ */
+export const actionWord = style({
+  selectors: {
+    [compact]: { position: "absolute", width: 1, height: 1, overflow: "hidden", clipPath: "inset(50%)", whiteSpace: "nowrap" },
+  },
+});
+
 
 /** Stop beside Send while a turn runs: the one loud control then. */
 export const stopTurn = style([
@@ -454,6 +508,7 @@ export const stopTurn = style([
     display: "inline-flex",
     alignItems: "center",
     gap: vars.space.s2,
+    flex: "none",
     minHeight: vars.size.control,
     padding: `0 ${vars.space.s5}`,
     border: `${vars.size.hairline} solid ${vars.color.redDim}`,
@@ -463,13 +518,21 @@ export const stopTurn = style([
     font: "inherit",
     fontSize: vars.type.button.size,
     fontWeight: vars.type.button.weight,
+    whiteSpace: "nowrap",
     cursor: "pointer",
-    selectors: { "&:hover": { background: vars.color.red, color: vars.color.inkFg }, "&:active": { transform: `scale(${vars.pressScale})` }, "&:focus-visible": focus },
+    selectors: {
+      "&:hover:not(:disabled)": { background: vars.color.red, color: vars.color.inkFg },
+      "&:active": { transform: `scale(${vars.pressScale})` },
+      "&:focus-visible": focus,
+      "&:disabled": { cursor: "default", opacity: vars.opacity.pending },
+      ...roundInCompact,
+    },
+    "@media": roundFine,
   },
 ]);
 
-/** The mode pill: Chat · Plan (· Co-worker). */
-export const modes = style({ display: "inline-flex", gap: vars.space.s1, padding: vars.space.s1, borderRadius: vars.radius.pill, background: vars.color.s3 });
+/** The mode pill: Chat · Plan (· Co-worker). The pressed segment is a raised card in light, ink in dark. */
+export const modes = style({ display: "inline-flex", flex: "none", gap: vars.space.s1, padding: vars.space.s1, borderRadius: vars.radius.pill, background: vars.color.s3 });
 export const mode = style([
   press,
   {
@@ -479,36 +542,89 @@ export const mode = style([
     borderRadius: vars.radius.pill,
     fontSize: vars.type.small.size,
     fontWeight: vars.weight.semibold,
+    whiteSpace: "nowrap",
     selectors: {
+      [compact]: { padding: `0 ${vars.space.s3}` },
       "&:hover": { color: vars.color.fg },
       "&:focus-visible": focus,
-      '&[aria-pressed="true"]': { background: vars.color.fg, color: vars.color.inkFg },
+      '&[aria-pressed="true"]': { background: vars.color.modeOn, color: vars.color.modeOnFg, boxShadow: vars.elevation.e1.shadow },
       "&:disabled": { opacity: vars.opacity.disabled, cursor: "default" },
     },
+    "@media": { "(pointer: coarse)": { minHeight: vars.size.modeTouch } },
   },
 ]);
-export const modeNote = style({ color: vars.color.mut, fontSize: vars.type.tiny.size });
 
-/** Attached images: small tags with a remove button. */
-export const attach = style({ display: "flex", flexWrap: "wrap", gap: vars.space.s2, listStyle: "none", margin: 0, padding: 0 });
+/** A one-line note above the field (plan mode from elsewhere, a picture being read, the image hint). */
+export const fieldNote = style({
+  display: "flex",
+  alignItems: "center",
+  gap: vars.space.s2,
+  margin: 0,
+  minHeight: vars.size.pillAction,
+  color: vars.color.mut,
+  fontSize: vars.type.small.size,
+  lineHeight: vars.type.small.line,
+  "@media": { "(pointer: coarse)": { minHeight: vars.size.control } },
+});
+export const noteGlyph = style({ flex: "none" });
+
+/** "Forge's brain can't see images" with a Switch pill: amber, one short row. */
+export const hint = style([fieldNote, { color: vars.color.amberText }]);
+
+/** A small soft pill inside a note (Switch, Open Safety): 28 px, 44 px to touch. */
+export const softPill = style([
+  press,
+  {
+    ...quiet,
+    display: "inline-flex",
+    alignItems: "center",
+    flex: "none",
+    minHeight: vars.size.pillAction,
+    padding: `0 ${vars.space.s4}`,
+    borderRadius: vars.radius.pill,
+    background: vars.color.s4,
+    color: vars.color.fg,
+    fontSize: vars.type.small.size,
+    fontWeight: vars.weight.semibold,
+    selectors: { "&:hover": { background: vars.color.s4Hover }, "&:focus-visible": focus },
+    "@media": { "(pointer: coarse)": { minHeight: vars.size.control } },
+  },
+]);
+
+/** Attached images: a thumbnail tag each with Remove; one scrolling row on the phone. */
+export const attach = style({
+  display: "flex",
+  flexWrap: "wrap",
+  gap: vars.space.s2,
+  listStyle: "none",
+  margin: 0,
+  padding: 0,
+  selectors: { [compact]: { flexWrap: "nowrap", overflowX: "auto" } },
+});
 export const attachTag = style({
   display: "inline-flex",
   alignItems: "center",
+  flex: "none",
   gap: vars.space.s2,
-  paddingLeft: vars.space.s4,
+  padding: `${vars.space.s1} 0 ${vars.space.s1} ${vars.space.s1}`,
   borderRadius: vars.radius.pill,
   background: vars.color.s3,
   color: vars.color.fg,
   fontSize: vars.type.small.size,
   maxWidth: vars.size.measure,
 });
-export const attachName = style({ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
-export const attachRemove = style([iconButton, { width: vars.size.pillAction, height: vars.size.pillAction }]);
+export const attachThumb = style({ flex: "none", width: vars.size.thumb, height: vars.size.thumb, borderRadius: vars.radius.pill, objectFit: "cover" });
+export const attachName = style({ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
+export const attachRemove = style([
+  iconButton,
+  {
+    width: vars.size.pillAction,
+    height: vars.size.pillAction,
+    "@media": { "(pointer: coarse)": { width: vars.size.control, height: vars.size.control } },
+  },
+]);
 
-/** "Forge's brain can't see images" with a Switch button. */
-export const hint = style({ display: "flex", alignItems: "center", gap: vars.space.s3, color: vars.color.amberText, fontSize: vars.type.small.size });
-
-/** The / menu: a card above the composer. */
+/** The / menu: a card above the composer, at most 420 px (60% of the window, 55% on the phone). */
 export const slash = style({
   position: "absolute",
   insetInline: 0,
@@ -517,18 +633,24 @@ export const slash = style({
   marginInline: "auto",
   width: "100%",
   maxWidth: vars.size.askDialog,
-  maxHeight: vars.size.askBar,
+  maxHeight: `min(60dvh, ${vars.size.slashMenu})`,
   overflowY: "auto",
   padding: `${vars.space.s2} ${vars.space.s4} ${vars.space.s4}`,
   borderRadius: vars.radius.card,
   background: vars.elevation.e4.bg,
   border: `${vars.size.hairline} solid ${vars.elevation.e4.border}`,
   boxShadow: vars.elevation.e4.shadow,
+  transformOrigin: "bottom center",
   zIndex: Z.float,
+  selectors: {
+    [compact]: { insetInline: vars.space.s4, width: "auto", maxHeight: `min(55dvh, ${vars.size.slashMenu})` },
+  },
 });
 export const slashGroup = style({ listStyle: "none", margin: 0, padding: 0 });
 export const slashLabel = style({
-  display: "block",
+  display: "flex",
+  alignItems: "center",
+  gap: vars.space.s2,
   padding: `${vars.space.s3} ${vars.space.s3} ${vars.space.s1}`,
   color: vars.color.mut,
   fontSize: vars.type.label.size,
@@ -538,14 +660,17 @@ export const slashLabel = style({
 });
 export const slashItem = style({
   display: "flex",
-  alignItems: "baseline",
+  alignItems: "center",
   gap: vars.space.s4,
   minHeight: vars.size.control,
   padding: `${vars.space.s2} ${vars.space.s3}`,
   borderRadius: vars.radius.r1,
   color: vars.color.fg,
   cursor: "pointer",
-  selectors: { "&:hover, &[aria-selected=\"true\"]": { background: vars.color.s3 } },
+  selectors: {
+    "&:hover": { background: vars.color.s4 },
+    '&[aria-selected="true"]': { background: vars.color.pick, boxShadow: `inset ${vars.size.focus} 0 0 ${vars.color.focus}` },
+  },
 });
 export const slashName = style({ fontFamily: vars.font.mono, fontSize: vars.type.mono.size, whiteSpace: "nowrap" });
 export const slashDesc = style({ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: vars.color.mut, fontSize: vars.type.small.size });

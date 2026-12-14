@@ -62,7 +62,22 @@ export const slashOptionId = (menuId: string, key: string) => `${menuId}-${key.r
 const has = (s: string, f: string) => s.toLowerCase().includes(f);
 const insert = (name: string): SlashPick => ({ kind: "insert", text: `/${name} ` });
 
-export function slashGroups(src: SlashSources, filter: string): SlashGroup[] {
+/** What the Brains group says of each model: the one running now, and whether it sees images. */
+export interface BrainInfo {
+  now?: string | undefined;
+  sees?: (model: string) => boolean | undefined;
+  /** Opened from "can't see images": the models that see images come first. */
+  visionFirst?: boolean;
+}
+
+function brainAbout(model: string, info: BrainInfo): string {
+  const words = pages.chat.slash;
+  const sees = info.sees?.(model);
+  const parts = [model === info.now ? words.now : "", sees === true ? words.seesImages : sees === false ? words.noImages : ""].filter(Boolean);
+  return parts.length > 0 ? parts.join(" · ") : words.useBrain;
+}
+
+export function slashGroups(src: SlashSources, filter: string, info: BrainInfo = {}): SlashGroup[] {
   const f = filter.trim().toLowerCase();
   const ok = (name: string) => !f || has(name, f);
   const words = pages.chat.slash;
@@ -87,11 +102,18 @@ export function slashGroups(src: SlashSources, filter: string): SlashGroup[] {
     {
       name: words.brains,
       items: src.brains
-        ? src.brains.models.filter(ok).map((m) => ({ key: `r:${m}`, label: m, about: words.useBrain, pick: { kind: "brain" as const, brain: src.brains?.brain ?? "", model: m } }))
+        ? brainOrder(src.brains.models.filter(ok), info).map((m) => ({ key: `r:${m}`, label: m, about: brainAbout(m, info), pick: { kind: "brain" as const, brain: src.brains?.brain ?? "", model: m } }))
         : [],
     },
   ];
   return groups.filter((g) => g.items.length > 0);
+}
+
+/** Models in Core's order; from the hint, those that see images first (stable otherwise). */
+function brainOrder(models: readonly string[], info: BrainInfo): string[] {
+  if (!info.visionFirst) return [...models];
+  const rank = (m: string) => (info.sees?.(m) === true ? 0 : 1);
+  return [...models].sort((a, b) => rank(a) - rank(b));
 }
 
 /** What sending `text` does: a known `/word` runs, anything else is a message. `from` is the menu pick, which wins. */
