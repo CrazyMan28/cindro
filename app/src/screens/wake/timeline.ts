@@ -40,6 +40,21 @@ export function wakeBeats(reduced: boolean): BeatAt[] {
   ];
 }
 
+/** When the skip hint fades in: once the face has swelled (never over the first point of light). */
+export function hintAt(beats: readonly BeatAt[]): number {
+  const swell = beats.find((b) => b.beat === "swell");
+  return swell ? swell.at + ms("wakeSwell") : 0;
+}
+
+/**
+ * The reduced-motion wake's end: one fade, held long enough to read Core's lines when they came
+ * (DESIGN §6.1 "a 300 ms fade with plain text lines"), never past `wakeReducedCap`.
+ */
+export function reducedDoneAt(linesAt: number | undefined): number {
+  if (linesAt === undefined) return ms("wakeFade");
+  return Math.min(ms("wakeReducedCap"), Math.max(ms("wakeFade"), linesAt + ms("wakeReducedRead")));
+}
+
 /**
  * The beat playing at `t`: the last one that started before it. At 0 (and before) it is the
  * first beat, so beats that share a start time play in their listed order.
@@ -81,4 +96,17 @@ export function wakeFace(boot: unknown): WakeFace {
   const face = isRecord(exec.face) ? exec.face : {};
   const str = (v: unknown, d: string) => (typeof v === "string" && v.length > 0 ? v : d);
   return { name: str(exec.name, fallback.name), body: str(face.body, fallback.body), color: str(face.colour, fallback.color) };
+}
+
+export interface WakeLine {
+  text: string;
+  /** Amber: no Cindro Core answered here, so Connect comes next (DESIGN §6.1). */
+  tone: "plain" | "amber";
+}
+
+/** The boot lines, plus the amber "No Cindro Core on this computer yet" when nothing answered. */
+export function wakeLines(boot: unknown, noCore: boolean): WakeLine[] {
+  const lines: WakeLine[] = bootLines(boot).map((text) => ({ text, tone: "plain" }));
+  if (noCore) lines.push({ text: copy.noCore, tone: "amber" });
+  return lines;
 }

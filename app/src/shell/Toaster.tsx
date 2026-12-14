@@ -3,7 +3,9 @@
  * failure. The container is one polite live region that is always mounted, so a screen reader
  * hears each toast as it is put in (a region born with its words is often not read). Each toast
  * is a status named by its words (`aria-labelledby`), not a second live region. With a chat on
- * screen the toasts sit above its composer, never on it.
+ * screen the toasts sit above its composer, never on it. A toast's clock stops while the pointer
+ * or focus is on it, so its Undo can always be reached (WCAG 2.2.1). Its action runs only while it
+ * is up: a click during the exit animation does nothing.
  */
 import { AnimatePresence, motion as m } from "motion/react";
 import { useId, useLayoutEffect, useRef } from "react";
@@ -13,21 +15,32 @@ import { useToasts } from "../services/services";
 import type { Toast } from "../services/services";
 import * as s from "./shell.css";
 
-function ToastItem({ t, dismiss }: { t: Toast; dismiss: (id: number) => void }) {
+/** At most this many toasts at once (the newest), so they never wall off the page under them. */
+const SHOWN = 2;
+
+type ToastControls = Pick<ReturnType<typeof useToasts>, "act" | "hold" | "release">;
+
+function ToastItem({ t, act, hold, release }: { t: Toast } & ToastControls) {
   const textId = useId();
   return (
     // Rises less than the gap above the composer, so it never touches it, even mid-rise.
-    <m.div role="status" aria-live="off" aria-labelledby={textId} className={s.toast} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 8 }} transition={motion.land}>
+    <m.div
+      role="status"
+      aria-live="off"
+      aria-labelledby={textId}
+      className={s.toast}
+      initial={{ opacity: 0, y: 8 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0, y: 8 }}
+      transition={motion.land}
+      onPointerEnter={() => { hold(t.id); }}
+      onPointerLeave={() => { release(t.id); }}
+      onFocus={() => { hold(t.id); }}
+      onBlur={() => { release(t.id); }}
+    >
       <span id={textId}>{t.text}</span>
       {t.action && (
-        <button
-          type="button"
-          className={s.toastAction}
-          onClick={() => {
-            t.action?.run();
-            dismiss(t.id);
-          }}
-        >
+        <button type="button" className={s.toastAction} onClick={() => { act(t.id); }}>
           {t.action.label}
         </button>
       )}
@@ -36,7 +49,7 @@ function ToastItem({ t, dismiss }: { t: Toast; dismiss: (id: number) => void }) 
 }
 
 export function Toaster() {
-  const { toasts, dismiss } = useToasts();
+  const { toasts, act, hold, release } = useToasts();
   const box = useRef<HTMLDivElement>(null);
   const shown = toasts.length > 0;
   // Lifts the toasts above the chat's composer while any are shown (nothing with no composer).
@@ -62,8 +75,8 @@ export function Toaster() {
   return (
     <div ref={box} className={s.toaster} data-testid="toasts" aria-live="polite" aria-relevant="additions text">
       <AnimatePresence>
-        {toasts.map((t) => (
-          <ToastItem key={t.id} t={t} dismiss={dismiss} />
+        {toasts.slice(-SHOWN).map((t) => (
+          <ToastItem key={t.id} t={t} act={act} hold={hold} release={release} />
         ))}
       </AnimatePresence>
     </div>

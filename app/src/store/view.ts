@@ -16,9 +16,10 @@ export interface ThreadItem {
   aside: boolean;
 }
 
+/** Core's `ui.prefs` as it comes: the global `detail` and per-screen `screens`, unchecked. */
 export interface DetailPrefs {
-  level?: DetailLevel;
-  screens?: Record<string, DetailLevel>;
+  detail?: unknown;
+  screens?: unknown;
 }
 
 const ALWAYS: ReadonlySet<string> = new Set(["approval", "error", "question", "needs_input", "decision"]);
@@ -31,11 +32,19 @@ export function visibleItems<T extends ThreadItem>(items: readonly T[], level: D
   return items.filter((i) => shows(i, level));
 }
 
+const level = (v: unknown): DetailLevel | undefined => (v === "simple" || v === "detailed" ? v : undefined);
+
+/** A screen's level: its own override (`screens[screen]`), else the global `detail`, else Simple. */
 export function detailLevel(prefs: DetailPrefs, screen: string): DetailLevel {
-  return prefs.screens?.[screen] ?? prefs.level ?? "simple";
+  const screens = prefs.screens && typeof prefs.screens === "object" ? (prefs.screens as Record<string, unknown>) : {};
+  return level(screens[screen]) ?? level(prefs.detail) ?? "simple";
 }
 
-/** The item to keep in view after switching: the anchor, or the nearest shown one before it. */
+/**
+ * The item to keep in view after switching: the anchor, or the nearest shown one before it, from
+ * the whole list. (The chat keeps its anchor with S04's `restoreAnchor` instead: its item keys
+ * carry Core's seq, so the shown list alone finds the nearest one, across pages too.)
+ */
 export function anchorAfterSwitch(items: readonly ThreadItem[], anchorId: string, level: DetailLevel): string | undefined {
   const at = items.findIndex((i) => i.id === anchorId);
   if (at < 0) return undefined;

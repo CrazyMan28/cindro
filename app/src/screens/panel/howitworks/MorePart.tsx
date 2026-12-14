@@ -43,7 +43,7 @@ function MoreBody({ bot }: { bot: BotFacts }) {
   return (
     <>
       <Segmented
-        manual
+        commit="explicit"
         label={copy.more.answers(bot.name)}
         options={ARCHITECTURES.map((a) => ({ id: a, label: copy.more[a] }))}
         value={now}

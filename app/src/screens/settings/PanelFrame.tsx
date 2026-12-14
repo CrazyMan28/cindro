@@ -1,73 +1,181 @@
 /**
- * A tile's panel, in place under the tiles (S12): its rows from the registry, host-only rows hidden
- * on a client or a phone with one note (X8), the computer toggle (X5), and Ask Cindro instead.
+ * A tile's panel, in place under the tiles (S12): its rows from the registry on one surface, each
+ * with its glyph, what it is or Core's state, and where pressing it goes (BRIEF §5); host-only rows
+ * hidden on a client or a phone with one note (X8); the security switches (X5); You's sections
+ * with real controls (P01); Ask Cindro instead.
+ * Offline it says so first, with a retry. A picked search hit's row takes focus once.
  */
-import { useEffect, useId, useRef } from "react";
-import { settings as copy, shell } from "../../copy/strings";
+import { ChevronRight, MessageCircle } from "lucide-react";
+import { useNavigate } from "@tanstack/react-router";
+import { motion as m } from "motion/react";
+import { type KeyboardEvent, type Ref, useCallback, useEffect, useId, useRef } from "react";
+import { errors, settings as copy, shell } from "../../copy/strings";
+import { motion, reduced } from "../../design/motion";
+import { tokens } from "../../design/tokens";
 import type { Sheet } from "../../routes/search";
-import { useServices } from "../../services/services";
-import { useAskCindro, useComputerToggle, useCoreVersion, useOpenRow } from "../../services/settings";
+import { useReadiness, useRetry, useServices } from "../../services/services";
+import { useAskCindro, useCoreVersion, useOpenObjectives, useOpenPlace, useOpenRow } from "../../services/settings";
+import { useReducedMotion } from "../../shell/useReducedMotion";
 import { AskCindro } from "../../ui/AskCindro";
+import { Button } from "../../ui/Button";
+import { ErrorState } from "../../ui/ErrorState";
 import { HostOnlyNote } from "../../ui/HostOnlyNote";
-import { Toggle3 } from "../../ui/Toggle3";
-import { rowLabel, visibleRows, type SettingsRow } from "./registry";
+import { rowLabel, type SettingsRow, visibleRows } from "./registry";
+import { ROW_ICONS } from "./rowIcons";
+import { SecurityRow } from "./SecurityRow";
 import { YouPanel } from "./you/YouPanel";
 import * as s from "./settings.css";
 
-function ComputerRow({ row }: { row: SettingsRow }) {
-  const t = useComputerToggle();
+const FOCUSABLE = "button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex='-1'])";
+
+/** The row element's own control: the row's button, or the first control inside it (the switch). */
+function control(el: Element | null): HTMLElement | null {
+  if (!(el instanceof HTMLElement)) return null;
+  // A You section (P01) is a region that takes focus itself; Tab then walks its controls.
+  if (el.tagName === "SECTION") return el;
+  return el.matches(FOCUSABLE) ? el : el.querySelector<HTMLElement>(FOCUSABLE);
+}
+
+interface RowProps {
+  row: SettingsRow;
+  open: boolean;
+  describedBy: string;
+  /** Shown as a small tile (Connected) rather than a line in a list. */
+  asTile: boolean;
+  onPress: () => void;
+}
+
+function Row({ row, open, describedBy, asTile, onPress }: RowProps) {
+  const Icon = ROW_ICONS[row.id];
+  // A row that opens a place (Team, or a part of Cindro's How it works) goes there; the rest ask Cindro.
+  const Go = row.place || row.opens ? ChevronRight : MessageCircle;
+  const line = copy.rows[row.id].line;
   return (
-    <li className={s.toggleRow}>
-      <span className={s.rowHeading}>{rowLabel(row)}</span>
-      {t.value ? <Toggle3 label={copy.computerToggle} value={t.value} onChange={t.set} /> : <span className={s.summaryWait} aria-hidden="true" />}
-      {t.note?.kind === "pin" && <p className={s.note} role="status">{copy.needsPin}</p>}
-      {t.note?.kind === "refused" && <p className={s.refusal} role="status">{copy.refused(t.note.why)}</p>}
-      {t.note?.kind === "error" && <p className={s.refusal} role="status">{t.note.why}</p>}
+    <li className={asTile ? s.rowTileItem : s.rowItem}>
+      <button type="button" className={asTile ? s.tileRow : s.row} data-row={row.id} data-tone={open ? "needs" : undefined} aria-describedby={describedBy} onClick={onPress}>
+        <Icon className={s.rowIcon} size={tokens.size.glyph} aria-hidden="true" />
+        <span className={s.rowText}>
+          <span>{rowLabel(row)}</span>
+          {line && <span className={s.rowLine}>{line}</span>}
+        </span>
+        {open && <span className={s.setUp}>{copy.setUp}</span>}
+        <Go className={s.rowGo} size={tokens.size.glyph} aria-hidden="true" />
+      </button>
     </li>
   );
 }
 
-export function PanelFrame({ tile, focusRow }: { tile: Sheet; focusRow?: string | undefined }) {
+function About() {
+  const { version, failed, retry } = useCoreVersion();
+  if (version) return <p className={s.about}>{copy.aboutCore(version)}</p>;
+  if (!failed) return null;
+  return (
+    <div className={s.empty}>
+      <p className={s.note}>{copy.couldNotRead}</p>
+      <Button variant="secondary" onClick={retry}>{copy.tryAgain}</Button>
+    </div>
+  );
+}
+
+/** Arrow keys move through the rows (BRIEF §4); a switch keeps its own keys. */
+function onRowKeys(e: KeyboardEvent<HTMLUListElement>) {
+  if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+  if (!step) return;
+  const items = [...e.currentTarget.children].map(control).filter((c): c is HTMLElement => c !== null);
+  const at = items.findIndex((c) => c === document.activeElement);
+  if (at < 0) return;
+  e.preventDefault();
+  items[(at + step + items.length) % items.length]?.focus();
+}
+
+interface PanelFrameProps {
+  tile: Sheet;
+  /** The row to focus once, if a search hit for this tile asked for one. */
+  takeFocus?: (tile: Sheet) => string | undefined;
+  ref?: Ref<HTMLElement>;
+}
+
+export function PanelFrame({ tile, takeFocus, ref }: PanelFrameProps) {
   const { link } = useServices();
   const ask = useAskCindro();
+  const openPlace = useOpenPlace();
   const openRow = useOpenRow();
-  const version = useCoreVersion();
-  const titleId = useId();
-  const panelRef = useRef<HTMLElement>(null);
-  const visible = visibleRows(tile, link?.role ?? "admin");
+  const openSteps = useOpenObjectives();
+  const readiness = useReadiness();
+  const retry = useRetry();
+  const navigate = useNavigate();
+  const rm = useReducedMotion();
+  const askId = useId();
+  const placeId = useId();
+  const partId = useId();
+  const panelRef = useRef<HTMLElement | null>(null);
+  const visible = visibleRows(tile, link?.role ?? "client");
   const { hidden } = visible;
+  // P-units' rows are sections with real controls (You's, P01), drawn by their panel, not as rows.
   const rows = visible.rows.filter((r) => !r.section);
+  const setPanel = useCallback(
+    (el: HTMLElement | null) => {
+      panelRef.current = el;
+      if (typeof ref === "function") ref(el);
+      else if (ref) ref.current = el;
+    },
+    [ref],
+  );
   const title = shell.sheetTiles[tile].title;
+  const asTiles = tile === "connected";
 
   useEffect(() => {
-    if (!focusRow) return;
-    panelRef.current?.querySelector<HTMLElement>(`[data-row='${focusRow}']`)?.focus();
-  }, [focusRow, tile]);
+    const row = takeFocus?.(tile);
+    if (!row) return;
+    control(panelRef.current?.querySelector(`[data-row='${row}']`) ?? null)?.focus();
+  }, [takeFocus, tile]);
 
   return (
-    <section ref={panelRef} className={s.panel} aria-labelledby={titleId}>
-      <h3 id={titleId} className={s.panelTitle}>{title}</h3>
-      {tile === "about" && version && <p className={s.note}>{copy.aboutCore(version)}</p>}
+    <m.section
+      ref={setPanel}
+      className={s.panel}
+      aria-label={title}
+      initial={{ opacity: 0, y: rm ? 0 : tokens.space.s3 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0 }}
+      transition={reduced(motion.card, rm)}
+    >
+      {readiness === "none" && (
+        <ErrorState what={errors.offline.what} why={errors.offline.why} action={{ label: shell.connect, onClick: () => { void navigate({ to: "/connect" }); } }} />
+      )}
+      {readiness === "offline" && <ErrorState what={errors.offline.what} why={errors.offline.why} action={{ label: errors.offline.fix, onClick: retry }} />}
+      {tile === "about" && <About />}
       {tile === "you" && <YouPanel />}
       {rows.length > 0 && (
-        <ul className={s.rows}>
+        <ul className={asTiles ? s.rowTiles : s.rows} onKeyDown={onRowKeys}>
           {rows.map((r) =>
-            r.toggle === "computer" ? (
-              <ComputerRow key={r.id} row={r} />
+            r.toggle ? (
+              <SecurityRow key={r.id} kind={r.toggle} />
             ) : (
-              <li key={r.id}>
-                <button type="button" className={s.row} data-row={r.id} onClick={() => { if (r.opens) openRow(r.opens); else ask(rowLabel(r)); }}>
-                  {rowLabel(r)}
-                </button>
-              </li>
+              <Row
+                key={r.id}
+                row={r}
+                open={r.objective !== undefined && openSteps?.has(r.objective) === true}
+                describedBy={r.place ? placeId : r.opens ? partId : askId}
+                asTile={asTiles}
+                onPress={() => {
+                  if (r.place) openPlace(r.place);
+                  else if (r.opens) openRow(r.opens);
+                  else ask(copy.rows[r.id].ask);
+                }}
+              />
             ),
           )}
         </ul>
       )}
+      <span id={askId} hidden>{copy.asksCindro}</span>
+      <span id={placeId} hidden>{copy.opensTeam}</span>
+      <span id={partId} hidden>{copy.opensHowItWorks}</span>
       {hidden > 0 && <HostOnlyNote />}
       <div className={s.foot}>
-        <AskCindro panel={title} onAsk={() => { ask(title); }} />
+        <AskCindro panel={title} onAsk={() => { ask(copy.tileAsk[tile]); }} />
       </div>
-    </section>
+    </m.section>
   );
 }

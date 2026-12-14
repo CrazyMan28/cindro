@@ -40,7 +40,7 @@ function Editor({ bot, pending, busy, choose, onDone }: { bot: BotFacts; pending
   return (
     <Unfold>
       <div ref={box} className={s.editor} onKeyDown={escCloses(onDone)}>
-        <Segmented manual label={copy.stage.label(bot.name)} options={STAGES.map((id) => ({ id, label: copy.stage.options[id] }))} value={bot.stage} pending={pending} disabled={busy} onChange={choose} />
+        <Segmented commit="explicit" label={copy.stage.label(bot.name)} options={STAGES.map((id) => ({ id, label: copy.stage.options[id] }))} value={bot.stage} pending={pending} disabled={busy} onChange={choose} />
       </div>
     </Unfold>
   );

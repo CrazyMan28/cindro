@@ -21,6 +21,10 @@ describe("redaction (ARCHITECTURE 4.7)", () => {
     });
   });
 
+  it("masks a recovery PIN under every key Core takes it as (recovery_pin.set pin and current_pin)", () => {
+    expect(redact({ pin: "246801", current_pin: "135790", name: "x" })).toEqual({ pin: REDACTED, current_pin: REDACTED, name: "x" });
+  });
+
   it("masks every param of a secure call", () => {
     expect(redact({ value: "secret", name: "x" }, { secure: true })).toEqual({ value: REDACTED, name: REDACTED });
   });
