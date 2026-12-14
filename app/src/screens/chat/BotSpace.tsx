@@ -45,7 +45,7 @@ export function BotSpace() {
 }
 
 function Space({ botId, sessionId }: { botId: string; sessionId: string | undefined }) {
-  const row = useBotRows()?.find((r) => r.id === botId);
+  const row = useBotRows().rows?.find((r) => r.id === botId);
   const name = row?.name ?? botId;
   const chat = useChatSession(botId, sessionId);
   const sid = chat.sid;

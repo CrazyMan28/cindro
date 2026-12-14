@@ -1,4 +1,4 @@
-/** Toasts (BRIEF §4): short, bottom centre, a polite live region; a failure's toast has Try again. */
+/** Toasts (BRIEF §4): short, bottom centre, a polite live region; Undo where a change can be undone, Try again on a failure. */
 import { AnimatePresence, motion as m } from "motion/react";
 import { motion } from "../design/motion";
 import { useToasts } from "../services/services";
@@ -11,9 +11,16 @@ export function Toaster() {
       <AnimatePresence>
         {toasts.map((t) => (
           <m.div key={t.id} className={s.toast} initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 8 }} transition={motion.land}>
-            {t.text}
+            <span>{t.text}</span>
             {t.action && (
-              <button type="button" className={s.toastAction} onClick={() => { dismiss(t.id); t.action?.run(); }}>
+              <button
+                type="button"
+                className={s.toastAction}
+                onClick={() => {
+                  t.action?.run();
+                  dismiss(t.id);
+                }}
+              >
                 {t.action.label}
               </button>
             )}

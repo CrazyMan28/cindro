@@ -105,6 +105,7 @@ export function genCss(t: TokenFile): string {
   }
   for (const [k, v] of durations(t)) lines.push(`  --dur-${kebab(k)}: ${num(v)}ms;`);
   lines.push(`  --press-scale: ${num(t.motion.pressScale as number)};`);
+  lines.push(`  --press-scale-wide: ${num(t.motion.pressScaleWide as number)};`);
   for (const [k, v] of Object.entries(t.tint)) lines.push(`  --tint-${kebab(k)}: ${num(v)}${k.toLowerCase().includes("blur") ? "px" : ""};`);
   lines.push(...elevation(t.elevation.dark, t.glass.dark), "  color-scheme: dark;", "}");
   const light = [...colours(t.light), ...elevation(t.elevation.light, t.glass.light), "  color-scheme: light;"];

@@ -3,7 +3,7 @@
  * the columns, and lays out the bars around the routed page. /setup hides the bars.
  */
 import { Outlet } from "@tanstack/react-router";
-import { useState } from "react";
+import { type UIEvent, useState } from "react";
 import { ActivityRail } from "./ActivityRail";
 import { AskBar } from "./AskBar";
 import { BottomBar, CompactStrip } from "./BottomBar";
@@ -13,6 +13,13 @@ import { layout, SIZES } from "./layout";
 import * as s from "./shell.css";
 import { Toaster } from "./Toaster";
 import { TopBar } from "./TopBar";
+
+/** Marks the centre column once it scrolls, so its content fades under the top bar (S02 UI 22). */
+function markScrolled(e: UIEvent<HTMLElement>) {
+  const el = e.currentTarget;
+  const scrolled = String(el.scrollTop > 0);
+  if (el.dataset.scrolled !== scrolled) el.dataset.scrolled = scrolled;
+}
 
 export function Shell() {
   const width = useWindowWidth();
@@ -30,7 +37,7 @@ export function Shell() {
         <div className={s.centerWrap}>
           {l.columns.map((c) =>
             c.name === "center" ? (
-              <main key="center" className={s.column.center} style={{ width: c.width }} data-region="center">
+              <main key="center" className={s.column.center} style={{ width: c.width }} data-region="center" onScroll={markScrolled}>
                 <Outlet />
               </main>
             ) : (
