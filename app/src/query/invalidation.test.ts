@@ -17,7 +17,12 @@ describe("event → query keys", () => {
     ["memory.changed", [qk.memory()]],
     ["bots.changed", [qk.bots()]],
     ["ui.prefs.changed", [qk.prefs()]],
-    ["workspace.roots.changed", [qk.workspace()]],
+    ["workspace.roots.changed", [qk.workspace(), qk.folders(), qk.conflicts()]],
+    // P05: a file write reads Settings › Folders' list again, never every folder's conflicts (a
+    // walk of up to 20,000 files in Core); a conflict Core found reads only the conflicts.
+    ["workspace.changed", [qk.workspace(), qk.folders()]],
+    ["workspace.conflict.detected", [qk.conflicts()]],
+    ["workspace.folders.changed", [qk.workspace(), qk.folders(), qk.folderSyncAll()]],
     ["ui.manifest.changed", [qk.manifest()]],
     ["tui.layout.changed", [qk.tuiLayout()]],
   ] as const)("%s", (event, keys) => {

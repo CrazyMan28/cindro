@@ -16,6 +16,11 @@ describe("shouldPersist", () => {
     expect(shouldPersist(["phone", "settings"])).toBe(true);
     for (const k of [["vault"], ["secrets", "x"], ["auth"], ["activity"], ["vault", "items"]]) expect(shouldPersist(k)).toBe(false);
   });
+
+  it("P05: a folder's sync, conflicts and removed files must be what Core says now (never yesterday's)", () => {
+    expect(shouldPersist(qk.folders())).toBe(true);
+    for (const k of [qk.folderSync("r"), qk.folderConflicts("r"), qk.folderRemoved("r"), qk.machines(), qk.vms("m")]) expect(shouldPersist(k), k.join("/")).toBe(false);
+  });
 });
 
 describe("persist and restore", () => {
