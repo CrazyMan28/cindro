@@ -6,7 +6,7 @@
  * around the field. Every send goes through the outbox (the thread shows its bubble).
  */
 import { useNavigate } from "@tanstack/react-router";
-import { useEffect, useId, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from "react";
 import { matchIntent, type Intent } from "../../copy/intents";
 import { pages } from "../../copy/strings";
 import {
@@ -21,11 +21,11 @@ import {
   useDraft,
 } from "../../services/composer";
 import { MAX_IMAGES, prepareImage, type PreparedImage } from "../../services/images";
-import { useToasts } from "../../services/services";
+import { useConnection, useToasts } from "../../services/services";
 import { IntentChip } from "../../ui/IntentChip";
 import { AttachmentChips } from "./AttachmentChips";
 import * as s from "./chat.css";
-import { isImeEnter, parseSlash, slashGroups, slashOptionId, type SlashItem } from "./slash";
+import { isImeEnter, parseSlash, SLASH_WORD, slashGroups, slashOptionId, type SlashItem, type SlashSource, withPick } from "../../services/slash";
 import { SlashMenu } from "./SlashMenu";
 
 interface Props {
@@ -36,35 +36,48 @@ interface Props {
   working: boolean;
   /** The running model, for the "can't see images" hint. */
   model: string | undefined;
+  /** Your last message in this chat: Up in an empty field brings it back to edit. */
+  lastMine: string | undefined;
   stop: () => void;
 }
 
 /** The menu: open on a bare `/word`, or from Commands / Switch; `only` shows one group. */
 interface Menu { only?: "brains" }
 
-const SLASH_WORD = /^\/(\S*)$/;
-
-export function Composer({ sid, botId, name, working, model, stop }: Props) {
+export function Composer({ sid, botId, name, working, model, lastMine, stop }: Props) {
   const t = pages.chat.composer;
   const navigate = useNavigate();
   const { show } = useToasts();
   const [text, setText] = useDraft(sid);
   const [images, setImages] = useState<readonly PreparedImage[]>([]);
+  const [preparing, setPreparing] = useState(0);
   const [forced, setForced] = useState<Menu | undefined>(undefined);
   const [dismissed, setDismissed] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
+  const [arrowed, setArrowed] = useState(false);
+  /** The source of a `/name` picked from the menu, until that word is edited. */
+  const [picked, setPicked] = useState<SlashSource | undefined>(undefined);
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  // What the async paths (a picture read, a /word run) see: the latest, not their render's.
+  const textRef = useRef(text);
+  const imagesRef = useRef<readonly PreparedImage[]>([]);
+  const preparingRef = useRef(0);
+  const sendWhenReady = useRef(false);
+  useEffect(() => { textRef.current = text; }, [text]);
   const menuId = useId();
+  const { state: link } = useConnection();
+  const online = link === "connected";
 
   const sources = useSlashSources();
   const sendMessage = useSendMessage(sid);
   // A chat's Stop buzzes nothing: the one heavy tick is STOP everything's (DESIGN §8.4).
   const stopTurn = stop;
   const runSlash = useRunSlash(sid, (prompt) => { sendMessage(prompt); }, stopTurn);
+  const [running, setRunning] = useState(false);
   const switchBrain = useSwitchBrain(sid);
   const plan = usePlanMode(sid);
-  const startCoworker = useStartCoworker();
+  const coworker = useStartCoworker();
   const sees = useSeesImages(model);
 
   // ---- the / menu
@@ -73,7 +86,7 @@ export function Composer({ sid, botId, name, working, model, stop }: Props) {
   const menu: Menu | undefined = forced ?? (typedOpen ? {} : undefined);
   const open = menu !== undefined;
   const only = menu?.only;
-  const filter = forced ? "" : (word?.[1] ?? "");
+  const filter = word?.[1] ?? "";
   const groups = useMemo(() => {
     if (!open) return [];
     const all = slashGroups(sources, filter);
@@ -85,41 +98,61 @@ export function Composer({ sid, botId, name, working, model, stop }: Props) {
   const closeMenu = () => {
     setForced(undefined);
     setDismissed(true);
+    setArrowed(false);
   };
   const edit = (next: string) => {
     setText(next);
+    textRef.current = next;
     setDismissed(false);
     setActiveIndex(0);
+    setArrowed(false);
+    // Typing drives the menu: only the Brains list from Switch stays open over your words.
+    setForced((f) => (f?.only === "brains" ? f : undefined));
+    if (picked && !next.startsWith(`/${picked.name}`)) setPicked(undefined);
+  };
+  const putImages = (next: readonly PreparedImage[]) => {
+    imagesRef.current = next;
+    setImages(next);
   };
   const clear = () => {
-    setText("");
-    setImages([]);
-    setForced(undefined);
+    edit("");
+    putImages([]);
+    setPicked(undefined);
+    sendWhenReady.current = false;
+  };
+  /** A pick leaves the draft alone; only the `/word` that opened the menu goes. */
+  const dropSlashWord = () => {
+    if (SLASH_WORD.test(text)) edit("");
+    closeMenu();
     setDismissed(false);
-    setActiveIndex(0);
   };
 
   const pick = (it: SlashItem) => {
     const p = it.pick;
     switch (p.kind) {
-      case "insert":
+      case "insert": {
+        const next = withPick(text, p.text);
+        setText(next);
+        textRef.current = next;
         setForced(undefined);
-        edit(p.text);
+        setDismissed(true);
+        setArrowed(false);
+        setPicked(it.from);
         fieldRef.current?.focus();
         return;
+      }
       case "navigate":
-        clear();
+        dropSlashWord();
         void navigate({ to: p.to });
         return;
       case "bot":
-        clear();
+        dropSlashWord();
         void navigate({ to: "/team/$botId", params: { botId: p.id } });
         return;
       case "brain":
         switchBrain(p.brain, p.model);
-        setText("");
-        setForced(undefined);
-        setDismissed(false);
+        dropSlashWord();
+        fieldRef.current?.focus();
         return;
     }
   };
@@ -134,21 +167,50 @@ export function Composer({ sid, botId, name, working, model, stop }: Props) {
 
   // ---- send
   const submit = () => {
-    const body = text.trim();
-    if (!body && images.length === 0) return;
-    const action = images.length === 0 ? parseSlash(body, sources) : { kind: "text" as const };
-    if (action.kind === "text") sendMessage(body, images);
-    else runSlash(action);
-    clear();
+    if (!sid || running) return;
+    const body = textRef.current.trim();
+    const pics = imagesRef.current;
+    // A picture still being read goes with this message: send once it is ready.
+    if (preparingRef.current > 0) {
+      sendWhenReady.current = true;
+      return;
+    }
+    if (!body && pics.length === 0) return;
+    const action = pics.length === 0 ? parseSlash(body, sources, picked) : { kind: "text" as const };
+    if (action.kind === "text") {
+      sendMessage(body, pics);
+      clear();
+      return;
+    }
+    if (action.kind !== "stop") {
+      const cmd = body.split(/\s/, 1)[0] ?? body;
+      if (!online) {
+        show(t.needsCore(cmd));
+        return;
+      }
+      if (action.kind === "agent" && !action.args) {
+        show(t.agentTask(cmd));
+        return;
+      }
+    }
+    // The text stays until the /word worked; then it clears, unless you typed on meanwhile.
+    setRunning(true);
+    void runSlash(action).then((ok) => {
+      setRunning(false);
+      if (ok && textRef.current.trim() === body) clear();
+    });
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    // An IME owns every key while it composes (arrows pick candidates, Esc cancels, Enter commits).
+    if (isImeEnter(e.nativeEvent)) return;
     if (menu) {
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
         if (items.length === 0) return;
         const at = Math.min(activeIndex, items.length - 1);
         setActiveIndex((at + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length);
+        setArrowed(true);
         return;
       }
       if (e.key === "Escape") {
@@ -156,11 +218,25 @@ export function Composer({ sid, botId, name, working, model, stop }: Props) {
         closeMenu();
         return;
       }
-      if (e.key === "Enter" && !e.shiftKey && active && !isImeEnter(e.nativeEvent)) {
+      // Enter picks for a `/word` (or after the arrows); plain words still send.
+      const forWord = text.trim() === "" || text.startsWith("/") || arrowed;
+      if (e.key === "Enter" && !e.shiftKey && active && forWord) {
         e.preventDefault();
+        // Typed in full, a command that needs nothing after it runs at once.
+        if (active.runsAlone && word && active.label === `/${word[1] ?? ""}` && !arrowed) {
+          setPicked(active.from);
+          closeMenu();
+          submit();
+          return;
+        }
         pick(active);
         return;
       }
+    }
+    if (e.key === "ArrowUp" && !e.shiftKey && text === "" && lastMine) {
+      e.preventDefault();
+      edit(lastMine);
+      return;
     }
     // Tab opens the chip only with the caret at the end, so Tab still leaves a field mid-edit.
     const atEnd = e.currentTarget.selectionStart === e.currentTarget.value.length;
@@ -170,8 +246,6 @@ export function Composer({ sid, botId, name, working, model, stop }: Props) {
       return;
     }
     if (e.key !== "Enter" || e.shiftKey) return;
-    // An IME turns Enter into "pick this word": never send then.
-    if (isImeEnter(e.nativeEvent)) return;
     e.preventDefault();
     submit();
   };
@@ -180,12 +254,30 @@ export function Composer({ sid, botId, name, working, model, stop }: Props) {
   const addFiles = (files: readonly File[]) => {
     const pics = files.filter((f) => f.type.startsWith("image/"));
     if (pics.length === 0) return;
-    const room = MAX_IMAGES - images.length;
+    // Pictures still being read count against the four.
+    const room = MAX_IMAGES - imagesRef.current.length - preparingRef.current;
     if (pics.length > room) show(t.tooMany(MAX_IMAGES));
-    for (const f of pics.slice(0, Math.max(0, room))) {
+    const take = pics.slice(0, Math.max(0, room));
+    preparingRef.current += take.length;
+    setPreparing(preparingRef.current);
+    for (const f of take) {
+      const settled = () => {
+        preparingRef.current -= 1;
+        setPreparing(preparingRef.current);
+        if (preparingRef.current === 0 && sendWhenReady.current) {
+          sendWhenReady.current = false;
+          submit();
+        }
+      };
       prepareImage(f).then(
-        (img) => { setImages((cur) => (cur.length < MAX_IMAGES ? [...cur, img] : cur)); },
-        () => { show(t.imageFailed(f.name)); },
+        (img) => {
+          if (imagesRef.current.length < MAX_IMAGES) putImages([...imagesRef.current, img]);
+          settled();
+        },
+        () => {
+          show(t.imageFailed(f.name));
+          settled();
+        },
       );
     }
   };
@@ -197,6 +289,15 @@ export function Composer({ sid, botId, name, working, model, stop }: Props) {
     if (files.length === 0) return;
     e.preventDefault();
     addFiles(files);
+  };
+  const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer.types).includes("Files");
+  const onDragOver = (e: DragEvent<HTMLDivElement>) => {
+    if (hasFiles(e)) e.preventDefault();
+  };
+  const onDrop = (e: DragEvent<HTMLDivElement>) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    addFiles(Array.from(e.dataTransfer.files));
   };
 
   // ---- Ctrl+. stops the turn from anywhere in the chat
@@ -220,12 +321,23 @@ export function Composer({ sid, botId, name, working, model, stop }: Props) {
     <div className={s.dock}>
       {menu && <SlashMenu id={menuId} groups={groups} active={active?.key} filter={filter} onPick={pick} />}
       {intent && <IntentChip label={intent.label} onOpen={() => { openIntent(intent); }} />}
-      <div className={s.composer}>
-        <AttachmentChips images={images} onRemove={(i) => { setImages((cur) => cur.filter((_, j) => j !== i)); }} />
+      <div className={s.composer} onDragOver={onDragOver} onDrop={onDrop}>
+        <AttachmentChips images={images} onRemove={(i) => { putImages(imagesRef.current.filter((_, j) => j !== i)); }} />
+        {preparing > 0 && <p role="status" className={s.hint}>{t.adding}</p>}
         {blind && (
           <p className={s.hint}>
             <span>{t.blind(name)}</span>
-            <button type="button" className={s.linkButton} onClick={() => { setForced({ only: "brains" }); }}>{t.switchBrain}</button>
+            <button
+              type="button"
+              className={s.linkButton}
+              onClick={() => {
+                setForced({ only: "brains" });
+                setDismissed(false);
+                fieldRef.current?.focus();
+              }}
+            >
+              {t.switchBrain}
+            </button>
           </p>
         )}
         <textarea
@@ -235,7 +347,7 @@ export function Composer({ sid, botId, name, working, model, stop }: Props) {
           role="combobox"
           aria-label={t.label(name)}
           aria-expanded={menu !== undefined}
-          aria-controls={menuId}
+          {...(menu ? { "aria-controls": menuId } : {})}
           aria-autocomplete="list"
           {...(menu && active ? { "aria-activedescendant": slashOptionId(menuId, active.key) } : {})}
           placeholder={t.placeholder(name)}
@@ -245,7 +357,7 @@ export function Composer({ sid, botId, name, working, model, stop }: Props) {
           onPaste={onPaste}
         />
         <div className={s.composerRow}>
-          <ModePill sid={sid} botId={botId} plan={plan} startCoworker={startCoworker} />
+          <ModePill sid={sid} botId={botId} plan={plan} coworker={coworker} />
           <button type="button" className={s.iconButton} aria-label={t.addImage} onClick={() => { fileRef.current?.click(); }}>
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <rect x="3.5" y="5" width="17" height="14" rx="3" />
@@ -285,7 +397,7 @@ export function Composer({ sid, botId, name, working, model, stop }: Props) {
               <span>{pages.chat.stop}</span>
             </button>
           )}
-          <button type="button" className={s.send} aria-label={busyLabel} onClick={submit}>
+          <button type="button" className={s.send} aria-label={busyLabel} onClick={submit} disabled={!sid}>
             {working ? (
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
                 <circle cx="12" cy="12" r="8.5" />
@@ -308,12 +420,12 @@ function ModePill({
   sid,
   botId,
   plan,
-  startCoworker,
+  coworker,
 }: {
   sid: string | undefined;
   botId: string;
   plan: ReturnType<typeof usePlanMode>;
-  startCoworker: ReturnType<typeof useStartCoworker>;
+  coworker: ReturnType<typeof useStartCoworker>;
 }) {
   const t = pages.chat.composer;
   const navigate = useNavigate();
@@ -343,9 +455,9 @@ function ModePill({
           <button
             type="button"
             className={s.mode}
-            aria-pressed={false}
+            disabled={coworker.starting}
             onClick={() => {
-              startCoworker((sessionId) => { void navigate({ to: "/team/$botId/s/$sessionId", params: { botId, sessionId } }); });
+              coworker.start((sessionId) => { void navigate({ to: "/team/$botId/s/$sessionId", params: { botId, sessionId } }); });
             }}
           >
             {t.coworker}

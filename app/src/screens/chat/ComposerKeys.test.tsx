@@ -287,7 +287,7 @@ describe("The menu's semantics (S05 fixes)", () => {
     type(f, "/zzzq");
     const list = await menu();
     expect(within(list).queryByText(/zzzq/)).toBeNull();
-    expect(screen.getByRole("status")).toHaveTextContent("No command matches /zzzq. Press Enter to send it as a message.");
+    expect(screen.getByText("No command matches /zzzq. Press Enter to send it as a message.")).toHaveAttribute("role", "status");
   });
 });
 

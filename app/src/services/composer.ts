@@ -8,7 +8,7 @@ import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import { pages } from "../copy/strings";
 import { platformOf } from "../native/connect";
 import { qk } from "../query/keys";
-import type { SlashAction, SlashSources } from "../screens/chat/slash";
+import type { SlashAction, SlashSources } from "./slash";
 import { useBotRows } from "./bots";
 import { useCoreQuery } from "./coreQuery";
 import { type BubbleImage, type BubbleStatus, ONE_QUEUED, statusOf } from "./bubbles";
@@ -17,17 +17,46 @@ import { useAppData, useConnection, useServices, useToasts } from "./services";
 
 // ------------------------------------------------------------------ drafts
 
-const drafts = new Map<string, string>();
+/** Drafts are kept per chat across restarts (MOTION §4), in localStorage like the outbox file. */
+export const DRAFTS_KEY = "cindro.composer.drafts";
 
-/** This chat's draft, kept in memory while the app runs (leaving and coming back keeps it). */
+function readDrafts(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(DRAFTS_KEY);
+    const v = raw ? (JSON.parse(raw) as unknown) : undefined;
+    return v && typeof v === "object" ? (v as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveDraft(sid: string, text: string) {
+  const rest = Object.fromEntries(Object.entries(readDrafts()).filter(([k]) => k !== sid));
+  const all = text ? { ...rest, [sid]: text } : rest;
+  try {
+    localStorage.setItem(DRAFTS_KEY, JSON.stringify(all));
+  } catch {
+    // Full or blocked storage: the draft still lives for this run.
+  }
+}
+
+const savedDraft = (sid: string): string => {
+  const v = readDrafts()[sid];
+  return typeof v === "string" ? v : "";
+};
+
+/**
+ * This chat's draft, saved per session. Before the session is known nothing is saved (so it
+ * can't show up in another chat); what you typed then carries over once it is.
+ */
 export function useDraft(sid: string | undefined): [string, (text: string) => void] {
-  const key = sid ?? "";
-  const [text, setText] = useState(() => drafts.get(key) ?? "");
+  const [state, setState] = useState(() => ({ key: sid, text: sid ? savedDraft(sid) : "" }));
+  let text = state.text;
+  if (state.key !== sid) text = state.key === undefined && state.text ? state.text : sid ? savedDraft(sid) : "";
   const set = useCallback((next: string) => {
-    if (next) drafts.set(key, next);
-    else drafts.delete(key);
-    setText(next);
-  }, [key]);
+    if (sid) saveDraft(sid, next);
+    setState({ key: sid, text: next });
+  }, [sid]);
   return [text, set];
 }
 
@@ -121,29 +150,40 @@ export function useSlashSources(): SlashSources {
   }, [manifest.data, commands.data, skills.data, agents.data, brains.data, bots]);
 }
 
-/** Runs a sent `/word`: a command or skill sends what Core returns, an agent is dispatched. */
-export function useRunSlash(sid: string | undefined, send: (text: string) => void, stop: () => void): (a: Exclude<SlashAction, { kind: "text" }>) => void {
+/**
+ * Runs a sent `/word`: a command or skill sends what Core returns, an agent is dispatched.
+ * Resolves true once it worked, so the composer clears only then (a failure keeps the text).
+ */
+export function useRunSlash(sid: string | undefined, send: (text: string) => void, stop: () => void): (a: Exclude<SlashAction, { kind: "text" }>) => Promise<boolean> {
   const { link } = useServices();
   const { show } = useToasts();
-  return useCallback((a: Exclude<SlashAction, { kind: "text" }>) => {
-    if (!link || !sid) return;
-    const fail = () => { show(pages.chat.composer.actionFailed); };
-    switch (a.kind) {
-      case "stop":
-        stop();
-        return;
-      case "goal":
-        link.call("session.set_goals", { session_id: sid, goals: a.args }).catch(fail);
-        return;
-      case "command":
-        link.call("command.invoke", { name: a.name, args: a.args }).then((r) => { send(r.prompt); }, fail);
-        return;
-      case "skill":
-        link.call("skills.invoke", { name: a.name, args: a.args }).then((r) => { send(r.message); }, fail);
-        return;
-      case "agent":
-        link.call("agents.dispatch", { agent: a.name, task: a.args, parent_session_id: sid }).catch(fail);
-        return;
+  return useCallback(async (a: Exclude<SlashAction, { kind: "text" }>) => {
+    if (!link || !sid) return false;
+    try {
+      switch (a.kind) {
+        case "stop":
+          stop();
+          return true;
+        case "goal":
+          await link.call("session.set_goals", { session_id: sid, goals: a.args });
+          return true;
+        case "command": {
+          const r = await link.call("command.invoke", { name: a.name, args: a.args });
+          send(r.prompt);
+          return true;
+        }
+        case "skill": {
+          const r = await link.call("skills.invoke", { name: a.name, args: a.args });
+          send(r.message);
+          return true;
+        }
+        case "agent":
+          await link.call("agents.dispatch", { agent: a.name, task: a.args, parent_session_id: sid });
+          return true;
+      }
+    } catch {
+      show(pages.chat.composer.actionFailed);
+      return false;
     }
   }, [link, sid, send, stop, show]);
 }
@@ -186,17 +226,26 @@ export function usePlanMode(sid: string | undefined): { mode: ChatMode; everywhe
   return { mode: restricted ? "plan" : "chat", everywhere, set: change.mutate, busy: change.isPending };
 }
 
-/** Starts a co-worker on its own desktop (`session.create{profile:coworker,target:agent}`). */
-export function useStartCoworker(): (onStarted: (sid: string) => void) => void {
+/** Starts a co-worker on its own desktop (`session.create{profile:coworker,target:agent}`), once at a time. */
+export function useStartCoworker(): { start: (onStarted: (sid: string) => void) => void; starting: boolean } {
   const { link } = useServices();
   const { show } = useToasts();
-  return useCallback((onStarted: (sid: string) => void) => {
-    if (!link) return;
+  const [starting, setStarting] = useState(false);
+  const start = useCallback((onStarted: (sid: string) => void) => {
+    if (!link || starting) return;
+    setStarting(true);
     link.call("session.create", { profile: "coworker", target: "agent" }).then(
-      (r) => { onStarted(r.session_id); },
-      () => { show(pages.chat.composer.coworkerFailed); },
+      (r) => {
+        setStarting(false);
+        onStarted(r.session_id);
+      },
+      () => {
+        setStarting(false);
+        show(pages.chat.composer.coworkerFailed);
+      },
     );
-  }, [link, show]);
+  }, [link, show, starting]);
+  return { start, starting };
 }
 
 /** Co-worker runs on a desktop (Windows, Linux), not on the phone. */

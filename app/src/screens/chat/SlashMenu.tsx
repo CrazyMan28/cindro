@@ -4,7 +4,7 @@
  */
 import { pages } from "../../copy/strings";
 import * as s from "./chat.css";
-import { slashOptionId, type SlashGroup, type SlashItem } from "./slash";
+import { slashOptionId, type SlashGroup, type SlashItem } from "../../services/slash";
 
 export function SlashMenu({
   id,
@@ -23,8 +23,8 @@ export function SlashMenu({
   const t = pages.chat.slash;
   return (
     <div className={s.slash}>
+      {groups.length === 0 && <p role="status" className={s.slashEmpty}>{t.none(filter)}</p>}
       <div id={id} role="listbox" aria-label={t.label}>
-        {groups.length === 0 && <p className={s.slashEmpty}>{t.none(filter)}</p>}
         {groups.map((g) => (
           <ul key={g.name} role="group" aria-label={g.name} className={s.slashGroup}>
             <li role="presentation" className={s.slashLabel} aria-hidden="true">{g.name}</li>

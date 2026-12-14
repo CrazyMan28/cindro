@@ -2,7 +2,7 @@
  * The `/` menu (S05, M.slash-palette-quick-switcher): its groups from Core's sources, and what
  * a sent `/word …` does. Pure, so the menu and the send path agree.
  */
-import { pages } from "../../copy/strings";
+import { pages } from "../copy/strings";
 
 export interface ManifestCommand { name: string; kind: string; description?: string | undefined; target?: string | undefined; alias_of?: string | undefined }
 export interface Named { name: string; description?: string | undefined }
@@ -19,7 +19,18 @@ export type SlashPick =
   | { kind: "navigate"; to: string }
   | { kind: "bot"; id: string }
   | { kind: "brain"; brain: string; model: string };
-export interface SlashItem { key: string; label: string; about: string; pick: SlashPick }
+/** Which source a picked `/name` runs from (a skill and a command may share a name). */
+export interface SlashSource { kind: "command" | "skill" | "agent"; name: string }
+export interface SlashItem {
+  key: string;
+  label: string;
+  about: string;
+  pick: SlashPick;
+  /** Where the inserted `/name` runs from when sent. */
+  from?: SlashSource;
+  /** Typed in full, Enter runs it at once (it needs no words after it). */
+  runsAlone?: boolean;
+}
 export interface SlashGroup { name: string; items: SlashItem[] }
 export type SlashAction =
   | { kind: "text" }
@@ -39,6 +50,12 @@ const PLACES: Readonly<Record<string, string>> = { home: "/home", chat: "/team/e
  */
 export const isImeEnter = (e: KeyboardEvent): boolean => e.isComposing || e.key === "Process" || Reflect.get(e, "keyCode") === 229;
 
+/** A `/word` alone in the field (what opens the menu by typing). */
+export const SLASH_WORD = /^\/(\S*)$/;
+
+/** Puts a picked `/name ` in front of the draft, in place of a `/word` it starts with. */
+export const withPick = (draft: string, insert: string): string => (draft.startsWith("/") ? draft.replace(/^\/\S*\s*/, insert) : insert + draft);
+
 /** The DOM id of a menu option, for the field's aria-activedescendant. */
 export const slashOptionId = (menuId: string, key: string) => `${menuId}-${key.replace(/[^A-Za-z0-9_-]/g, "_")}`;
 
@@ -53,17 +70,19 @@ export function slashGroups(src: SlashSources, filter: string): SlashGroup[] {
   for (const c of src.manifest) {
     if (c.alias_of || !ok(c.name)) continue;
     if (c.kind === "session" && SESSION_COMMANDS.has(c.name)) {
-      commands.push({ key: `m:${c.name}`, label: `/${c.name}`, about: c.description ?? "", pick: insert(c.name) });
+      commands.push({ key: `m:${c.name}`, label: `/${c.name}`, about: c.description ?? "", pick: insert(c.name), ...(c.name === "stop" ? { runsAlone: true } : {}) });
     } else if (c.kind === "navigate") {
       const to = PLACES[c.target ?? c.name];
       if (to) commands.push({ key: `m:${c.name}`, label: `/${c.name}`, about: c.description ?? "", pick: { kind: "navigate", to } });
     }
   }
-  for (const c of src.commands) if (ok(c.name)) commands.push({ key: `c:${c.name}`, label: `/${c.name}`, about: c.description ?? "", pick: insert(c.name) });
+  for (const c of src.commands) {
+    if (ok(c.name)) commands.push({ key: `c:${c.name}`, label: `/${c.name}`, about: c.description ?? "", pick: insert(c.name), from: { kind: "command", name: c.name }, runsAlone: true });
+  }
   const groups: SlashGroup[] = [
     { name: words.commands, items: commands },
-    { name: words.skills, items: src.skills.filter((s) => ok(s.name)).map((s) => ({ key: `s:${s.name}`, label: `/${s.name}`, about: s.description ?? "", pick: insert(s.name) })) },
-    { name: words.agents, items: src.agents.filter((a) => ok(a.name)).map((a) => ({ key: `a:${a.name}`, label: `/${a.name}`, about: a.description ?? "", pick: insert(a.name) })) },
+    { name: words.skills, items: src.skills.filter((s) => ok(s.name)).map((s) => ({ key: `s:${s.name}`, label: `/${s.name}`, about: s.description ?? "", pick: insert(s.name), from: { kind: "skill" as const, name: s.name } })) },
+    { name: words.agents, items: src.agents.filter((a) => ok(a.name)).map((a) => ({ key: `a:${a.name}`, label: `/${a.name}`, about: a.description ?? "", pick: insert(a.name), from: { kind: "agent" as const, name: a.name } })) },
     { name: words.bots, items: src.bots.filter((b) => ok(b.name)).map((b) => ({ key: `b:${b.id}`, label: `@${b.name}`, about: b.role ?? "", pick: { kind: "bot" as const, id: b.id } })) },
     {
       name: words.brains,
@@ -75,8 +94,8 @@ export function slashGroups(src: SlashSources, filter: string): SlashGroup[] {
   return groups.filter((g) => g.items.length > 0);
 }
 
-/** What sending `text` does: a known `/word` runs, anything else is a message. */
-export function parseSlash(text: string, src: SlashSources): SlashAction {
+/** What sending `text` does: a known `/word` runs, anything else is a message. `from` is the menu pick, which wins. */
+export function parseSlash(text: string, src: SlashSources, from?: SlashSource): SlashAction {
   const m = /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(text.trim());
   if (!m) return { kind: "text" };
   const name = m[1] ?? "";
@@ -84,6 +103,7 @@ export function parseSlash(text: string, src: SlashSources): SlashAction {
   const manifest = (n: string) => src.manifest.some((c) => c.kind === "session" && c.name === n);
   if (name === "stop" && manifest("stop")) return { kind: "stop" };
   if (name === "goal" && manifest("goal")) return { kind: "goal", args };
+  if (from?.name === name) return { kind: from.kind, name, args };
   if (src.commands.some((c) => c.name === name)) return { kind: "command", name, args };
   if (src.skills.some((s) => s.name === name)) return { kind: "skill", name, args };
   if (src.agents.some((a) => a.name === name)) return { kind: "agent", name, args };

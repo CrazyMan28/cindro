@@ -264,3 +264,12 @@ export function runningModel(rows: readonly Row[], asked: string | undefined): {
   }
   return { model: asked, instead: undefined };
 }
+
+/** Your last message in the chat (Up in an empty composer brings it back to edit). */
+export function lastUserText(rows: readonly Row[]): string | undefined {
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const ev = rows[i]?.ev;
+    if (ev?.kind === "message" && ev.role === "user" && typeof ev.text === "string") return ev.text;
+  }
+  return undefined;
+}

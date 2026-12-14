@@ -259,6 +259,9 @@ export const pages = {
       modeFailed: "Couldn't change the mode. Try again.",
       coworkerFailed: "Couldn't start a co-worker. Try again.",
       actionFailed: "Couldn't do that. Try again.",
+      adding: "Adding image…",
+      needsCore: (cmd: string) => `Connect to cindro-core to run ${cmd}.`,
+      agentTask: (cmd: string) => `Say what ${cmd} should do after its name.`,
     },
     bubble: {
       sending: "Sending…",
@@ -281,7 +284,7 @@ export const pages = {
       bots: "Bots",
       brains: "Brains",
       useBrain: "Use this brain here",
-      none: (filter: string) => `Nothing starts with /${filter}. Keep typing to send it as a message.`,
+      none: (filter: string) => `No command matches /${filter}. Press Enter to send it as a message.`,
       close: "Close",
     },
   },

@@ -28,7 +28,7 @@ import * as s from "./chat.css";
 import { Composer } from "./Composer";
 import { ModelChip } from "./ModelChip";
 import { Thread } from "./Thread";
-import { runningModel, threadItems } from "./thread";
+import { lastUserText, runningModel, threadItems } from "./thread";
 import { TodayStrip } from "./TodayStrip";
 
 export function BotSpace() {
@@ -56,6 +56,7 @@ function Space({ botId, sessionId }: { botId: string; sessionId: string | undefi
   const rows = sessionRows(session);
   const items = useMemo(() => threadItems(rows, { detail }), [rows, detail]);
   const model = runningModel(rows, session?.model);
+  const lastMine = useMemo(() => lastUserText(rows), [rows]);
 
   const working = session?.working === true;
   // What you sent (a reply chip or the composer) shows as your bubble until Core echoes it back.
@@ -103,7 +104,7 @@ function Space({ botId, sessionId }: { botId: string; sessionId: string | undefi
         onSave={(o) => { save(o.file_id, o.name); }}
         caughtUp={caughtUp}
       />
-      <Composer sid={sid} botId={botId} name={name} working={working} model={model.model} stop={stop} />
+      <Composer sid={sid} botId={botId} name={name} working={working} model={model.model} lastMine={lastMine} stop={stop} />
     </div>
   );
 }
