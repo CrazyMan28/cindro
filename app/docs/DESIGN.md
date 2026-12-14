@@ -103,7 +103,7 @@ Inbox has **three segments**, not six:
 | **Updates** | Briefs, alerts, proactive items, reviews (proposed memory or skill writes), handled receipts | Briefs · Alerts · Reviews |
 | **Messages & calls** | Inbox threads, phone messages, missed calls, call recents, captures | Messages · Calls · **Captures** |
 
-Settings has six sections (§6.12). Each row uses the §9 glossary.
+Settings live in the Cindro sheet: four tiles, You · Connected · Safety · About (BRIEF §3, S12; §6.12). Each row uses the §9 glossary.
 
 ---
 
@@ -254,7 +254,7 @@ All primitives wrap Radix where a11y behaviour matters (Dialog, Popover, Tabs, S
 | `<Button variant="primary|secondary|quiet|danger" footnote?>` | One primary per card (lint). An optional `footnote` renders a static "what happens next" line under the button in `small`/`--mut`. |
 | `<CommitButton effect="…">` | For any committing control. Shows **This will: …** on hover, focus or long-press, and inline on compact (for example "This will: stop 3 tasks, pause 2 routines, deny 1 pending OK"). The effect text is computed from the store. |
 | `<HoldButton holdMs=600>` | STOP everything. On the ink pill a terracotta ring (`needsYouOnInk`) fills clockwise over the faint track (the pill's ink) during the hold; releasing early cancels. Under reduced motion the ring still fills in 600 ms (it is progress, not decoration) and a countdown shows ("Hold · 0.4 s"). Keyboard equivalent: hold Ctrl Shift . |
-| `<Toggle3>` | Off (`line2` track with a `controlLine` edge) · On (green) · **Waiting for your fingerprint** (a soft terracotta track, a terracotta ring round the knob, and the words in `terraText`). The third state comes from `needs_approval` responses and lands on `security.configuration_applied`. |
+| `<Toggle3>` | Off (`line2` track with a `controlLine` edge) · On (green) · **Waiting** (a soft terracotta track, a terracotta ring round the knob, and the words in `terraText` with a breathing amber dot, on their own line). The words name who it waits for (BRIEF §4): "Waiting for your phone" on a computer, "Waiting for your fingerprint" on the phone itself. The third state comes from `needs_approval` responses and lands on `security.configuration_applied`, or on Core reading the wanted value back. |
 | `<EmptyState action>` / `<ErrorState action>` | The `action` prop is **required** (TypeScript type plus lint). The error copy says what happened, why, and one fix. |
 | `<Skeleton>` | Shows only after **150 ms** and stays at least **300 ms**. Copies the final shape (the last bar is shorter). Shimmers `s4` → `s4Hover` at the `shimmer` duration (static under reduced motion). After 8 s: "Still loading · cindro-core is slow" with Retry. |
 | `<Face size state botId>` | SVG from face-spec. `role="img"` with a label like "Atlas, working: Reading CI logs". |
@@ -395,6 +395,9 @@ Three segments (§2). The list has rows with face, source line, title, time and 
 
 ### 6.12 SET Settings (in-window sheet)
 
+**Superseded by BRIEF §3 (S12):** Settings are the Cindro sheet from the face, with four tiles (You · Connected · Safety · About), not six sections. Each tile's panel opens in place under the tiles; on compact the sheet is the whole screen and rises from the bottom. Everything about one bot (its brain, memory, skills, routines, what it may do alone) lives on that bot's page (BRIEF §2 rule 2); until those pages own them, the sheet's rows for them ask Cindro (owners in PLAN S12's Outcome). The table below is kept for the rows' contents, which P01–P09 bring into the tiles.
+
+
 - **Desktop:** an e4 sheet sliding from the right: width min(880, window − 64), full height under the title bar, scrim α .55, shared element from the gear (#9). Left list 200 px; panels push at 380 ms.
 - **Compact:** a full-screen push.
 - **Search** at the top filters rows and highlights matches.
@@ -514,7 +517,7 @@ Per MOTION.md §2. Reduced motion is on when the OS says so (`prefers-reduced-mo
 
 - **Send:** the bubble appears instantly as ◌ "Sending", becomes ✓ on `accepted` (150 ms tick), or shows "Waiting to send" while offline. `request_id` makes retries exactly-once.
 - **Low-risk changes** (pins, reorder, notes, chip taps, simple toggles): applied instantly; on error they shake back with a reason and Try again.
-- **Never optimistic:** approvals, security mutations, `needs_approval` settings. These show "Waiting for your fingerprint…" until `approval.resolved` or `security.configuration_applied`.
+- **Never optimistic:** approvals, security mutations, `needs_approval` settings. These show "Waiting for your phone" ("Waiting for your fingerprint" on the phone itself, BRIEF §4) until `approval.resolved` or `security.configuration_applied`.
 - **Stop:** the turn freezes immediately (caret hidden, "Stopping…") and resolves to "Stopped" on `final{cancelled:true}`, never "Done".
 
 ### 8.3 Live status by the face
@@ -734,7 +737,7 @@ Suspend and resume use `onboarding.suspend`, `onboarding.retry` and `onboarding.
 
 | Conflict | Decision | Why |
 |---|---|---|
-| Settings: 6 sections (Dec 13 plan) vs 17 rows (PARITY_CHECKLIST) | **6 sections.** The 17 rows fold in as panels (§6.12) | The latest plan; non-technical users |
+| Settings: 6 sections (Dec 13 plan) vs 17 rows (PARITY_CHECKLIST) | **Superseded by BRIEF §3 (S12): four tiles, You · Connected · Safety · About,** in the Cindro sheet. The rows fold in as panels (§6.12); per-bot rows belong on the bot's page | BRIEF wins; fewer places |
 | Android nav: 4 tabs vs 5 destinations | **Superseded by BRIEF §3 (F09): three places, Home · Team · Inbox,** on both phone and desktop. Search is the ask bar; settings are the Cindro sheet from the face; STOP is always in the bar. No More tab, no Spine | BRIEF wins; fewer places, nothing hidden in a menu |
 | Phone calls setup: "Settings → API keys" (PHONE_CALLS_PLAN.md:132) vs a chat card | **Calls card** with an embedded key paste box; the Settings row opens the same card | That doc line is a dead end |
 | Home: a TodayStrip in chat (Direction 0) vs a Home page (plan) | **Home page** is primary; the TodayStrip is a collapsible line in the executive chat | The plan says the app opens on Home |
