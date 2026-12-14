@@ -38,6 +38,8 @@ export default function Terminal({ lines }: { lines: readonly string[] }) {
       lineHeight: tokens.type.mono.line,
       fontFamily: look.fontFamily,
       theme: look.theme,
+      // A link a tool's output wrote (OSC 8) is never opened: the terminal only shows text.
+      linkHandler: { activate: () => undefined, allowNonHttpProtocols: false },
     });
     const fit = new FitAddon();
     x.loadAddon(fit);

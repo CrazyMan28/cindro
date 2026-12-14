@@ -19,15 +19,16 @@ type Stepish = Partial<JobStep> & Obj;
 
 // ── Pure parts ─────────────────────────────────────────────────────────────────────────
 
-/** Text safe to show and to write into a terminal: every C0 control but tab and newline, and DEL, removed (no escape sequences). */
+/** Bidi overrides, embeddings, isolates and marks, and the interlinear annotation controls: they can reorder what you read. */
+const BIDI = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069\uFFF9-\uFFFB]/gu;
+
+/**
+ * Text safe to show and to write into a terminal: every control character but tab and newline
+ * (C0, DEL and C1, so no 7- or 8-bit escape sequence reaches xterm) and every bidi control
+ * removed; line and paragraph separators become newlines.
+ */
 export function cleanText(s: string): string {
-  let out = "";
-  for (const ch of s) {
-    const c = ch.codePointAt(0) ?? 0;
-    if ((c < 32 && c !== 9 && c !== 10) || c === 127) continue;
-    out += ch;
-  }
-  return out;
+  return s.replace(/[\u2028\u2029]/gu, "\n").replace(/[^\P{Cc}\t\n]/gu, "").replace(BIDI, "");
 }
 
 /** The last part of a path (a repo's folder), on any system; never the whole path. */
@@ -50,6 +51,14 @@ export function codingJobs<J extends Obj>(jobs: readonly J[], sid: string | unde
 
 const linesOf = (s: string) => cleanText(s).split("\n").map((l) => l.replace(/\s+$/, ""));
 
+/** What you said, as terminal lines: "› " on the first, indented after. */
+export function saidLines(text: string): string[] {
+  return linesOf(text).map((l, i) => (i === 0 ? `› ${l}` : `  ${l}`));
+}
+
+/** A one-line text (a status, a summary) safe to show. */
+export const oneLine = (s: string): string => cleanText(s).replace(/\s*\n\s*/g, " ").trim();
+
 /** A step's input in one line (Detailed only): a command as `$ …`, else its JSON. */
 function inputLine(args: unknown): string | undefined {
   if (!args || typeof args !== "object") return undefined;
@@ -68,9 +77,9 @@ export function termLines(steps: readonly Stepish[], detailed: boolean): string[
     if (tool === "message") {
       out.push(...linesOf(output || str(s.status)));
     } else if (tool === "user") {
-      out.push(...linesOf(output || str(s.status)).map((l, i) => (i === 0 ? `› ${l}` : `  ${l}`)));
+      out.push(...saidLines(output || str(s.status)));
     } else {
-      out.push(`▸ ${cleanText(str(s.status) || tool)}`);
+      out.push(`▸ ${oneLine(str(s.status) || tool)}`);
       const input = detailed ? inputLine(s.args) : undefined;
       if (input) out.push(`  ${input}`);
       if (output) out.push(...linesOf(output).map((l) => `  ${l}`));

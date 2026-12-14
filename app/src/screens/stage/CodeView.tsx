@@ -10,7 +10,7 @@ import { lazy, Suspense, useMemo, useState, type KeyboardEvent } from "react";
 import { stageWords } from "../../copy/strings";
 import { motion, reduced } from "../../design/motion";
 import { useDetail } from "../../services/chat";
-import { folderName, jobStateWord, termLines, useCodingJobs, useTellAgent, useTermSteps } from "../../services/code";
+import { folderName, jobStateWord, oneLine, saidLines, termLines, useCodingJobs, useTellAgent, useTermSteps } from "../../services/code";
 import { useJobActions } from "../../services/jobs";
 import type { Job } from "../../store/ingest";
 import { useReducedMotion } from "../../shell/useReducedMotion";
@@ -87,7 +87,7 @@ function Session({ job }: { job: Job }) {
   const tell = useTellAgent(job.id, agent, steps);
   const actions = useJobActions(job.id);
   const permission = state === "needs_input" && typeof job.permission === "object" && job.permission !== null ? (job.permission as Record<string, unknown>) : undefined;
-  const lines = useMemo(() => [...termLines(steps ?? [], detail === "detailed"), ...tell.pending.map((p) => `› ${p.text}`)], [steps, detail, tell.pending]);
+  const lines = useMemo(() => [...termLines(steps ?? [], detail === "detailed"), ...tell.pending.flatMap((p) => saidLines(p.text))], [steps, detail, tell.pending]);
   const folder = folderName(str(job.repo));
   const device = str(job.device_name);
   const offline = active && job.device_online === false;
@@ -109,7 +109,7 @@ function Session({ job }: { job: Job }) {
           <button type="button" className={s.quiet} onClick={actions.stop}>{t.stop}</button>
         )}
       </header>
-      {active && str(job.status) && <p className={s.status}>{str(job.status)}</p>}
+      {active && oneLine(str(job.status)) && <p className={s.status}>{oneLine(str(job.status))}</p>}
       {offline && <p className={s.statusWait} role="status">{t.offline}</p>}
       <div className={s.termWell}>
         {steps === undefined ? (
@@ -124,8 +124,8 @@ function Session({ job }: { job: Job }) {
         </ul>
       </div>
       {permission && (
-        <div className={s.ask} role="group" aria-label={t.wants(agent, str(permission.summary))}>
-          <p className={s.askWords}>{t.wants(agent, str(permission.summary))}</p>
+        <div className={s.ask} role="group" aria-label={t.wants(agent, oneLine(str(permission.summary)))}>
+          <p className={s.askWords}>{t.wants(agent, oneLine(str(permission.summary)))}</p>
           <button type="button" className={s.quiet} onClick={() => { actions.respond(false); }}>{t.deny}</button>
           <button type="button" className={s.primary} onClick={() => { actions.respond(true); }}>{t.allow}</button>
         </div>

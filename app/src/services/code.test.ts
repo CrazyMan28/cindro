@@ -74,7 +74,8 @@ describe("termLines", () => {
 
   it("cleans C1 and bidi out of a tool's status, output and input", () => {
     const lines = termLines([{ seq: 1, tool: "Bash", status: "Run\u009b2J\u202Eing", args: { command: "ls\u009d8;;x" }, output: "out\u009b1;1Hput" }], true);
-    expect(lines).toEqual(["▸ Running", "  $ ls8;;x", "  output"]);
+    expect(lines).toEqual(["▸ Run2Jing", "  $ ls8;;x", "  out1;1Hput"]);
+    expect(lines.join("")).not.toMatch(/[\u0080-\u009f\u202a-\u202e]/);
   });
 });
 
