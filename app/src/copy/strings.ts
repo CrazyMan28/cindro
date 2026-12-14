@@ -185,7 +185,7 @@ export const pages = {
     lede: "Your bots, what each one is doing, and their chats.",
     pinned: "Pinned bots",
     chats: "Chats",
-    subagents: "Subagents",
+    subagents: "Helpers",
     /** Subagents whose bot this app doesn't know (their own group, after the bots). */
     otherHelpers: "Other helpers",
     /** The ✦ badge's number (the sparkle is drawn, not typed). */
