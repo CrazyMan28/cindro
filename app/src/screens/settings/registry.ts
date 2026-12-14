@@ -18,6 +18,8 @@ export interface SettingsRow {
   section?: true;
   /** Its method only works on Core's own computer (X8): hidden on a client or a phone. */
   hostOnly?: boolean;
+  /** P04: the row lives inside another row's section; search opens that one. */
+  in?: RowId;
   /** A switch in the row itself (X5) instead of asking Cindro. */
   toggle?: "computer";
 }
@@ -37,9 +39,10 @@ export const SETTINGS_ROWS: readonly SettingsRow[] = [
   { id: "routines", tile: "you", card: "automation" },
   { id: "accounts", tile: "connected", card: "connections", section: true },
   { id: "tools", tile: "connected", card: null, section: true },
-  { id: "pair", tile: "connected", card: "pair" },
-  { id: "devices", tile: "connected", card: "device" },
-  { id: "extension", tile: "connected", card: "device", hostOnly: true },
+  { id: "devices", tile: "connected", card: "device", section: true },
+  { id: "pair", tile: "connected", card: "pair", section: true, in: "devices" },
+  { id: "extension", tile: "connected", card: "device", section: true, in: "devices", hostOnly: true },
+  { id: "coding", tile: "connected", card: null, section: true },
   { id: "calls", tile: "connected", card: "calls" },
   { id: "folders", tile: "connected", card: "workspace" },
   { id: "computer", tile: "safety", card: "permissions", toggle: "computer" },
@@ -57,6 +60,7 @@ export const NO_CARD: Readonly<Record<string, string>> = {
   notifications: "Core has no notifications card; wake_notify and this device's own switch are set here.",
   lock: "auth_lock_enabled is a security key: turning it off needs a second OK, never a card.",
   tools: "Core has no setup card for tool connections or add-ons (P03): adding one is a host-security change made here.",
+  coding: "Core has no setup card for coding agents (P04): installing and signing in are coding.install/coding.login, made here.",
 };
 
 /** Card kinds about one item, which no Settings row stands for. */

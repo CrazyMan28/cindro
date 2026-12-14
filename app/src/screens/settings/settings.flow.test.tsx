@@ -81,9 +81,9 @@ describe("the four tiles", () => {
     for (const name of ["Names", "Look", "Voice", "Quiet hours", "Notifications", "Lock"]) expect(within(you).getByRole("region", { name })).toBeInTheDocument();
     fireEvent.click(within(d).getByRole("button", { name: /^Connected/ }));
     const connected = await within(d).findByRole("region", { name: "Connected" });
-    // P03: Accounts and Tools & add-ons are sections now; the other rows still ask Cindro.
-    for (const name of ["Accounts", "Tools & add-ons"]) expect(within(connected).getByRole("region", { name })).toBeInTheDocument();
-    for (const name of ["Pair a phone", "Devices", "Browser extension", "Phone calls", "Folders"]) expect(within(connected).getByRole("button", { name: new RegExp(`^${name}`) })).toBeInTheDocument();
+    // P03/P04: Accounts, Tools & add-ons, Devices and Coding agents are sections now; the other rows still ask Cindro.
+    for (const name of ["Accounts", "Tools & add-ons", "Devices", "Coding agents"]) expect(within(connected).getByRole("region", { name })).toBeInTheDocument();
+    for (const name of ["Phone calls", "Folders"]) expect(within(connected).getByRole("button", { name: new RegExp(`^${name}`) })).toBeInTheDocument();
     expect(within(d).queryByRole("region", { name: "You" })).toBeNull();
     expect(history.location.search).toMatch(/sheet=connected/);
     expect(within(d).getByRole("button", { name: /^Connected/ })).toHaveAttribute("aria-current", "true");
@@ -161,8 +161,9 @@ describe("host-only rows (X8)", () => {
     const { c } = core();
     open("/home?sheet=connected", c, role);
     const connected = await within(await sheet()).findByRole("region", { name: "Connected" });
+    // P04: the extension's code lives in Devices (devices.flow.test covers it); the note stays one.
     expect(within(connected).queryByRole("button", { name: /^Browser extension/ })).toBeNull();
-    expect(within(connected).getByRole("button", { name: /^Pair a phone/ })).toBeInTheDocument();
+    expect(within(connected).getByRole("region", { name: "Devices" })).toBeInTheDocument();
     expect(within(connected).getAllByRole("button", { name: "About this device" })).toHaveLength(1);
   });
 
@@ -170,7 +171,8 @@ describe("host-only rows (X8)", () => {
     const { c } = core();
     open("/home?sheet=connected", c);
     const connected = await within(await sheet()).findByRole("region", { name: "Connected" });
-    expect(within(connected).getByRole("button", { name: /^Browser extension/ })).toBeInTheDocument();
+    // P04: the extension's code is under Devices › Open (devices.flow.test); here, no note.
+    expect(within(connected).getByRole("region", { name: "Devices" })).toBeInTheDocument();
     expect(within(connected).queryByRole("button", { name: "About this device" })).toBeNull();
   });
 });

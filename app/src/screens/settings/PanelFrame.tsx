@@ -10,7 +10,7 @@ import { useAskCindro, useComputerToggle, useCoreVersion } from "../../services/
 import { AskCindro } from "../../ui/AskCindro";
 import { HostOnlyNote } from "../../ui/HostOnlyNote";
 import { Toggle3 } from "../../ui/Toggle3";
-import { rowLabel, visibleRows, type SettingsRow } from "./registry";
+import { rowLabel, SETTINGS_ROWS, visibleRows, type SettingsRow } from "./registry";
 import { ConnectedPanel } from "./connected/ConnectedPanel";
 import { YouPanel } from "./you/YouPanel";
 import * as s from "./settings.css";
@@ -41,7 +41,8 @@ export function PanelFrame({ tile, focusRow }: { tile: Sheet; focusRow?: string 
 
   useEffect(() => {
     if (!focusRow) return;
-    panelRef.current?.querySelector<HTMLElement>(`[data-row='${focusRow}']`)?.focus();
+    const target = SETTINGS_ROWS.find((r) => r.id === focusRow)?.in ?? focusRow;
+    panelRef.current?.querySelector<HTMLElement>(`[data-row='${target}']`)?.focus();
   }, [focusRow, tile]);
 
   return (

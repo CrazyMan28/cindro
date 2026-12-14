@@ -17,6 +17,8 @@ export const tokens = {
   "mut": "#ab9f8e",
   "faint": "#8f8474",
   "inkFg": "#16120d",
+  "qrPaper": "#fbf7ef",
+  "qrInk": "#16120d",
   "softFg": "#e0d6c7",
   "knob": "#efe7da",
   "terra": "#ec8d5f",
@@ -65,6 +67,8 @@ export const tokens = {
   "mut": "#675e52",
   "faint": "#756c5f",
   "inkFg": "#fbf7ef",
+  "qrPaper": "#fbf7ef",
+  "qrInk": "#16120d",
   "softFg": "#3f382f",
   "knob": "#fffdf8",
   "terra": "#c4562b",
@@ -210,7 +214,8 @@ export const tokens = {
   "ring": 64,
   "ringStroke": 3,
   "setupPage": 560,
-  "brainTile": 180
+  "brainTile": 180,
+  "qr": 208
  },
  "opacity": {
   "disabled": 0.5,

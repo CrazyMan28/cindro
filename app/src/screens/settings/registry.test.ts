@@ -29,7 +29,7 @@ describe("the Settings registry", () => {
   });
 
   it("a row with no card says why: Core has no card for it (P01)", () => {
-    expect(Object.keys(NO_CARD).sort()).toEqual(["lock", "look", "notifications", "quiet", "tools"]);
+    expect(Object.keys(NO_CARD).sort()).toEqual(["coding", "lock", "look", "notifications", "quiet", "tools"]);
     for (const [id, why] of Object.entries(NO_CARD)) {
       expect(SETTINGS_ROWS.find((r) => r.id === id)?.card, id).toBeNull();
       expect(why.length, id).toBeGreaterThan(10);

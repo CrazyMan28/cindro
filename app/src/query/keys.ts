@@ -14,6 +14,10 @@ export const qk = {
   /** An image attachment's bytes (S04); memory only. */
   attachment: (sid: string, fileId: string) => ["attachment", sid, fileId] as const,
   devices: () => ["devices"] as const,
+  /** What bots may use on one device (P04); under devices, so devices.changed reads it again. */
+  lend: (id: string) => ["devices", "lend", id] as const,
+  /** Sharing on this computer (P04). */
+  sharing: () => ["devices", "sharing"] as const,
   policy: () => ["policy"] as const,
   models: () => ["models"] as const,
   /** The default brain's models (`model.list`) for the / menu's Brains (S05). */

@@ -121,7 +121,7 @@ function core(opts: Opts = {}) {
 }
 
 /** A paired device of the given role, with Core's tier map. */
-function deviceLink(c: FakeCore, role: LinkRole) {
+function deviceLink(c: FakeCore, role: "client" | "phone") {
   class DeviceLink extends FakeLink {
     readonly confirm = vi.fn<(reason: string) => Promise<boolean>>();
     private readonly tier = new TierGate(new Map([["devices.revoke", "biometric"], ["devices.lend.set", "biometric"]]), { role, confirm: (r) => this.confirm(r) });
@@ -224,7 +224,7 @@ describe("Devices", () => {
     const r = await devices(panel);
     const lend = await laptop(r);
     await waitFor(() => { expect(sent(c, "devices.lend.get")).toEqual([{ device_id: "lap1" }]); });
-    expect(within(lend).getByRole("switch", { name: "Claude sessions" })).toHaveAttribute("aria-checked", "true");
+    expect(within(lend).getByRole("switch", { name: "Claude Code" })).toHaveAttribute("aria-checked", "true");
     const files = within(lend).getByRole("switch", { name: "Files" });
     expect(files).toHaveAttribute("aria-checked", "false");
     files.focus();
