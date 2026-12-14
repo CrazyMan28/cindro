@@ -42,7 +42,7 @@ export function RoutinesPart({ bot }: { bot: BotFacts }) {
   const long = (rows?.length ?? 0) > SHORT;
   const shown = long && !all ? rows?.slice(0, FIRST) : rows;
   return (
-    <Part title={copy.parts.routines}>
+    <Part title={copy.parts.routines} row="routines">
       <ul className={p.list} aria-label={copy.routines.list(bot.name)}>
         {shown?.map((r) => <Row key={r.id} row={r} />)}
       </ul>

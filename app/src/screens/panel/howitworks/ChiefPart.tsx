@@ -40,9 +40,9 @@ export function ChiefPart() {
   const settings = useChief(true);
   const loops = useLoops(true);
   const fold = useFold();
-  if (!settings) return <Part title={copy.parts.chief}>{null}</Part>;
+  if (!settings) return <Part title={copy.parts.chief} row="chief">{null}</Part>;
   return (
-    <Part title={copy.parts.chief}>
+    <Part title={copy.parts.chief} row="chief">
       <p className={s.summary}>
         {copy.chief.summary(clockWords(briefingAt(settings)), clockWords(settings.quiet_start ?? ""), clockWords(settings.quiet_end ?? ""), settings.vips?.length ?? 0, loops?.length ?? 0)}
       </p>

@@ -4,7 +4,9 @@
  * a quiet More. While Core hasn't answered, the parts' own outlines; a bot that has left the team
  * says so and where to go.
  */
+import { useEffect, useRef } from "react";
 import { howItWorks as copy } from "../../../copy/strings";
+import { type SetupPart, setupRow } from "../../../routes/search";
 import { useBackToTeam, useBotFacts } from "../../../services/howitworks";
 import * as p from "../panel.css";
 import { BrainPart } from "./BrainPart";
@@ -15,9 +17,16 @@ import { MorePart } from "./MorePart";
 import { RoutinesPart } from "./RoutinesPart";
 import { StagePart } from "./StagePart";
 
-export function HowItWorksTab({ botId, name }: { botId: string; name: string }) {
+/** `focus`: the part a Settings row opened this tab on (P02), focused once the parts are drawn. */
+export function HowItWorksTab({ botId, name, focus }: { botId: string; name: string; focus?: SetupPart | undefined }) {
   const { bot, gone } = useBotFacts(botId);
   const back = useBackToTeam();
+  const wrap = useRef<HTMLDivElement>(null);
+  const ready = bot !== undefined;
+  useEffect(() => {
+    if (!ready || !focus) return;
+    wrap.current?.querySelector<HTMLElement>(`[data-row='${setupRow(focus)}']`)?.focus();
+  }, [ready, focus]);
   if (gone) {
     return (
       <div className={s.gone}>
@@ -31,7 +40,7 @@ export function HowItWorksTab({ botId, name }: { botId: string; name: string }) 
   }
   if (!bot) return <Outlines />;
   return (
-    <div className={s.parts}>
+    <div ref={wrap} className={s.parts}>
       <LookPart bot={bot} />
       <BrainPart bot={bot} />
       <StagePart bot={bot} />

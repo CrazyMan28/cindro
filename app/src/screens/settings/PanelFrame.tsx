@@ -6,7 +6,7 @@ import { useEffect, useId, useRef } from "react";
 import { settings as copy, shell } from "../../copy/strings";
 import type { Sheet } from "../../routes/search";
 import { useServices } from "../../services/services";
-import { useAskCindro, useComputerToggle, useCoreVersion } from "../../services/settings";
+import { useAskCindro, useComputerToggle, useCoreVersion, useOpenRow } from "../../services/settings";
 import { AskCindro } from "../../ui/AskCindro";
 import { HostOnlyNote } from "../../ui/HostOnlyNote";
 import { Toggle3 } from "../../ui/Toggle3";
@@ -30,6 +30,7 @@ function ComputerRow({ row }: { row: SettingsRow }) {
 export function PanelFrame({ tile, focusRow }: { tile: Sheet; focusRow?: string | undefined }) {
   const { link } = useServices();
   const ask = useAskCindro();
+  const openRow = useOpenRow();
   const version = useCoreVersion();
   const titleId = useId();
   const panelRef = useRef<HTMLElement>(null);
@@ -55,7 +56,7 @@ export function PanelFrame({ tile, focusRow }: { tile: Sheet; focusRow?: string 
               <ComputerRow key={r.id} row={r} />
             ) : (
               <li key={r.id}>
-                <button type="button" className={s.row} data-row={r.id} onClick={() => { ask(rowLabel(r)); }}>
+                <button type="button" className={s.row} data-row={r.id} onClick={() => { if (r.opens) openRow(r.opens); else ask(rowLabel(r)); }}>
                   {rowLabel(r)}
                 </button>
               </li>

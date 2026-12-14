@@ -7,14 +7,16 @@ import { motion as m } from "motion/react";
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { howItWorks as copy } from "../../../copy/strings";
 import { growFrom, motion } from "../../../design/motion";
+import { type SetupPart, setupRow } from "../../../routes/search";
 import { type HeldAsk, useOpenNeedsYou } from "../../../services/howitworks";
 import * as p from "../panel.css";
 import * as s from "./howitworks.css";
 
-export function Part({ title, children }: { title: string; children: ReactNode }) {
+/** `row`: a Settings row opens Cindro's page with this part focused (`?row=setup:<part>`). */
+export function Part({ title, row, children }: { title: string; row?: SetupPart; children: ReactNode }) {
   const id = useId();
   return (
-    <section className={s.part} aria-labelledby={id}>
+    <section className={s.part} aria-labelledby={id} {...(row ? { "data-row": setupRow(row), tabIndex: -1 } : {})}>
       <h3 id={id} className={s.partTitle}>
         {title}
       </h3>

@@ -24,6 +24,8 @@ export const part = style({
   borderRadius: vars.radius.tile,
   background: vars.color.s2,
   border: `${vars.size.hairline} solid ${vars.color.line}`,
+  // A Settings row lands here with the part focused (P02).
+  selectors: { "&:focus-visible": focus },
 });
 
 export const partTitle = style({

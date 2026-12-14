@@ -5,7 +5,7 @@
  */
 import { settings } from "../../copy/strings";
 import type { LinkRole } from "../../protocol/contractA/errors";
-import type { Sheet } from "../../routes/search";
+import type { Sheet, SetupPart } from "../../routes/search";
 
 type RowId = keyof typeof settings.rows;
 
@@ -20,7 +20,10 @@ export interface SettingsRow {
   hostOnly?: boolean;
   /** A switch in the row itself (X5) instead of asking Cindro. */
   toggle?: "computer";
+  /** Set on a page instead (P02): a part of Cindro's How it works tab, or the team page. */
+  opens?: SetupPart | "team";
 }
+
 
 export const SETTINGS_ROWS: readonly SettingsRow[] = [
   { id: "names", tile: "you", card: "identity", section: true },
@@ -29,12 +32,12 @@ export const SETTINGS_ROWS: readonly SettingsRow[] = [
   { id: "quiet", tile: "you", card: null, section: true },
   { id: "notifications", tile: "you", card: null, section: true },
   { id: "lock", tile: "you", card: null, section: true },
-  { id: "brain", tile: "you", card: "model" },
-  { id: "team", tile: "you", card: "bot" },
+  { id: "brain", tile: "you", card: "model", opens: "brain" },
+  { id: "team", tile: "you", card: "bot", opens: "team" },
   { id: "remember", tile: "you", card: "memory" },
   { id: "memories", tile: "you", card: "memory_review" },
-  { id: "briefing", tile: "you", card: "briefing" },
-  { id: "routines", tile: "you", card: "automation" },
+  { id: "briefing", tile: "you", card: "briefing", opens: "chief" },
+  { id: "routines", tile: "you", card: "automation", opens: "routines" },
   { id: "accounts", tile: "connected", card: "connections" },
   { id: "pair", tile: "connected", card: "pair" },
   { id: "devices", tile: "connected", card: "device" },

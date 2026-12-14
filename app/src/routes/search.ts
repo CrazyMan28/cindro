@@ -9,6 +9,11 @@ export type TaskKind = (typeof TASK_KINDS)[number];
 export const INBOX_SEGMENTS = ["needs-you", "updates", "messages"] as const;
 export type InboxSegment = (typeof INBOX_SEGMENTS)[number];
 
+/** The How it works parts a Settings row opens, focused (P02): `?row=setup:<part>` on Cindro's page. */
+export const SETUP_PARTS = ["brain", "routines", "chief"] as const;
+export type SetupPart = (typeof SETUP_PARTS)[number];
+export const setupRow = (part: SetupPart): string => `setup:${part}`;
+
 /** What a chat opens to do (S03 Hire a bot → S04 starts the `bots.propose` card). */
 export const CHAT_INTENTS = ["hire"] as const;
 export type ChatIntent = (typeof CHAT_INTENTS)[number];
@@ -73,3 +78,5 @@ export function parseSearch(raw: Record<string, unknown>): AppSearch {
 export const taskKind = (v: string): TaskKind | undefined => oneOf(TASK_KINDS, v);
 export const inboxSegment = (v: string): InboxSegment => oneOf(INBOX_SEGMENTS, v) ?? "needs-you";
 export const isId = (v: string): boolean => TOKEN.test(v);
+/** The part a `?row=` asks the bot panel to open on, if it names one. */
+export const setupPartOf = (row: string | undefined): SetupPart | undefined => (row?.startsWith("setup:") ? oneOf(SETUP_PARTS, row.slice(6)) : undefined);

@@ -3,7 +3,7 @@
  * Activity, Tasks, Library and How it works (P02). On a bot's page it is the side slot; on medium and compact the
  * header face opens it as a sheet (`?panel=`), half height first on compact, then 92%.
  */
-import { useParams } from "@tanstack/react-router";
+import { useParams, useSearch } from "@tanstack/react-router";
 import { AnimatePresence, motion as m } from "motion/react";
 import { type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
 import { panel as t, shell } from "../../copy/strings";
@@ -14,6 +14,7 @@ import { clientFaceState } from "../../face/faceState";
 import { useActivityLine, useBotName, useBotRows, usePinSaver, usePins } from "../../services/bots";
 import { useChatSession, useSession } from "../../services/chat";
 import { usePanel } from "../../services/panel";
+import { type AppSearch, setupPartOf } from "../../routes/search";
 import { useConnection, useToasts } from "../../services/services";
 import { useDialog } from "../../shell/dialog";
 import { LayerPortal } from "../../shell/LayerPortal";
@@ -68,7 +69,15 @@ function Head({ botId, name }: { botId: string; name: string }) {
 
 /** The four tabs and what the chosen one shows. */
 export function PanelTabs({ botId, name, kept }: { botId: string; name: string; kept?: Map<string, Tab> }) {
-  const [tab, choose] = useState<Tab>(() => kept?.get(botId) ?? "activity");
+  // A Settings row (P02) opens How it works on one part: `?row=setup:<part>`.
+  const search: AppSearch = useSearch({ strict: false });
+  const asked = setupPartOf(search.row);
+  const [tab, choose] = useState<Tab>(() => (asked ? "setup" : (kept?.get(botId) ?? "activity")));
+  const [seen, setSeen] = useState(asked);
+  if (asked !== seen) {
+    setSeen(asked);
+    if (asked) choose("setup");
+  }
   const setTab = (k: Tab) => {
     kept?.set(botId, k);
     choose(k);
@@ -112,7 +121,7 @@ export function PanelTabs({ botId, name, kept }: { botId: string; name: string; 
         {tab === "activity" && <ActivityTab botId={botId} name={name} onGiveTask={goTasks} />}
         {tab === "tasks" && <TasksTab botId={botId} name={name} focus={focusTask} />}
         {tab === "library" && <LibraryTab botId={botId} name={name} />}
-        {tab === "setup" && <HowItWorksTab botId={botId} name={name} />}
+        {tab === "setup" && <HowItWorksTab botId={botId} name={name} focus={asked} />}
       </div>
     </>
   );

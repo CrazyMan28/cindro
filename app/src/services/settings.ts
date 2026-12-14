@@ -8,7 +8,7 @@ import { useCallback, useState } from "react";
 import { settings as copy, ui } from "../copy/strings";
 import { CoreError } from "../protocol/contractA/errors";
 import { qk } from "../query/keys";
-import type { Sheet } from "../routes/search";
+import { type Sheet, type SetupPart, setupRow } from "../routes/search";
 import type { Toggle3Value } from "../ui/Toggle3";
 import { useBotRows } from "./bots";
 import { useChatSession } from "./chat";
@@ -75,6 +75,21 @@ export function useAskCindro(): (what: string) => void {
       void navigate({ to: "/team/$botId", params: { botId: EXEC }, replace: true });
     },
     [navigate, sid],
+  );
+}
+
+/**
+ * A Settings row that is set on a page (P02): a How it works part opens on Cindro's page with the
+ * part focused (the panel's sheet on medium and compact); Team opens the team page.
+ */
+export function useOpenRow(): (to: SetupPart | "team") => void {
+  const navigate = useNavigate();
+  return useCallback(
+    (to: SetupPart | "team") => {
+      if (to === "team") void navigate({ to: "/team" });
+      else void navigate({ to: "/team/$botId", params: { botId: EXEC }, search: { panel: EXEC, row: setupRow(to) } });
+    },
+    [navigate],
   );
 }
 

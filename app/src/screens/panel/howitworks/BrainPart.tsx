@@ -21,7 +21,7 @@ export function BrainPart({ bot }: { bot: BotFacts }) {
   const fold = useFold();
   const line = useBrainLine(bot.id);
   return (
-    <Part title={copy.parts.brain}>
+    <Part title={copy.parts.brain} row="brain">
       <p className={s.summary}>{line.own ? copy.brain.own(line.model, serviceWords(line.provider)) : copy.brain.byDefault(line.model)}</p>
       <div className={s.buttons}>
         <button id={fold.id} type="button" className={p.small} aria-expanded={fold.open} onClick={fold.toggle}>
