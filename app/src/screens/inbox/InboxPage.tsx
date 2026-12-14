@@ -6,6 +6,7 @@ import { getRouteApi, Link } from "@tanstack/react-router";
 import { inbox as t, pages } from "../../copy/strings";
 import { INBOX_SEGMENTS, type InboxSegment } from "../../routes/search";
 import { Page, Ready } from "../../routes/pages";
+import { useDropCapture } from "../../services/inbox";
 import { useNeedsYou } from "../../shell/hooks";
 import { Messages } from "./Messages";
 import { NeedsYou } from "./NeedsYou";
@@ -31,10 +32,13 @@ function Segments() {
 export function InboxPage() {
   const { segment } = route.useParams();
   const seg = segment as InboxSegment;
+  const drop = useDropCapture();
   return (
-    <Page title={pages.inbox.title} lede={pages.inbox.segments[seg]}>
-      <Segments />
-      <Ready>{seg === "needs-you" ? <NeedsYou /> : seg === "updates" ? <Updates /> : <Messages />}</Ready>
-    </Page>
+    <div className={s.dropPage} data-over={drop.over ? "true" : "false"} {...drop.handlers}>
+      <Page title={pages.inbox.title} lede={pages.inbox.segments[seg]}>
+        <Segments />
+        <Ready>{seg === "needs-you" ? <NeedsYou /> : seg === "updates" ? <Updates /> : <Messages key={seg} />}</Ready>
+      </Page>
+    </div>
   );
 }

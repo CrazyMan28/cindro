@@ -697,7 +697,7 @@ describe("threads reply to who wrote, show who said what, and the team's own thr
     const rows = await list("Messages & calls");
     const row = (await within(rows).findByText("CI is green again.")).closest("li") as HTMLElement;
     expect(row).toHaveTextContent("Forge → Cindro");
-    expect(within(rows).getAllByRole("listitem")).toHaveLength(1);
+    expect(rows.querySelectorAll('[data-row^="thread:"]')).toHaveLength(1);
     fireEvent.click(within(row).getByRole("button", { name: /CI is green again/ }));
     const t = await within(main()).findByRole("region", { name: "Forge → Cindro" });
     expect((await within(t).findByText("CI is green again.")).closest("li")).toHaveTextContent("Forge");
@@ -718,8 +718,9 @@ describe("Captures say what happened to each file (S09 fixes)", () => {
     const { link } = await open("/inbox/messages", c);
     const drop = await pickCaptures();
     addFile(drop, new File(["hello"], "refused.txt", { type: "text/plain" }));
-    fireEvent.click(await within(drop).findByRole("button", { name: "Send to Forge" }));
+    // Captures from earlier tests are still listed (they live in this app): act on this one's row.
     const row = (await within(drop).findByText("refused.txt")).closest("li") as HTMLElement;
+    fireEvent.click(within(row).getByRole("button", { name: "Send to Forge" }));
     expect(await within(row).findByText("Didn't send: That message is too large.")).toBeInTheDocument();
     expect(within(row).queryByText("Waiting")).toBeNull();
     expect(await screen.findByText("That message is too large.")).toBeInTheDocument();
@@ -766,8 +767,9 @@ describe("Captures say what happened to each file (S09 fixes)", () => {
     await open("/inbox/messages", c);
     const drop = await pickCaptures();
     addFile(drop, new File(["hello"], "receipt2.txt", { type: "text/plain" }));
-    fireEvent.click(await within(drop).findByRole("button", { name: "Send to Forge" }));
+    // Captures from earlier tests are still listed (they live in this app): act on this one's row.
     const row = (await within(drop).findByText("receipt2.txt")).closest("li") as HTMLElement;
+    fireEvent.click(within(row).getByRole("button", { name: "Send to Forge" }));
     act(() => { c.emit("job.changed", { id: "j1", session_id: "s_forge", state: "running", title: "Filing the receipt" }); });
     expect(await within(row).findByText("Working on it: Filing the receipt")).toBeInTheDocument();
   });

@@ -3,13 +3,17 @@
  * place, read, replied to), recent calls with their transcripts, and Captures: files you dropped
  * here, each sent to a bot's chat. With no phone server, Calls leads to setting one up.
  */
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useSearch } from "@tanstack/react-router";
+import { FileText, Image as ImageIcon } from "lucide-react";
 import { type DragEvent, useId, useRef, useState } from "react";
+import { tokens } from "../../design/tokens";
+import { Face } from "../../face/Face";
 import { inbox as t, pages } from "../../copy/strings";
 import type { RecentCall } from "../../protocol/contractA/methods/inbox";
 import { useBotRows } from "../../services/bots";
-import { agoWords, allLists, canSend, type Capture, type ThreadRow, useBotName, useBotsById, useCalls, useCaptures, useThread, useThreads } from "../../services/inbox";
-import { useShownAt } from "../../services/panel";
+import { agoWords, allLists, canSend, type Capture, type CaptureVia, type CaptureView, previewOf, type ThreadRow, useBotName, useBotsById, useCalls, useCaptures, useChatWork, useCoarsePointer, useThread, useThreads } from "../../services/inbox";
+import { useMinuteNow } from "../../services/home";
+import type { AppSearch } from "../../routes/search";
 import { useUrlLayer } from "../../shell/urlLayer";
 import { EmptyState } from "../../ui/EmptyState";
 import { ErrorState } from "../../ui/ErrorState";
@@ -137,60 +141,87 @@ function CallItem({ call, now, index }: { call: RecentCall; now: number; index: 
   );
 }
 
-function CaptureItem({ c, view, now, index }: { c: Capture; view: ReturnType<typeof useCaptures>; now: number; index: number }) {
+/** A capture not yet with a bot wears its file's glyph, not a face. */
+function CaptureGlyph({ c }: { c: Capture }) {
+  const preview = previewOf(c.id);
+  if (preview) return <img className={s.glyph} src={preview} alt="" />;
+  const Glyph = /\.(png|jpe?g|gif|webp|bmp)$/i.test(c.name) ? ImageIcon : FileText;
+  return <span className={s.glyph} aria-hidden="true"><Glyph size={tokens.size.glyph} /></span>;
+}
+
+export function CaptureItem({ c, view, now, index }: { c: Capture; view: CaptureView; now: number; index: number }) {
   const bots = useBotsById();
   const nameOf = useBotName();
   const rows = useBotRows();
   const [picking, setPicking] = useState(c.botId === undefined);
   const bot = c.botId ? bots.get(c.botId) : undefined;
-  const waiting = c.requestId !== undefined && view.waiting.has(c.requestId);
+  const work = useChatWork(bot?.sessionId);
+  const titleId = useId();
+  const waiting = c.requestId !== undefined && c.failed === undefined && view.waiting.has(c.requestId);
   const targets = (rows ?? []).filter((r) => r.sessionId);
   const sendable = canSend(c);
-  const sent = c.requestId !== undefined;
+  const sent = c.requestId !== undefined && c.failed === undefined;
+  const canRetry = c.requestId !== undefined;
+  const again = bot?.sessionId && sendable ? bot : undefined;
+  const words = [c.botId ? nameOf(c.botId) : t.you, t.capture, ...(c.via ? [t.via[c.via]] : [])];
   return (
     <Row
       rowKey={`capture:${c.id}`}
       index={index}
       bot={bot}
       fallbackName={t.you}
-      source={t.source(c.botId ? nameOf(c.botId) : t.you, t.capture)}
+      {...(bot ? {} : { icon: <CaptureGlyph c={c} /> })}
+      source={words.join(" · ")}
       time={agoWords(c.at, now)}
       after={
         <div className={s.actions}>
-          {picking && sendable ? (
-            <div className={s.sendTo}>
+          {c.failed !== undefined ? (
+            <>
+              {canRetry && <button type="button" className={s.chip} aria-describedby={titleId} onClick={() => { view.retry(c); }}>{t.retry}</button>}
+              <button type="button" className={s.chip} aria-describedby={titleId} onClick={() => { view.discard(c); setPicking(true); }}>{t.discard}</button>
+            </>
+          ) : picking && sendable ? (
+            <div className={s.sendTo} role="group" aria-label={t.sendToMenu}>
               {targets.map((b) => (
-                <button key={b.id} type="button" className={s.chip} onClick={() => { view.sendTo(c, b); setPicking(false); }}>{t.sendTo(b.name)}</button>
+                <button key={b.id} type="button" className={s.faceButton} aria-label={t.sendTo(b.name)} title={t.sendTo(b.name)} onClick={() => { view.sendTo(c, b); setPicking(false); }}>
+                  <Face name={b.name} body={b.body} color={b.color || tokens.color.mut} state="idle" size={tokens.size.faceRow} botId={b.id} />
+                </button>
               ))}
             </div>
           ) : (
             <>
-              {bot && sendable && <button type="button" className={s.chip} onClick={() => { view.sendTo(c, bot); }}>{t.sendAgain}</button>}
-              {sendable && <button type="button" className={s.chip} onClick={() => { setPicking(true); }}>{t.sendToMenu}</button>}
+              {again && <button type="button" className={s.chip} aria-describedby={titleId} onClick={() => { view.sendTo(c, again); }}>{t.sendAgain}</button>}
+              {sendable && <button type="button" className={s.chip} aria-describedby={titleId} onClick={() => { setPicking(true); }}>{t.sendToMenu}</button>}
             </>
           )}
-          <button type="button" className={s.chip} onClick={() => { view.archive(c.id); }}>{t.archive}</button>
+          <button type="button" className={s.chip} aria-describedby={titleId} onClick={() => { view.archive(c.id); }}>{t.archive}</button>
         </div>
       }
     >
-      <p className={s.plainTitle}>{c.name}</p>
-      {sent && <span className={s.status} data-tone={waiting ? "needs" : "good"}>{waiting ? t.sending : t.sent}</span>}
+      <p id={titleId} className={s.plainTitle}>{c.name}</p>
+      {c.failed !== undefined ? (
+        <span className={s.status} data-tone="bad" role="status">{t.didntSend(c.failed)}</span>
+      ) : sent ? (
+        <span className={s.status} data-tone={waiting ? "needs" : "good"}>{waiting ? t.sending : work ? t.working(work) : t.sent}</span>
+      ) : null}
     </Row>
   );
 }
 
-function Captures({ now }: { now: number }) {
-  const view = useCaptures();
+function Captures({ now, view }: { now: number; view: CaptureView }) {
   const input = useRef<HTMLInputElement>(null);
+  const coarse = useCoarsePointer();
   const [over, setOver] = useState(false);
-  const take = (files: FileList | null) => {
-    if (files && files.length > 0) view.add([...files]);
+  const take = (files: FileList | null, via: CaptureVia) => {
+    if (files && files.length > 0) view.add([...files], via);
   };
   const onDrop = (e: DragEvent) => {
     e.preventDefault();
+    e.stopPropagation();
     setOver(false);
-    take(e.dataTransfer.files);
+    take(e.dataTransfer.files, "drop");
   };
+  const hint = coarse ? t.dropHintTouch : t.dropHint;
   return (
     <section
       className={s.drop}
@@ -200,12 +231,12 @@ function Captures({ now }: { now: number }) {
       onDragLeave={() => { setOver(false); }}
       onDrop={onDrop}
     >
-      <input ref={input} type="file" multiple className={s.hiddenInput} aria-label={t.addCapture} tabIndex={-1} onChange={(e) => { take(e.target.files); e.target.value = ""; }} />
+      <input ref={input} type="file" multiple className={s.hiddenInput} aria-label={t.addCapture} tabIndex={-1} onChange={(e) => { take(e.target.files, "picker"); e.target.value = ""; }} />
       {view.rows.length === 0 ? (
-        <EmptyState title={t.capturesEmpty} body={t.dropHint} action={{ label: t.addCapture, onClick: () => { input.current?.click(); } }} />
+        <EmptyState title={t.capturesEmpty} body={hint} action={{ label: t.addCapture, onClick: () => { input.current?.click(); } }} />
       ) : (
         <>
-          <p className={s.hint}>{t.dropHint}</p>
+          <p className={s.hint}>{hint}</p>
           <div className={s.actions}>
             <button type="button" className={s.chip} onClick={() => { input.current?.click(); }}>{t.addCapture}</button>
           </div>
@@ -218,11 +249,16 @@ function Captures({ now }: { now: number }) {
   );
 }
 
+/** A deep link to a capture opens on Captures; anything else on All. */
+const pickFor = (row: string | undefined): Pick => (row?.startsWith("capture:") ? "captures" : "all");
+
 export function Messages() {
   const threads = useThreads();
   const calls = useCalls();
-  const now = useShownAt();
-  const [pick, setPick] = useState<Pick>("all");
+  const captures = useCaptures();
+  const now = useMinuteNow();
+  const search: AppSearch = useSearch({ strict: false });
+  const [pick, setPick] = useState<Pick>(() => pickFor(search.row));
   const navigate = useNavigate();
   const sheet = useUrlLayer("sheet");
   const options = [
@@ -236,7 +272,7 @@ export function Messages() {
     return (
       <>
         {filters}
-        <Captures now={now} />
+        <Captures now={now} view={captures} />
       </>
     );
   }
@@ -269,10 +305,11 @@ export function Messages() {
       </>
     );
   }
-  type Entry = { at: number; key: string; thread?: ThreadRow; call?: RecentCall };
+  type Entry = { at: number; key: string; thread?: ThreadRow; call?: RecentCall; capture?: Capture };
   const entries: Entry[] = [
     ...(pick === "calls" ? [] : threads.rows.map((r) => ({ at: r.last.created, key: `thread:${r.thread}`, thread: r }))),
     ...(pick === "messages" ? [] : calls.recent.map((c) => ({ at: c.started_at, key: `call:${c.call_id}`, call: c }))),
+    ...(pick === "all" ? captures.rows.map((c) => ({ at: c.at, key: `capture:${c.id}`, capture: c })) : []),
   ].sort((a, b) => b.at - a.at);
   if (entries.length === 0) {
     return (
@@ -286,7 +323,9 @@ export function Messages() {
     <>
       {filters}
       <ul className={s.list} aria-label={t.segment.messages}>
-        {entries.map((e, i) => (e.thread ? <ThreadItem key={e.key} row={e.thread} now={now} index={i} /> : e.call ? <CallItem key={e.key} call={e.call} now={now} index={i} /> : null))}
+        {entries.map((e, i) =>
+          e.thread ? <ThreadItem key={e.key} row={e.thread} now={now} index={i} /> : e.call ? <CallItem key={e.key} call={e.call} now={now} index={i} /> : e.capture ? <CaptureItem key={e.key} c={e.capture} view={captures} now={now} index={i} /> : null,
+        )}
       </ul>
     </>
   );

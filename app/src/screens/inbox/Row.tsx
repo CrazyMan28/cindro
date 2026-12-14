@@ -26,6 +26,8 @@ export interface RowProps {
   bot: BotRow | undefined;
   /** Who it's from when no bot sent it (an email's sender). */
   fallbackName?: string;
+  /** Worn instead of a face when no one sent it (a capture's file). */
+  icon?: ReactNode;
   source: string;
   time: string;
   dot?: "waits" | "new";
@@ -40,7 +42,7 @@ export interface RowProps {
   after?: ReactNode;
 }
 
-export function Row({ rowKey, index = 0, bot, fallbackName, source, time, dot, isNew, tone, glow, rollback = false, children, after }: RowProps) {
+export function Row({ rowKey, index = 0, bot, fallbackName, icon, source, time, dot, isNew, tone, glow, rollback = false, children, after }: RowProps) {
   const { pulse, ref } = useRowPulse(rowKey);
   const { state } = useConnection();
   const name = bot?.name ?? fallbackName ?? "";
@@ -59,7 +61,7 @@ export function Row({ rowKey, index = 0, bot, fallbackName, source, time, dot, i
       {...(isNew !== undefined ? { "data-new": isNew ? "true" : "false" } : {})}
     >
       <span className={s.faceGlow} {...(glow ? { "data-glow": glow } : {})}>
-        <Face name={name} body={bot?.body ?? "blob"} color={bot?.color || tokens.color.mut} state={clientFaceState(bot?.faceState ?? "idle", { offline: state !== "connected" })} size={tokens.size.faceRow} {...(bot ? { botId: bot.id } : {})} />
+        {icon ?? <Face name={name} body={bot?.body ?? "blob"} color={bot?.color || tokens.color.mut} state={clientFaceState(bot?.faceState ?? "idle", { offline: state !== "connected" })} size={tokens.size.faceRow} {...(bot ? { botId: bot.id } : {})} />}
       </span>
       <div className={s.main}>
         <span className={s.source}>{source}</span>

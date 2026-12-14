@@ -3,7 +3,7 @@
  * row is paper with the bot's face, a source line, its words and a time. Amber marks what waits
  * on you (BRIEF §1). A deep-linked row pulses once so the eye finds it (#10).
  */
-import { keyframes, style } from "@vanilla-extract/css";
+import { globalStyle, keyframes, style } from "@vanilla-extract/css";
 import { vars } from "../../design/theme.css";
 import { tokens } from "../../design/tokens";
 import * as ui from "../../ui/ui.css";
@@ -232,6 +232,7 @@ export const drop = style({
   transition: `background-color ${vars.duration.tap} ${vars.curve.out}, border-color ${vars.duration.tap} ${vars.curve.out}`,
   selectors: { '&[data-over="true"]': { background: vars.color.s2, borderColor: vars.color.blue } },
 });
+globalStyle(`${drop} ${row}`, { border: "none", background: "transparent", paddingInline: 0 });
 export const hint = style({ margin: 0, color: vars.color.mut, fontSize: vars.type.small.size, lineHeight: vars.type.small.line });
 export const hiddenInput = style({ position: "absolute", width: vars.size.hairline, height: vars.size.hairline, opacity: 0, overflow: "hidden" });
 export const status = style({
@@ -242,8 +243,45 @@ export const status = style({
   borderRadius: vars.radius.pill,
   fontSize: vars.type.chip.size,
   fontWeight: vars.type.chip.weight,
+  alignSelf: "flex-start",
   background: vars.color.greenDim,
   color: vars.color.greenText,
-  selectors: { '&[data-tone="needs"]': { background: vars.color.amberDim, color: vars.color.amberText } },
+  selectors: {
+    '&[data-tone="needs"]': { background: vars.color.amberDim, color: vars.color.amberText },
+    '&[data-tone="bad"]': { height: "auto", minHeight: vars.size.chip, background: vars.color.redDim, color: vars.color.redText, overflowWrap: "anywhere" },
+  },
+});
+/** A capture's file glyph (or its picture) where a face would be. */
+export const glyph = style({
+  display: "inline-grid",
+  placeItems: "center",
+  width: vars.size.faceRow,
+  height: vars.size.faceRow,
+  borderRadius: vars.radius.pill,
+  background: vars.color.s2,
+  color: vars.color.mut,
+  objectFit: "cover",
+});
+/** Send to: the team's faces, each a full target. */
+export const faceButton = style({
+  display: "inline-grid",
+  placeItems: "center",
+  minWidth: vars.size.control,
+  minHeight: vars.size.control,
+  padding: 0,
+  border: "none",
+  borderRadius: vars.radius.pill,
+  background: "transparent",
+  cursor: "pointer",
+  transition: `background-color ${vars.duration.tap} ${vars.curve.out}`,
+  selectors: { "&:hover": { background: vars.color.s2 }, "&:focus-visible": focusRing },
+});
+/** The whole Inbox takes a dropped file (P.inbox-capture). */
+export const dropPage = style({
+  borderRadius: vars.radius.card,
+  outline: `${vars.size.hairline} dashed transparent`,
+  outlineOffset: vars.space.s2,
+  transition: `outline-color ${vars.duration.tap} ${vars.curve.out}`,
+  selectors: { '&[data-over="true"]': { outlineColor: vars.color.blue } },
 });
 export const sendTo = style({ display: "flex", flexWrap: "wrap", gap: vars.space.s2 });

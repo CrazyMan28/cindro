@@ -7,7 +7,7 @@
  */
 import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { type DragEvent, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { inbox as t } from "../copy/strings";
 import type { InboxMessage, ItemAction, Notification, ProactiveItem, Proposal, RecentCall } from "../protocol/contractA/methods/inbox";
 import { CoreError } from "../protocol/contractA/errors";
@@ -491,28 +491,51 @@ export function useCalls(): ListState & { recent: RecentCall[]; reachable: boole
 
 // ------------------------------------------------------------------ Captures (this app only)
 
+/** How a capture came in: dropped on the Inbox, picked with the file picker, or shared (A07). */
+export type CaptureVia = "drop" | "picker" | "share";
+
 export interface Capture {
   id: string;
   name: string;
   size: number;
   at: number;
+  via?: CaptureVia;
   botId?: string;
   /** The message's request_id once sent: Waiting while it is in the outbox. */
   requestId?: string;
+  /** Core refused it for good (or it never reached the outbox): Core's words. */
+  failed?: string;
   archived?: boolean;
 }
 
-interface Payload {
+export interface Payload {
   text?: string;
   images?: { mime: string; b64: string }[];
 }
 
 const CAPTURES_KEY = "cindro.captures.v1";
-const CAPTURES_MAX = 50;
+export const CAPTURES_MAX = 50;
 const TEXT_MAX = 64 * 1024;
 const IMAGE_MAX = 16 * 1024 * 1024;
+/** The most one capture's message may carry (base64 characters): one WebSocket frame, one outbox row. */
+export const PAYLOAD_MAX_CHARS = 4 * 1024 * 1024;
 const TEXTY = /^(text\/|application\/(json|xml|x-yaml|yaml|csv))/;
 const TEXT_EXT = /\.(txt|md|csv|json|ya?ml|xml|log|ini|toml)$/i;
+/** Images a model takes: not SVG (a script, and it may not decode). */
+const IMAGE_TYPES = /^image\/(png|jpe?g|gif|webp|bmp)$/;
+
+/** Why a file can't be a capture from here, if it can't: its kind, or its size. */
+export function captureProblem(file: Pick<File, "name" | "type" | "size">): "type" | "size" | undefined {
+  if (file.type.startsWith("image/")) {
+    if (!IMAGE_TYPES.test(file.type)) return "type";
+    return file.size > IMAGE_MAX ? "size" : undefined;
+  }
+  if (TEXTY.test(file.type) || TEXT_EXT.test(file.name)) return file.size > TEXT_MAX ? "size" : undefined;
+  return "type";
+}
+
+/** Whether a prepared message is small enough to send in one go. */
+export const payloadFits = (p: Payload): boolean => (p.text?.length ?? 0) + (p.images ?? []).reduce((n, i) => n + i.b64.length, 0) <= PAYLOAD_MAX_CHARS;
 
 /** Bytes stay in memory for this run only; the list (names, where they went) is saved. */
 const payloads = new Map<string, Payload>();
@@ -531,12 +554,27 @@ function load(): readonly Capture[] {
 
 function save(next: readonly Capture[]) {
   captures = next.slice(0, CAPTURES_MAX);
+  // Bytes whose capture fell off the list go with it.
+  const kept = new Set(captures.map((c) => c.id));
+  for (const id of [...payloads.keys()]) if (!kept.has(id)) payloads.delete(id);
   try {
     globalThis.localStorage.setItem(CAPTURES_KEY, JSON.stringify(captures));
   } catch {
     // A full store keeps this run's list in memory.
   }
   for (const fn of listeners) fn();
+}
+
+/** A capture without some of its fields (a send forgotten, a refusal cleared). */
+const omit = (c: Capture, ...keys: ("failed" | "requestId" | "botId")[]): Capture =>
+  Object.fromEntries(Object.entries(c).filter(([k]) => !(keys as string[]).includes(k))) as unknown as Capture;
+
+const patch = (id: string, change: (c: Capture) => Capture) => { save(captures.map((x) => (x.id === id ? change(x) : x))); };
+
+/** A new capture, newest first, with its bytes for this run. */
+export function addCapture(c: Capture, p: Payload): void {
+  payloads.set(c.id, p);
+  save([c, ...captures]);
 }
 
 const subscribe = (fn: () => void) => {
@@ -553,28 +591,30 @@ function readText(file: File): Promise<string> {
   });
 }
 
-async function payloadOf(file: File): Promise<Payload | undefined> {
+async function payloadOf(file: File): Promise<Payload> {
   if (file.type.startsWith("image/")) {
-    if (file.size > IMAGE_MAX) return undefined;
     const img = await prepareImage(file);
     return { text: t.capturedText(file.name), images: [{ mime: img.mime, b64: img.b64 }] };
   }
-  if ((TEXTY.test(file.type) || TEXT_EXT.test(file.name)) && file.size <= TEXT_MAX) {
-    const body = await readText(file);
-    return { text: `${t.capturedText(file.name)}\n\n\`\`\`\n${body}\n\`\`\`` };
-  }
-  return undefined;
+  const body = await readText(file);
+  return { text: `${t.capturedText(file.name)}\n\n\`\`\`\n${body}\n\`\`\`` };
 }
 
 /** Whether a capture's bytes are still here to send again. */
 export const canSend = (c: Capture): boolean => payloads.has(c.id);
 
+/** An image capture's picture for this run (an object URL), when the platform makes one. */
+const previews = new Map<string, string>();
+export const previewOf = (id: string): string | undefined => previews.get(id);
+
 export interface CaptureView {
   rows: readonly Capture[];
-  /** Request ids still in the outbox. */
+  /** Request ids still on their way in the outbox. */
   waiting: ReadonlySet<string>;
-  add: (files: readonly File[]) => void;
+  add: (files: readonly File[], via: CaptureVia) => string[];
   sendTo: (c: Capture, bot: BotRow) => void;
+  retry: (c: Capture) => void;
+  discard: (c: Capture) => void;
   archive: (id: string) => void;
 }
 
@@ -584,42 +624,119 @@ export function useCaptures(): CaptureView {
   const list = useSyncExternalStore(subscribe, () => captures, () => captures);
   // The snapshot is a string, so it is the same value until the outbox really changes.
   const outboxSub = useCallback((fn: () => void) => (link ? link.onOutbox(() => { fn(); }) : () => undefined), [link]);
-  const waitingKey = useSyncExternalStore(outboxSub, () => idsKey(link?.outbox() ?? []), () => "");
-  const waiting = useMemo(() => new Set(waitingKey.split("\n").filter(Boolean)), [waitingKey]);
-  const add = useCallback((files: readonly File[]) => {
+  const outboxKey = useSyncExternalStore(outboxSub, () => outboxWords(link?.outbox() ?? []), () => "");
+  const { waiting, failed } = useMemo(() => {
+    const w = new Set<string>();
+    const f = new Map<string, string>();
+    for (const line of outboxKey.split("\n").filter(Boolean)) {
+      const [id = "", ...why] = line.split("\t");
+      if (why.length > 0) f.set(id, why.join("\t"));
+      else w.add(id);
+    }
+    return { waiting: w, failed: f };
+  }, [outboxKey]);
+  const add = useCallback((files: readonly File[], via: CaptureVia) => {
+    const ids: string[] = [];
     for (const file of files) {
+      const problem = captureProblem(file);
+      if (problem) {
+        show(problem === "type" ? t.cantSendType : t.tooBig);
+        continue;
+      }
+      const c: Capture = { id: crypto.randomUUID(), name: file.name, size: file.size, at: Date.now(), via };
+      ids.push(c.id);
       void payloadOf(file).then(
         (p) => {
-          if (!p) {
+          if (!payloadFits(p)) {
             show(t.tooBig);
             return;
           }
-          const c: Capture = { id: crypto.randomUUID(), name: file.name, size: file.size, at: Date.now() };
-          payloads.set(c.id, p);
-          save([c, ...captures]);
+          if (file.type.startsWith("image/") && typeof URL.createObjectURL === "function") previews.set(c.id, URL.createObjectURL(file));
+          addCapture(c, p);
         },
         () => { show(t.failed); },
       );
     }
+    return ids;
   }, [show]);
   const sendTo = useCallback((c: Capture, bot: BotRow) => {
     const p = payloads.get(c.id);
     if (!link || !p || !bot.sessionId) return;
     const id = crypto.randomUUID();
-    save(captures.map((x) => (x.id === c.id ? { ...x, botId: bot.id, requestId: id } : x)));
+    patch(c.id, (x) => ({ ...omit(x, "failed"), botId: bot.id, requestId: id }));
     link.send({ session_id: bot.sessionId, text: p.text ?? t.capturedText(c.name), client_message_id: id, ...(p.images ? { images: p.images } : {}) }).catch((e: unknown) => {
-      if (!link.outbox().some((i) => i.request_id === id)) show(why(e));
+      show(why(e));
+      // Not kept in the outbox (refused before it got there): say so on the row too.
+      if (!link.outbox().some((i) => i.request_id === id)) patch(c.id, (x) => ({ ...x, failed: why(e) }));
     });
   }, [link, show]);
+  const retry = useCallback((c: Capture) => {
+    if (!link || !c.requestId) return;
+    patch(c.id, (x) => omit(x, "failed"));
+    link.retrySend(c.requestId).catch((e: unknown) => { show(why(e)); });
+  }, [link, show]);
+  const discard = useCallback((c: Capture) => {
+    if (c.requestId && link) link.discardSend(c.requestId);
+    patch(c.id, (x) => omit(x, "failed", "requestId", "botId"));
+  }, [link]);
   const archive = useCallback((id: string) => {
-    payloads.delete(id);
-    save(captures.map((x) => (x.id === id ? { ...x, archived: true } : x)));
-  }, []);
-  const rows = useMemo(() => list.filter((c) => !c.archived), [list]);
-  return { rows, waiting, add, sendTo, archive };
+    patch(id, (x) => ({ ...x, archived: true }));
+    const timer = setTimeout(() => {
+      if (captures.find((x) => x.id === id)?.archived) payloads.delete(id);
+    }, ms("undoHold"));
+    show(t.archived, { label: t.undo, run: () => { clearTimeout(timer); patch(id, (x) => ({ ...x, archived: false })); } });
+  }, [show]);
+  const rows = useMemo(
+    () => list.filter((c) => !c.archived).map((c) => (c.requestId && failed.has(c.requestId) ? { ...c, failed: failed.get(c.requestId) || t.failed } : c)),
+    [list, failed],
+  );
+  return { rows, waiting, add, sendTo, retry, discard, archive };
 }
 
-const idsKey = (items: readonly { request_id: string }[]) => items.map((i) => i.request_id).join("\n");
+/** The outbox as one string: each request id, and Core's words when it was refused for good. */
+const outboxWords = (items: readonly { request_id: string; failed?: { message: string } }[]) =>
+  items.map((i) => (i.failed ? `${i.request_id}\t${i.failed.message}` : i.request_id)).join("\n");
+
+const COARSE = "(pointer: coarse)";
+
+/** A touch screen: no hover, nothing to drop files with. */
+export function useCoarsePointer(): boolean {
+  const sub = useCallback((fn: () => void) => {
+    const mq = typeof globalThis.matchMedia === "function" ? globalThis.matchMedia(COARSE) : undefined;
+    mq?.addEventListener("change", fn);
+    return () => { mq?.removeEventListener("change", fn); };
+  }, []);
+  return useSyncExternalStore(sub, () => typeof globalThis.matchMedia === "function" && globalThis.matchMedia(COARSE).matches, () => false);
+}
+
+/** A file dropped anywhere on the Inbox becomes a capture, shown on Captures (P.inbox-capture). */
+export function useDropCapture(): { over: boolean; handlers: { onDragOver: (e: DragEvent) => void; onDragLeave: () => void; onDrop: (e: DragEvent) => void } } {
+  const view = useCaptures();
+  const navigate = useNavigate();
+  const [over, setOver] = useState(false);
+  const handlers = useMemo(() => ({
+    onDragOver: (e: DragEvent) => {
+      if (!e.dataTransfer.types.includes("Files")) return;
+      e.preventDefault();
+      setOver(true);
+    },
+    onDragLeave: () => { setOver(false); },
+    onDrop: (e: DragEvent) => {
+      const files = [...e.dataTransfer.files];
+      setOver(false);
+      if (files.length === 0) return;
+      e.preventDefault();
+      const [first] = view.add(files, "drop");
+      if (first) void navigate({ to: "/inbox/$segment", params: { segment: "messages" }, search: { row: `capture:${first}` } });
+    },
+  }), [view, navigate]);
+  return { over, handlers };
+}
+
+/** What a bot's chat is doing now: the title of its running job, if any (FEATURES Core gap: no capture state). */
+export function useChatWork(sessionId: string | undefined): string | undefined {
+  return useAppData((d) => (sessionId ? Object.values(d.jobs).find((j) => j.session_id === sessionId && j.active)?.title : undefined));
+}
 
 // ------------------------------------------------------------------ deep link (#10)
 
