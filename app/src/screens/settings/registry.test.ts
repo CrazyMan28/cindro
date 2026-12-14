@@ -6,14 +6,15 @@
 import { describe, expect, it } from "vitest";
 import { setupKinds } from "../../cards/SetupCard/kinds";
 import { SHEETS } from "../../routes/search";
-import { ITEM_KINDS, SETTINGS_ROWS, searchRows, visibleRows } from "./registry";
+import { ITEM_KINDS, NO_CARD, SETTINGS_ROWS, searchRows, visibleRows } from "./registry";
 
 describe("the Settings registry", () => {
   it("every row has a real card kind, a tile and a unique id", () => {
     const kinds = new Set(setupKinds());
     const ids = new Set<string>();
     for (const r of SETTINGS_ROWS) {
-      expect(kinds.has(r.card), r.id).toBe(true);
+      if (r.card === null) expect(Object.keys(NO_CARD), r.id).toContain(r.id);
+      else expect(kinds.has(r.card), r.id).toBe(true);
       expect(SHEETS).toContain(r.tile);
       expect(ids.has(r.id), r.id).toBe(false);
       ids.add(r.id);
@@ -21,10 +22,18 @@ describe("the Settings registry", () => {
   });
 
   it("every card kind that is a setting has a row, and only per-item kinds have none", () => {
-    const withRow = new Set(SETTINGS_ROWS.map((r) => r.card));
+    const withRow = new Set(SETTINGS_ROWS.map((r) => r.card).filter((k) => k !== null));
     const without = setupKinds().filter((k) => !withRow.has(k));
     expect(without.sort()).toEqual([...ITEM_KINDS].sort());
     expect([...ITEM_KINDS].sort()).toEqual(["bot_update", "memory_edit", "memory_remove", "objective", "progress"]);
+  });
+
+  it("a row with no card says why: Core has no card for it (P01)", () => {
+    expect(Object.keys(NO_CARD).sort()).toEqual(["lock", "look", "notifications", "quiet"]);
+    for (const [id, why] of Object.entries(NO_CARD)) {
+      expect(SETTINGS_ROWS.find((r) => r.id === id)?.card, id).toBeNull();
+      expect(why.length, id).toBeGreaterThan(10);
+    }
   });
 
   it("You, Connected and Safety have rows; About shows Core's facts until P-phases add its rows", () => {

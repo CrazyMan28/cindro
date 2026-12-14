@@ -77,7 +77,8 @@ describe("the four tiles", () => {
     const { history } = open("/home?sheet=you", c);
     const d = await sheet();
     const you = await within(d).findByRole("region", { name: "You" });
-    for (const name of ["Names", "Brain", "Voice", "Team", "Morning briefing", "Routines"]) expect(within(you).getByRole("button", { name: new RegExp(`^${name}`) })).toBeInTheDocument();
+    for (const name of ["Brain", "Team", "Morning briefing", "Routines"]) expect(within(you).getByRole("button", { name: new RegExp(`^${name}`) })).toBeInTheDocument();
+    for (const name of ["Names", "Look", "Voice", "Quiet hours", "Notifications", "Lock"]) expect(within(you).getByRole("region", { name })).toBeInTheDocument();
     fireEvent.click(within(d).getByRole("button", { name: /^Connected/ }));
     const connected = await within(d).findByRole("region", { name: "Connected" });
     for (const name of ["Accounts", "Pair a phone", "Devices", "Browser extension", "Phone calls", "Folders"]) expect(within(connected).getByRole("button", { name: new RegExp(`^${name}`) })).toBeInTheDocument();
@@ -107,7 +108,7 @@ describe("search", () => {
     fireEvent.click(hit);
     await waitFor(() => { expect(history.location.search).toMatch(/sheet=you/); });
     const you = await within(d).findByRole("region", { name: "You" });
-    await waitFor(() => { expect(within(you).getByRole("button", { name: /^Voice/ })).toHaveFocus(); });
+    await waitFor(() => { expect(within(you).getByRole("region", { name: "Voice" })).toHaveFocus(); });
   });
 
   it("says when nothing matches and offers Ask Cindro", async () => {
@@ -146,10 +147,10 @@ describe("Ask Cindro instead", () => {
     const { c } = core();
     const { history } = open("/home?sheet=you", c);
     const you = await within(await sheet()).findByRole("region", { name: "You" });
-    fireEvent.click(within(you).getByRole("button", { name: /^Voice/ }));
+    fireEvent.click(within(you).getByRole("button", { name: /^Morning briefing/ }));
     await waitFor(() => { expect(history.location.pathname).toBe("/team/exec"); });
     const box = await screen.findByRole("combobox", { name: /Message/ });
-    await waitFor(() => { expect(box).toHaveValue("Help me with Voice: "); });
+    await waitFor(() => { expect(box).toHaveValue("Help me with Morning briefing: "); });
   });
 });
 
