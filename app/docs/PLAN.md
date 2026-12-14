@@ -85,6 +85,22 @@ Four independent reviewer passes run on the PR diff (subagents or humans). Each 
 | **Quality** | Readability, component purity, token use, glossary and plain words, one primary per card, a11y (axe, keyboard, screen-reader labels), motion per ui/MOTION.md (DESIGN.md §7 defers to it), reduced motion, performance budgets, no dead code, no duplication with existing primitives | Sloppy or inaccessible UI, jargon, raw values, budget regressions |
 | **Plan** | The unit delivers exactly its FEATURES.md items and DESIGN.md surfaces. No scope creep. No QML or Compose screen code, layout, motion or look was read or used as a basis, and no value comes from `design/tokens.json` (Rule 0). The unit matches the look the user picked in F00. Platforms: Windows, Linux and Android only (no web, TUI or Apple). The core and daemon are untouched except for listed Core gaps. Decisions match DESIGN.md §12. | Missing items, scope drift, a forbidden source used, or it looks like the QML app |
 
+
+### 3.1 Phase loop (standing rule, set by the user)
+
+Every phase (F, S, L, N, A, V and setup S1–S6) runs this loop, with no pauses:
+
+1. **Strict TDD.** Write build notes here first. Then make a red commit (`test(<unit>): …`) that fails, then a green commit. No code lands without a failing test first.
+2. **Build it myself.** Don't use ultracode or Workflow runs. Use subagents only for the reviewers and fixers below.
+3. **When a phase is done,** push it and start background reviewer subagents straight away:
+   - (1) **code review**;
+   - (2) **plan correctness** (this PLAN, BRIEF, DESIGN and FEATURES);
+   - (3) **UI polish**, for any phase that changes UI (with screenshots of every state, dark and light).
+4. **Start the next phase at once**, in a new worktree stacked on the last one. Never wait for reviews or CI.
+5. **When the reviews come back,** spawn a **fixer subagent** in that phase's own worktree. It fixes every finding with strict TDD and pushes to that phase's branch, while I keep building the current phase. When it reports, verify its work, then merge its fixes up into the stacked branches.
+6. **CI runs in the background** (the automerge watcher). Never stop to watch it. Merge my own PRs as soon as they're green, with `merge_method=merge` for stacked branches. Never push straight to `main`, and never tag or @-mention anyone.
+7. **Send videos and screenshots to the user only when a piece is done** (after its fixes), not mid-build.
+
 ---
 
 ## 4. Work list
