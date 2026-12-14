@@ -514,6 +514,7 @@ export const tokens = {
   "nativePush": 1000,
   "clockHidden": 1000,
   "stillWorking": 30000,
+  "canvasFree": 5000,
   "prefetchHover": 120,
   "agentsPoll": 5000,
   "downloadRevoke": 60000,

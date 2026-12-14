@@ -4,7 +4,7 @@
  * `{mode, label?, source, reason, until, next_transition, next_mode}`.
  */
 import { describe, expect, it } from "vitest";
-import { modeChipText } from "./modeChip";
+import { modeChipText } from "./modeChipText";
 
 const now = Date.UTC(2026, 11, 14, 15, 0, 0);
 const time = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone: "UTC" });

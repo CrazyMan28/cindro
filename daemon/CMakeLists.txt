@@ -86,6 +86,18 @@ if(BUILD_TESTING OR NOT DEFINED BUILD_TESTING)
     add_dependencies(engine_token_gate_test jarvisd)
     add_test(NAME engine_token_gate_test COMMAND engine_token_gate_test)
     set_tests_properties(engine_token_gate_test PROPERTIES TIMEOUT 180)
+
+    # F13 phone.ws.send live ctest: spawns THIS jarvisd against a fake
+    # agent-phone server (one port: /ws plus HTTP) and checks the frames Core
+    # writes on its ext-100 socket, the refusals, bridge_state, the phone.http
+    # path allow-list and phone.mcp's phone_tool_error.
+    add_executable(phone_ws_send_test tests/phone_ws_send_test.cpp)
+    target_link_libraries(phone_ws_send_test PRIVATE Qt6::Core Qt6::Network Qt6::WebSockets)
+    target_compile_definitions(phone_ws_send_test PRIVATE
+        JARVISD_BIN="$<TARGET_FILE:jarvisd>")
+    add_dependencies(phone_ws_send_test jarvisd)
+    add_test(NAME phone_ws_send_test COMMAND phone_ws_send_test)
+    set_tests_properties(phone_ws_send_test PROPERTIES TIMEOUT 120)
     if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_test(NAME server_worker_workspace_test COMMAND engine_token_gate_test --scoped-workers)
         set_tests_properties(server_worker_workspace_test PROPERTIES TIMEOUT 180)

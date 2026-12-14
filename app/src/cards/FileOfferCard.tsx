@@ -1,5 +1,5 @@
 import { pages } from "../copy/strings";
-import { fileSize } from "../screens/chat/thread";
+import { fileSize } from "../screens/chat/threadModel";
 import { FileGlyph } from "./FileGlyph";
 import * as s from "./cards.css";
 

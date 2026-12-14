@@ -5,7 +5,7 @@
  * (`SessionView.hole`); this fetches the chat's latest history page once per hole.
  */
 import type { StoreApi } from "zustand/vanilla";
-import { historyParams } from "../screens/chat/thread";
+import { historyParams } from "../screens/chat/threadModel";
 import type { AppStore } from "../store/ingest";
 
 interface HistoryLink {

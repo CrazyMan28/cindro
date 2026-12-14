@@ -139,6 +139,11 @@ the build order (milestones → epics → issues) is [`docs/redesign/IMPLEMENTAT
 
 - Run **all** Python/builds with `env -u PYTHONPATH` — a user `PYTHONPATH` leaks system PIL and breaks
   the venv.
+- In `linux-ci.yml`, a smoke that starts a scoped worker or a sandboxed hook (bubblewrap) runs as
+  `runuser -u cindro-test -- env -u PYTHONPATH python3 …`, never as container root. Root there has no
+  CAP_SYS_ADMIN, so `PluginSandbox::bwrapAvailable()` fails. A worker then fails closed with
+  "bubblewrap is required to launch a scoped server worker" and never asks for approval. A hook is
+  skipped: "no hook sandbox available".
 - **Never** broad-kill `foot` / `sway` / `kwin` / a running `cindro-sidebar`/`jarvisd`. Stop by
   PID or systemd unit only.
 - Secrets live in `~/.config/jarvis/` (0600) — `admin/admin_token` (dir 0700), `control_token`
@@ -299,12 +304,27 @@ the build order (milestones → epics → issues) is [`docs/redesign/IMPLEMENTAT
   The UIs use **two** Contract A methods:
   - **`phone.mcp`** (`{name, arguments}` → `{data|text, tool, error?}`) — forwards an MCP
     tool call to the phone server; bearer stays in the daemon. Exposed on control + device.
-  - **`phone.http`** (`{method, path, body?}` → `{status, data}`) — forwards a raw HTTP
+  - **`phone.http`** (`{method, path, body?}` → `{status, data}`) — forwards an HTTP
     request to the phone server's REST API; bearer stays in the daemon. Used by the Phone
     UI for everything MCP doesn't cover: per-agent voice/model config
     (`/api/extensions/<ext>/voice`, `/api/extensions/<ext>/model`), screening
     (`/api/screening`), SMS agent (`/api/sms-agent`), voice catalog (`/api/voices`), call
-    list (`/api/calls`). UI surfaces must NEVER hold the admin bearer themselves.
+    list (`/api/calls`). UI surfaces must NEVER hold the admin bearer themselves. **Only
+    an allow-list of method + path** (`core/src/PhoneBridgeRules.cpp`) is forwarded for a
+    client; anything else is `forbidden` (admin routes, agent tokens, `/api/audit`, and the
+    raw `/mcp`, which would skip Phone Permissions). A new UI route goes on that list.
+    Core's own calls (identity sync) call `handlePhoneHttp` directly.
+  - **`phone.ws.send`** (`{frame}` → `{ok, type}`, F13) — writes ONE frame on the daemon's
+    own ext-100 phone socket: the user's `dial`, `call_accept/reject/end`, `call_message`,
+    `screening_take_over/end`, `device_message_ack/read/reply`, exact fields, every
+    extension field `100` (never `auth`/`agent_hello`/`webrtc_offer`). The REST call verbs
+    only write the call DB and never tell the other party; this goes through the hub.
+    Errors `bad_request`, `phone_not_configured`, `phone_unreachable`, `phone_not_connected`;
+    the hub's refusals arrive later as `phone.event` `{type:"error"}`. Control subscribers
+    also get `{type:"bridge_state", connected}` and `transcript_final`, `call_live_log`,
+    `session_update`, `red_alert_ack/empty`, `conference_roster` (devices keep the old set).
+    `phone.mcp` maps a tool the server refuses (HTTP 4xx) to `phone_tool_error` with the
+    server's message.
 - **Full-screen Phone UI on all three surfaces.** The entire agent-phone app UI is embedded
   in Cindro as a Phone section (Calls/Inbox/Agents/HUD/Settings nav). On Android the Phone
   section hides Cindro's main bottom nav (full-screen); backing out restores it. A new QML

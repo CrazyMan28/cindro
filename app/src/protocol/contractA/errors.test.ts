@@ -9,8 +9,18 @@ describe("error table (FEATURES X3)", () => {
         "forbidden", "bad_request", "unknown_method", "not_found", "unavailable", "no_session", "stale",
         "in_progress", "proof_required", "bad_proof", "bad_pin", "locked_out",
         "independent_authorization_required", "channel_not_allowed", "emergency_stop",
+        "no_agent_desktop", "desktop_busy", "closed",
       ].sort(),
     );
+  });
+
+  it("desktop viewing codes (F12: desktop.watch) have their own words and a Retry", () => {
+    for (const code of ["no_agent_desktop", "desktop_busy", "closed"]) {
+      const c = errorCopy(code);
+      expect(c.what, code).not.toBe(errorCopy("unknown").what);
+      expect(c.why.length, code).toBeGreaterThan(0);
+      expect(c.fix, code).toEqual({ label: "Retry", action: "retry" });
+    }
   });
 
   it("every code has plain words, and the ones you can act on have a fix", () => {

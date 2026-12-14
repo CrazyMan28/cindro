@@ -6,4 +6,9 @@
 export interface TauriIpc {
   invoke(cmd: string, args?: Record<string, unknown>): Promise<unknown>;
   listen(event: string, fn: (e: { payload: unknown }) => void): Promise<() => void>;
+  /**
+   * F12: a Tauri `Channel` whose messages are the raw binary frames Rust passes on (passed to
+   * `link_frames`). Without it the link gets no frames.
+   */
+  channel?(onMessage: (data: ArrayBuffer) => void): unknown;
 }
