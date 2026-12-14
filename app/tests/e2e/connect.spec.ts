@@ -87,6 +87,31 @@ test("the card is wide enough for the tiles side by side on desktop", async ({ p
   }).toPass();
 });
 
+test("the code reads as two groups of three, and an address example never breaks", async ({ page }) => {
+  await page.setViewportSize({ width: 412, height: 915 });
+  await open(page);
+  const main = page.getByRole("main");
+  await main.getByRole("button", { name: /Another computer/ }).click();
+  await main.getByLabel("Address").fill("http://nope");
+  await main.getByRole("button", { name: "Next" }).click();
+  const example = main.getByRole("alert").locator("code");
+  await expect(example).toHaveText("cindro-core:8796");
+  expect(await example.evaluate((e) => getComputedStyle(e).whiteSpace)).toBe("nowrap");
+
+  await main.getByLabel("Address").fill("cindro-core");
+  await main.getByRole("button", { name: "Next" }).click();
+  const cells = main.locator("[data-code-cell]");
+  await expect(cells).toHaveCount(6);
+  const box = (i: number) => cells.nth(i).boundingBox();
+  await expect(async () => {
+    const [a, b, c, d] = await Promise.all([box(0), box(1), box(2), box(3)]);
+    if (!a || !b || !c || !d) throw new Error("no cells");
+    const inGroup = b.x - (a.x + a.width);
+    const between = d.x - (c.x + c.width);
+    expect(between).toBeGreaterThan(inGroup);
+  }).toPass();
+});
+
 test.describe("on a phone, by touch", () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 412, height: 915 } });
 
