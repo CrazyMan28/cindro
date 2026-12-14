@@ -147,7 +147,7 @@ export function useBotLooks(): Readonly<Record<string, BotLook>> {
 
 /** Broken sign-ins (`auth.health`, refreshed on Core's `auth.health` event). Never saved offline. */
 function useProblems(): NeedsItem[] {
-  return problemItems(useCoreQuery(qk.auth(), (link) => link.call("auth.health", {})).data);
+  return problemItems(useCoreQuery(qk.health(), (link) => link.call("auth.health", {})).data);
 }
 
 /**

@@ -64,7 +64,14 @@ describe("the Settings registry", () => {
       offSwitches: null,
       restorePoints: null,
       record: null,
+      // P07's Vault (in Safety) and About's sections: none has a card kind.
+      vault: null,
       accountAccess: "connector_access",
+      usage: null,
+      updates: null,
+      advanced: null,
+      capacity: null,
+      hooks: null,
     });
   });
 
@@ -103,9 +110,9 @@ describe("the Settings registry", () => {
     expect([...setupKinds()].sort()).toEqual([...core].sort());
   });
 
-  it("You, Connected and Safety have rows; About shows Core's facts until P07 adds its rows", () => {
-    for (const t of ["you", "connected", "safety"] as const) expect(SETTINGS_ROWS.some((r) => r.tile === t), t).toBe(true);
-    expect(SETTINGS_ROWS.some((r) => r.tile === "about")).toBe(false);
+  it("every tile has rows: You, Connected and Safety, and About since P07", () => {
+    for (const t of ["you", "connected", "safety", "about"] as const) expect(SETTINGS_ROWS.some((r) => r.tile === t), t).toBe(true);
+    expect(SETTINGS_ROWS.filter((r) => r.tile === "about").map((r) => r.id)).toEqual(["usage", "updates", "advanced", "capacity", "hooks"]);
   });
 
   it("the rows set on Cindro's page say where they open (P02)", () => {

@@ -143,7 +143,8 @@ export type Updates = ReturnType<typeof useUpdates>;
 
 /** Core's own update switches (plain settings, never held). */
 export function useAutoUpdateChange() {
-  return useChange("settings.set", [qk.coreSettings()]);
+  // Scoped: the Safety switches and the Vault's keys are settings.set too, and wait apart.
+  return useChange("settings.set", [qk.coreSettings()], undefined, { scope: "updates" });
 }
 
 // ------------------------------------------------------------------ hooks

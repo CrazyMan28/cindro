@@ -303,6 +303,12 @@ export function outcomeWords(o: Outcome): string | undefined {
 export interface ChangeOpts {
   /** The params hold a secret (P07): sent as a secure call and never kept for Ask again. */
   secure?: boolean;
+  /**
+   * Waits are shared per method; a screen whose change only shares the method with unrelated ones
+   * (`settings.set`: the Vault's keys, About's auto-update, the Safety switches) names its own
+   * scope, and sees only its own waits. Unset: the method's unscoped waits.
+   */
+  scope?: string;
 }
 
 export interface Change<M extends MethodName> {
@@ -323,11 +329,11 @@ export interface Change<M extends MethodName> {
 /** Core's refusals that have the app's own words (Core's name the modes and the reviewer its way). */
 const REFUSALS: Readonly<Record<string, string>> = { rules_require_reviewer: copy.modes.rulesNeedReviewer, eval_required: copy.reviewer.checkFirst };
 
-/** The newest held change of `method` the person hasn't seen end: one wait per kind of change. */
-function latestWait(st: AppState, method: string): SecurityChange | undefined {
+/** The newest held change of `method` (in `scope`) the person hasn't seen end: one wait per kind of change. */
+function latestWait(st: AppState, method: string, scope: string | undefined): SecurityChange | undefined {
   let out: SecurityChange | undefined;
   for (const w of Object.values(st.security)) {
-    if (w.method !== method || w.seen) continue;
+    if (w.method !== method || w.scope !== scope || w.seen) continue;
     if (!out || (w.startedAt ?? 0) >= (out.startedAt ?? 0)) out = w;
   }
   return out;
@@ -357,9 +363,12 @@ function waitOutcome(w: SecurityChange, ranOut: boolean): Outcome {
  * store hears every event from the start, so an OK that lands before Core's reply, or while the
  * section is closed, is never missed. Every use of the same method shows the same wait, so a
  * second ask can't pile up on the first; a section that opens again picks the wait back up.
+ * `opts.secure` (P07) sends a secret once and keeps none of it; `opts.scope` keeps a screen's
+ * waits apart from unrelated changes that share its method.
  */
 export function useChange<M extends MethodName>(method: M, reread: readonly Key[], holdMs = HOLD_MS, opts: ChangeOpts = {}): Change<M> {
   const secure = opts.secure === true;
+  const scope = opts.scope;
   const { link, app } = useServices();
   const client = useQueryClient();
   const [local, setLocal] = useState<Outcome>({ kind: "idle" });
@@ -371,7 +380,7 @@ export function useChange<M extends MethodName>(method: M, reread: readonly Key[
   useEffect(() => {
     keys.current = reread;
   }, [reread]);
-  const wait = useAppData((st) => (mine ? st.security[mine] : latestWait(st, method)));
+  const wait = useAppData((st) => (mine ? st.security[mine] : latestWait(st, method, scope)));
 
   let outcome: Outcome = local;
   if (local.kind === "idle" && wait) outcome = waitOutcome(wait, ranOutId === wait.approval_id);
@@ -402,10 +411,10 @@ export function useChange<M extends MethodName>(method: M, reread: readonly Key[
   /** Marks the wait on show as seen, so it stops showing once something new starts or it is cleared. */
   const seeShown = useCallback(() => {
     const st = app.getState();
-    const w = mine ? st.data.security[mine] : latestWait(st.data, method);
+    const w = mine ? st.data.security[mine] : latestWait(st.data, method, scope);
     if (w && w.state !== "awaiting") st.seenSecurity(w.approval_id);
     else if (w?.allowed) st.seenSecurity(w.approval_id);
-  }, [app, mine, method]);
+  }, [app, mine, method, scope]);
 
   const run = useCallback(
     async (params: ParamsOf<M>): Promise<ResultOf<M> | undefined> => {
@@ -420,7 +429,7 @@ export function useChange<M extends MethodName>(method: M, reread: readonly Key[
       try {
         const r = secure ? await link.call(method, params, { secure: true }) : await link.call(method, params);
         // The store never sees a secret: a secure change is recorded by its answer only.
-        app.getState().applyResult(method, secure ? {} : params, r);
+        app.getState().applyResult(method, secure ? {} : params, r, scope);
         const o = (r ?? {}) as Obj;
         const askId = typeof o.approval_id === "string" && o.approval_id ? o.approval_id : undefined;
         const held = o.needs_approval === true || o.state === "needs_approval" || o.state === "awaiting_authorization" || method === "judge.promote";
@@ -444,7 +453,7 @@ export function useChange<M extends MethodName>(method: M, reread: readonly Key[
         return undefined;
       }
     },
-    [link, app, method, readAgain, seeShown, secure],
+    [link, app, method, readAgain, seeShown, secure, scope],
   );
   // A secure change's wait holds nothing of what was sent, so it has nothing pending to show.
   const pending = secure ? undefined : ((wait?.params ?? undefined) as ParamsOf<M> | undefined);

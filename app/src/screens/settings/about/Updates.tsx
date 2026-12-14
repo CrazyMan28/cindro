@@ -35,7 +35,8 @@ const TONE = { good: c.good, bad: c.error, busy: c.waiting, plain: c.line } as c
 export function UpdatesSection({ updates, open, onToggle }: { updates: Updates; open: boolean; onToggle: () => void }) {
   const client = useQueryClient();
   const settings = useCoreSettings();
-  const version = useCoreVersion() ?? (typeof settings.data?.version === "string" ? settings.data.version : undefined);
+  // Core's status, or its settings when status is quiet (useCoreVersion reads both).
+  const { version } = useCoreVersion();
   const line = version ? copy.updates.version(version) : settings.isError ? copy.updates.title : undefined;
   return (
     <Fold row="updates" title={copy.updates.title} line={line} open={open} onToggle={onToggle} onRetry={() => { void client.invalidateQueries({ queryKey: qk.coreSettings() }); }}>

@@ -14,10 +14,10 @@ import { useLiveNow } from "../../../services/chat";
 import { CODE_LIFE_MS, copyAndOpen, useDeviceCode } from "../../../services/onboarding";
 import { useServices } from "../../../services/services";
 import { useAskCindro } from "../../../services/settings";
-import { healthSays, limitLine, signedInNames, useChatgpt, useChatgptLimits, useChatgptSignOut, useClaudeSignIn, useHealth } from "../../../services/vault";
+import { healthSays, limitLine, signedInNames, useChatgpt, useChatgptLimits, useChatgptSignOut, useCindroLook, useClaudeSignIn, useHealth } from "../../../services/vault";
 import { SecureField, type SecureFieldHandle } from "../../../ui/SecureField";
 import * as c from "../connected/connected.css";
-import { Said } from "../safety/parts";
+import { FormGroup, Said } from "../safety/parts";
 import { InnerFold } from "./InnerFold";
 import * as v from "./vault.css";
 
@@ -117,6 +117,7 @@ function ChatGpt() {
 
 function ChatGptCode() {
   const { state, again } = useDeviceCode();
+  const look = useCindroLook();
   const now = useLiveNow(state.step === "code");
   const left = state.step === "code" ? state.until - now : CODE_LIFE_MS;
   return (
@@ -124,6 +125,7 @@ function ChatGptCode() {
       state={state}
       leftMs={left}
       lifeMs={CODE_LIFE_MS}
+      {...look}
       onCopyOpen={() => { if (state.step === "code") copyAndOpen(state.code, state.url); }}
       onAgain={again}
     />
@@ -190,8 +192,7 @@ function Claude() {
         </p>
       )}
       {(state.step === "link" || state.step === "finishing") && (
-        <fieldset className={c.form}>
-          <legend className={c.legend}>{copy.signIns.signInTo(name)}</legend>
+        <FormGroup title={copy.signIns.signInTo(name)}>
           <a className={c.small} href={state.url} target="_blank" rel="noopener noreferrer">
             {copy.signIns.claudeLink}
           </a>
@@ -216,7 +217,7 @@ function Claude() {
               </button>
             </div>
           )}
-        </fieldset>
+        </FormGroup>
       )}
     </Part>
   );

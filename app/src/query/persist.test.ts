@@ -84,9 +84,9 @@ describe("persist and restore", () => {
   });
 });
 
-/** A key's root: every key function, with or without an id, takes strings and starts with its root. */
+/** A key's root: every key function, with or without ids (P07's usage also takes hours), starts with its root. */
 const rootOf = (name: keyof typeof qk): string => {
-  const make: (...args: string[]) => readonly unknown[] = qk[name];
+  const make = qk[name] as (...args: unknown[]) => readonly unknown[];
   return String(make("x")[0]);
 };
 

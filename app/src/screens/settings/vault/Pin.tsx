@@ -14,7 +14,7 @@ import { useAskCindro } from "../../../services/settings";
 import { pinOk, usePinChange, useRecoveryPin } from "../../../services/vault";
 import { SecureField, type SecureFieldHandle, type SecureShape } from "../../../ui/SecureField";
 import * as c from "../connected/connected.css";
-import { Said } from "../safety/parts";
+import { FormGroup, Said } from "../safety/parts";
 import { InnerFold } from "./InnerFold";
 
 const EMPTY: SecureShape = { length: 0, digits: true };
@@ -87,8 +87,7 @@ function PinForm({ change }: { change: boolean }) {
   const fromPhone = pin.outcome.kind === "failed" && pin.outcome.code === "independent_authorization_required";
   const title = change ? copy.pin.changeTitle : copy.pin.setTitle;
   return (
-    <fieldset className={c.form}>
-      <legend className={c.legend}>{title}</legend>
+    <FormGroup title={title}>
       {change && (
         <label className={c.label}>
           {copy.pin.current}
@@ -121,6 +120,6 @@ function PinForm({ change }: { change: boolean }) {
       ) : (
         <Said outcome={pin.outcome} onAgain={pin.again} canAgain={false} />
       )}
-    </fieldset>
+    </FormGroup>
   );
 }

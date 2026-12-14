@@ -8,10 +8,12 @@
  */
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
-import { vault as copy } from "../copy/strings";
+import { setup, vault as copy } from "../copy/strings";
+import { tokens } from "../design/tokens";
 import { healthOf, type LimitWindow } from "../protocol/contractA/methods/vault";
 import { qk } from "../query/keys";
 import { useCoreQuery } from "./coreQuery";
+import { useBotRows } from "./bots";
 import { refusal } from "./howitworks";
 import { useChange, when } from "./safety";
 import { useServices } from "./services";
@@ -23,6 +25,12 @@ export type KeySlot = (typeof KEY_SLOTS)[number];
 
 export const keyLabel = (slot: string): string => copy.keys.names[slot] ?? slot;
 
+/** Cindro's own face for the ChatGPT sign-in card once signed in (S11's card takes it, as the setup page does). */
+export function useCindroLook(): { botName: string; botColor: string; botBody: string } {
+  const exec = useBotRows().rows?.find((r) => r.kind === "executive");
+  return { botName: exec?.name ?? setup.cindro, botColor: exec?.color || tokens.botPalette[0], botBody: exec?.body ?? "blob" };
+}
+
 /** Which keys Core holds (never the keys themselves); undefined until Core says. */
 export function useKeysSet(): Readonly<Record<string, boolean>> | undefined {
   return useCoreSettings().data?.api_keys_set;
@@ -30,7 +38,8 @@ export function useKeysSet(): Readonly<Record<string, boolean>> | undefined {
 
 /** Saves or removes one key: a secure, possibly held change. */
 export function useKeyChange() {
-  return useChange("settings.set", [qk.coreSettings()], undefined, { secure: true });
+  // Scoped: the Safety switches and About's auto-update are settings.set too, and wait apart.
+  return useChange("settings.set", [qk.coreSettings()], undefined, { secure: true, scope: "keys" });
 }
 
 // ------------------------------------------------------------------ sign-ins

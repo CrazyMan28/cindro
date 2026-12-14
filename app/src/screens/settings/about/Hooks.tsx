@@ -13,7 +13,7 @@ import { about as copy, vault } from "../../../copy/strings";
 import { qk } from "../../../query/keys";
 import { eventLabel, sampleFor, useHookAdd, useHookRemove, useHooks, useHookTest } from "../../../services/about";
 import * as c from "../connected/connected.css";
-import { Said } from "../safety/parts";
+import { FormGroup, Said } from "../safety/parts";
 import { InnerFold } from "../vault/InnerFold";
 import { Switch } from "../vault/Passwords";
 import * as v from "../vault/vault.css";
@@ -189,8 +189,7 @@ function AddHook({ events, onDone }: { events: readonly string[]; onDone: () => 
     if (r) onDone();
   };
   return (
-    <fieldset className={c.form}>
-      <legend className={c.legend}>{copy.hooks.add}</legend>
+    <FormGroup title={copy.hooks.add}>
       <Select label={copy.hooks.when} value={event} onChange={setEvent} options={list.map((ev) => ({ id: ev, label: eventLabel(ev) }))} />
       <label className={c.label}>
         {copy.hooks.matches}
@@ -212,6 +211,6 @@ function AddHook({ events, onDone }: { events: readonly string[]; onDone: () => 
         </button>
       </div>
       <Said outcome={add.outcome} onAgain={add.again} />
-    </fieldset>
+    </FormGroup>
   );
 }

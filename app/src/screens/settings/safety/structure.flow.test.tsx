@@ -32,11 +32,11 @@ function tabStops(root: HTMLElement): HTMLElement[] {
 }
 
 describe("Safety's shape", () => {
-  it("problems, the ladder, Standing OKs and Restore points; the rest under More", async () => {
+  it("problems, the ladder, Standing OKs, Restore points and P07's Vault; the rest under More", async () => {
     const { panel } = await openSafety(safetyCore());
     await within(panel).findByRole("radiogroup", { name: "How much bots do alone" });
     await waitFor(() => {
-      expect(regionNames(panel)).toEqual(["Safety check", "How much bots do alone", "Standing OKs", "Restore points"]);
+      expect(regionNames(panel)).toEqual(["Safety check", "How much bots do alone", "Standing OKs", "Restore points", "Vault"]);
     });
     const more = within(panel).getByRole("button", { name: "More" });
     expect(more).toHaveAttribute("aria-expanded", "false");
@@ -48,6 +48,7 @@ describe("Safety's shape", () => {
         "How much bots do alone",
         "Standing OKs",
         "Restore points",
+        "Vault",
         "Safety reviewer",
         "House rules",
         "Off switches",

@@ -273,7 +273,8 @@ describe("the How it works tab (P02)", () => {
     const tp = await how("Cindro");
     await within(part(tp, "Routines")).findByText("Water plants");
     await within(part(tp, "Chief of staff")).findByRole("button", { name: "Open Chief of staff" });
-    expect(touchables(tp).length).toBeLessThanOrEqual(10);
+    // Ten as P02 and P06 left it, plus P07's Daily limit opener: still about ten.
+    expect(touchables(tp).length).toBeLessThanOrEqual(11);
     // The first two routines show; the rest wait behind All 4 routines.
     expect(within(part(tp, "Routines")).queryByText("Weekly wrap-up")).toBeNull();
     fireEvent.click(within(part(tp, "Routines")).getByRole("button", { name: "All 4 routines" }));

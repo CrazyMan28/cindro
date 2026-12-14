@@ -3,10 +3,11 @@
  * puts focus back on Open; it opens and closes with motion, a fade when motion is reduced), a
  * vertical step ladder (a radio group: arrows move the choice, nothing is saved until you say
  * so), chips for a few unordered choices, and the line that says how a change went, with Ask
- * again when the ask was withdrawn or ran out.
+ * again when the ask was withdrawn or ran out. A small form inside a section is a group named by
+ * its title, P03's shape (P07's vault and hooks forms).
  */
 import { AnimatePresence, motion as m } from "motion/react";
-import { type KeyboardEvent, type ReactNode, useRef } from "react";
+import { type KeyboardEvent, type ReactNode, useId, useRef } from "react";
 import { connected as common, safety as copy } from "../../../copy/strings";
 import { motion } from "../../../design/motion";
 import { prefersReducedMotion } from "../../../design/reducedMotion";
@@ -216,6 +217,17 @@ export function Said({ outcome, onAgain, savedWords, canAgain = true }: { outcom
           {copy.askAgain}
         </button>
       )}
+    </div>
+  );
+}
+
+/** A small form inside a section, P03's shape: a group named by its own title. */
+export function FormGroup({ title, children }: { title: string; children: ReactNode }) {
+  const id = useId();
+  return (
+    <div role="group" aria-labelledby={id} className={c.form}>
+      <h5 id={id} className={c.formTitle}>{title}</h5>
+      {children}
     </div>
   );
 }

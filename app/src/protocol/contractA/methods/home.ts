@@ -69,8 +69,9 @@ export const homeSummaryGet = defineMethod("home.summary", empty, homeSummary);
 /**
  * Each sign-in's state, by name (`{ok, unknown?, detail?}`): `ok:false` and not `unknown` is a
  * problem Core knows of. Read leniently (model.ts problemItems), so one odd entry costs nothing.
+ * The Vault's sign-ins (P07) read the same answer; `refresh` asks Core to check again first.
  */
-export const authHealth = defineMethod("auth.health", empty, z.record(z.string(), z.unknown()));
+export const authHealth = defineMethod("auth.health", z.object({ refresh: z.boolean().optional() }).loose(), z.record(z.string(), z.unknown()));
 
 declare module "../registry" {
   interface Methods {

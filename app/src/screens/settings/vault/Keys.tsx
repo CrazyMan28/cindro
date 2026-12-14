@@ -13,7 +13,7 @@ import { KEY_SLOTS, keyLabel, useKeyChange } from "../../../services/vault";
 import { useCoreSettings } from "../../../services/settings";
 import { SecureField, type SecureFieldHandle } from "../../../ui/SecureField";
 import * as c from "../connected/connected.css";
-import { Said } from "../safety/parts";
+import { FormGroup, Said } from "../safety/parts";
 import { InnerFold } from "./InnerFold";
 import * as v from "./vault.css";
 
@@ -160,8 +160,7 @@ function KeyForm({ title, choices, slot: first, busy, onSave, onCancel }: {
     if (value) onSave(slot, value);
   };
   return (
-    <fieldset className={c.form}>
-      <legend className={c.legend}>{title}</legend>
+    <FormGroup title={title}>
       {choices && (
         <div role="radiogroup" aria-labelledby={group} className={c.label}>
           <span id={group} className={v.choicesLegend}>
@@ -198,6 +197,6 @@ function KeyForm({ title, choices, slot: first, busy, onSave, onCancel }: {
           {copy.cancel}
         </button>
       </div>
-    </fieldset>
+    </FormGroup>
   );
 }

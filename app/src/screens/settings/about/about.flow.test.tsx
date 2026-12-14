@@ -3,7 +3,7 @@
  * now only on Core's own computer) and Advanced, which holds How much at once and Hooks (Core's
  * own computer only).
  */
-import { act, fireEvent, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { roleLink, sent } from "../../../../tests/unit/harness/connectedCore";
 import { held } from "../../../../tests/unit/harness/safetyCore";
@@ -244,8 +244,27 @@ describe("How much at once", () => {
     fireEvent.click(more);
     fireEvent.click(more);
     fireEvent.click(within(r).getByRole("button", { name: "Save" }));
-    expect(await within(r).findByRole("status")).toHaveTextContent("Waiting for your OK");
+    // P06's line says Saving… first, then the wait.
+    await waitFor(() => { expect(within(r).getByRole("status")).toHaveTextContent("Waiting for your OK"); });
     expect(spin(r, "Codex at once")).toHaveAttribute("aria-valuenow", "5");
+  });
+
+  // The wait lives in the app's store (P06), so a fold that closes and opens again picks it up.
+  it("a held change still waits, with the numbers you chose, after Hooks opens and it opens again", async () => {
+    const c = vaultCore();
+    c.handle("capacity.set", () => held("a-cap"));
+    const { adv, r } = await advanced("How much at once", c);
+    const more = await within(r).findByRole("button", { name: "More Codex at once" });
+    fireEvent.click(more);
+    fireEvent.click(more);
+    fireEvent.click(within(r).getByRole("button", { name: "Save" }));
+    await waitFor(() => { expect(within(r).getByRole("status")).toHaveTextContent("Waiting for your OK"); });
+    await open(adv, "Hooks");
+    await waitFor(() => { expect(within(r).queryByRole("spinbutton", { name: "Codex at once" })).toBeNull(); });
+    fireEvent.click(within(r).getByRole("button", { name: "Open How much at once" }));
+    await waitFor(() => { expect(within(r).getByRole("status")).toHaveTextContent("Waiting for your OK"); });
+    expect(spin(r, "Codex at once")).toHaveAttribute("aria-valuenow", "5");
+    expect(c.seen("capacity.set")).toHaveLength(1);
   });
 });
 
@@ -384,6 +403,28 @@ describe("Updates", () => {
     expect(install).toHaveAttribute("aria-checked", "false");
     fireEvent.click(install);
     await waitFor(() => { expect(sent(c, "settings.set")).toEqual([{ patch: { auto_update_apply: true } }]); });
+  });
+
+  // settings.set also changes the Vault's keys and the Safety switches: each waits where it was asked.
+  it("a held switch waits in Updates only, not in the Vault's keys or the Safety switches", async () => {
+    const c = vaultCore();
+    c.handle("settings.set", () => held("a-upd"));
+    const { panel } = await openTile("about", c);
+    const r = await open(panel, "Updates");
+    fireEvent.click(await within(r).findByRole("switch", { name: "Install updates by itself" }));
+    await waitFor(() => { expect(within(r).getByRole("status")).toHaveTextContent("Waiting for your OK"); });
+    const d = screen.getByRole("dialog", { name: "Cindro" });
+    fireEvent.click(within(d).getByRole("button", { name: /^Safety/ }));
+    const safety = await within(d).findByRole("region", { name: "Safety" });
+    const vault = await open(safety, "Vault");
+    const keys = await open(vault, "Keys");
+    await within(keys).findByRole("list", { name: "Keys" });
+    expect(within(keys).queryByText("Waiting for your OK")).toBeNull();
+    expect(within(safety).queryByText("Waiting for your OK")).toBeNull();
+    // Nor are the keys busy with it: removing one still goes to Core.
+    fireEvent.click(within(keys).getByRole("button", { name: "Remove OpenAI key" }));
+    fireEvent.click(within(keys).getByRole("button", { name: "Remove" }));
+    await waitFor(() => { expect(sent(c, "settings.set")).toEqual([{ patch: { auto_update_apply: true } }, { patch: { api_keys: { openai: "" } } }]); });
   });
 });
 

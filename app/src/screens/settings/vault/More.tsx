@@ -22,7 +22,7 @@ import {
 } from "../../../services/vault";
 import { SecureField, type SecureFieldHandle } from "../../../ui/SecureField";
 import * as c from "../connected/connected.css";
-import { Said } from "../safety/parts";
+import { FormGroup, Said } from "../safety/parts";
 import { InnerFold } from "./InnerFold";
 import * as v from "./vault.css";
 
@@ -189,8 +189,7 @@ function NewProfile({ bots, onDone }: { bots: readonly Bot[]; onDone: () => void
     if (r) onDone();
   };
   return (
-    <fieldset className={c.form}>
-      <legend className={c.legend}>{copy.more.newProfile}</legend>
+    <FormGroup title={copy.more.newProfile}>
       <label className={c.label}>
         {copy.more.for}
         <span className={v.selectWrap}>
@@ -224,7 +223,7 @@ function NewProfile({ bots, onDone }: { bots: readonly Bot[]; onDone: () => void
         </button>
       </div>
       <Said outcome={create.outcome} onAgain={create.again} />
-    </fieldset>
+    </FormGroup>
   );
 }
 
@@ -266,8 +265,7 @@ function Backup() {
     );
   }
   return (
-    <fieldset className={c.form}>
-      <legend className={c.legend}>{copy.more.backup}</legend>
+    <FormGroup title={copy.more.backup}>
       <label className={c.label}>
         {copy.more.pinField}
         <SecureField ref={field} label={copy.more.pinField} numeric onShape={(sh) => { setFilled(sh.length > 0); }} />
@@ -295,7 +293,7 @@ function Backup() {
           {state.why}
         </p>
       )}
-    </fieldset>
+    </FormGroup>
   );
 }
 
@@ -328,8 +326,7 @@ function Restore() {
     );
   }
   return (
-    <fieldset className={c.form}>
-      <legend className={c.legend}>{copy.more.restore}</legend>
+    <FormGroup title={copy.more.restore}>
       <input
         ref={input}
         type="file"
@@ -381,6 +378,6 @@ function Restore() {
         </div>
       )}
       <Said outcome={restore.outcome} onAgain={restore.again} savedWords={copy.more.restored} canAgain={false} />
-    </fieldset>
+    </FormGroup>
   );
 }

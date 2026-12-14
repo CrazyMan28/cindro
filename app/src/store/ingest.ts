@@ -264,6 +264,12 @@ export interface SecurityChange {
    * wanted value settles it.
    */
   patch?: Readonly<Record<string, boolean>>;
+  /**
+   * Which screen's change this is, when one method serves unrelated ones (P07: the Vault's keys and
+   * About's auto-update are both `settings.set`, as are the Safety switches): a wait shows only
+   * where it was asked. Unset for the method's own screen.
+   */
+  scope?: string;
 }
 
 export interface AppState {
@@ -287,7 +293,7 @@ export const KEEP = { endedCalls: 20, endedJobs: 50, settledSecurity: 20, resolv
 
 export type Input =
   | { type: "event"; event: CoreEvent; at: number }
-  | { type: "rpc"; method: string; params: unknown; result: unknown; at: number };
+  | { type: "rpc"; method: string; params: unknown; result: unknown; at: number; scope?: string };
 
 export const emptyState = (): AppState => ({
   sessions: {},
@@ -892,7 +898,7 @@ function answerTaken(st: AppState, params: unknown, result: unknown): AppState {
  * path says state:"awaiting_authorization" (ControlServerSecurityApproval.cpp); install and
  * workspace approvals also say needs_approval but never get security.configuration_applied.
  */
-function authorityWait(st: AppState, method: string, params: unknown, result: unknown, at: number): SecurityChange | undefined {
+function authorityWait(st: AppState, method: string, params: unknown, result: unknown, at: number, scope?: string): SecurityChange | undefined {
   if (!isObj(result)) return undefined;
   const id = str(result.approval_id);
   if (!id) return undefined;
@@ -902,8 +908,9 @@ function authorityWait(st: AppState, method: string, params: unknown, result: un
   const prev = st.security[id];
   // The OK (or its end) can arrive before Core's reply: what it said is kept.
   const kept = keptParams(method, params);
-  if (prev && prev.state !== "awaiting") return { ...prev, method: prev.method || method, params: kept, startedAt: at };
-  const w: SecurityChange = { ...prev, approval_id: id, method, state: "awaiting", params: kept, startedAt: at };
+  const scoped = scope ? { scope } : {};
+  if (prev && prev.state !== "awaiting") return { ...prev, method: prev.method || method, params: kept, startedAt: at, ...scoped };
+  const w: SecurityChange = { ...prev, approval_id: id, method, state: "awaiting", params: kept, startedAt: at, ...scoped };
   if (result.card !== undefined) w.card = result.card;
   const patch = switches(params);
   if (patch) w.patch = patch;
@@ -1029,7 +1036,7 @@ function onEvent(st: AppState, e: CoreEvent, at: number): AppState {
   }
 }
 
-function onResult(st: AppState, method: string, params: unknown, result: unknown, at: number): AppState {
+function onResult(st: AppState, method: string, params: unknown, result: unknown, at: number, scope?: string): AppState {
   switch (method) {
     case "session.history":
       return sessionHistory(st, params, result, at);
@@ -1072,7 +1079,7 @@ function onResult(st: AppState, method: string, params: unknown, result: unknown
     case "phone.calls.list":
       return callsList(st, result, at);
     default: {
-      const wait = authorityWait(st, method, params, result, at);
+      const wait = authorityWait(st, method, params, result, at, scope);
       return wait ? slice(st, "security", put(st.security, wait.approval_id, wait)) : st;
     }
   }
@@ -1105,7 +1112,7 @@ function capped(prev: AppState, next: AppState): AppState {
 export function ingest(st: AppState, input: Input): AppState {
   const next = input.type === "event"
     ? onEvent(st, input.event, input.at)
-    : onResult(st, input.method, input.params, input.result, input.at);
+    : onResult(st, input.method, input.params, input.result, input.at, input.scope);
   return next === st ? st : capped(st, next);
 }
 
@@ -1115,7 +1122,7 @@ export interface AppStore {
   data: AppState;
   ingest(input: Input): void;
   /** Feed an RPC result (a service calls this after `link.call`). */
-  applyResult(method: string, params: unknown, result: unknown): void;
+  applyResult(method: string, params: unknown, result: unknown, scope?: string): void;
   /** Start taking a link's events; returns the stop function. */
   attach(link: { onEvent(fn: (e: CoreEvent) => void): () => void }): () => void;
   /** The person has seen how a held change ended (P06). */
@@ -1131,8 +1138,8 @@ export function createAppStore(opts: { now?: () => number } = {}): StoreApi<AppS
       const data = ingest(prev, input);
       if (data !== prev) set({ data });
     },
-    applyResult: (method, params, result) => {
-      get().ingest({ type: "rpc", method, params, result, at: now() });
+    applyResult: (method, params, result, scope) => {
+      get().ingest({ type: "rpc", method, params, result, at: now(), ...(scope ? { scope } : {}) });
     },
     attach: (link) =>
       link.onEvent((event) => {

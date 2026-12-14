@@ -43,8 +43,7 @@ export const claudeCode = defineMethod("auth.claude.code", z.object({ login_id: 
 export const claudeCancel = defineMethod("auth.claude.cancel", z.object({ login_id: z.string().optional() }).loose(), empty);
 
 const health = z.object({ ok: z.boolean().default(false), unknown: z.boolean().optional(), detail: z.string().default("") }).loose();
-/** `{<service>: {ok, detail}, _checked_at}`: a service missing from it has nothing to say. */
-export const authHealth = defineMethod("auth.health", z.object({ refresh: z.boolean().optional() }).loose(), z.record(z.string(), z.unknown()));
+/** `auth.health` (declared in home.ts) answers `{<service>: {ok, detail}, _checked_at}`: a service missing from it has nothing to say. */
 export const healthOf = (h: Record<string, unknown> | undefined, service: string) => {
   const r = health.safeParse(h?.[service]);
   return r.success ? r.data : undefined;
@@ -225,7 +224,6 @@ declare module "../registry" {
     "auth.claude.login": typeof claudeStart;
     "auth.claude.code": typeof claudeCode;
     "auth.claude.cancel": typeof claudeCancel;
-    "auth.health": typeof authHealth;
     "vault.list": typeof vaultList;
     "vault.add": typeof vaultAdd;
     "vault.update": typeof vaultUpdate;

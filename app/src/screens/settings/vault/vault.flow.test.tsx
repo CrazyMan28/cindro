@@ -520,6 +520,27 @@ describe("Recovery PIN", () => {
     await waitFor(() => { expect(c.seen("recovery_pin.status").length).toBeGreaterThan(1); });
   });
 
+  // The wait lives in the app's store (P06) with nothing of the PIN, so a fold switch keeps it.
+  it("a held PIN still waits for your OK after Keys opens and it opens again, and holds no PIN", async () => {
+    const c = vaultCore();
+    c.handle("recovery_pin.set", () => held("a-pin"));
+    const { vault, fold: pin } = await vaultFold("Recovery PIN", c);
+    const form = await within(pin).findByRole("group", { name: "Set a recovery PIN" });
+    fireEvent.change(within(form).getByLabelText("New PIN"), { target: { value: "482916" } });
+    fireEvent.change(within(form).getByLabelText("New PIN again"), { target: { value: "482916" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Save PIN" }));
+    await waitFor(() => { expect(within(pin).getByRole("status")).toHaveTextContent("Waiting for your OK"); });
+    await open(vault, "Keys");
+    await waitFor(() => { expect(within(pin).queryByRole("group", { name: "Set a recovery PIN" })).toBeNull(); });
+    fireEvent.click(within(pin).getByRole("button", { name: "Open Recovery PIN" }));
+    await waitFor(() => { expect(within(pin).getByRole("status")).toHaveTextContent("Waiting for your OK"); });
+    expect(c.seen("recovery_pin.set")).toHaveLength(1);
+    expect(document.body.innerHTML).not.toContain("482916");
+    for (const s of made.services as Services[]) expect(dump(s.app.getState())).not.toContain("482916");
+    act(() => { c.emit("security.configuration_applied", { approval_id: "a-pin", method: "recovery_pin.set", ok: true, error: "" }); });
+    await waitFor(() => { expect(within(pin).getByRole("status")).toHaveTextContent("Saved"); });
+  });
+
   it("Change sends the current PIN too", async () => {
     const c = vaultCore();
     c.handle("recovery_pin.status", () => ({ set: true, locked_until: 0, usable: true, approval_phones: [] }));

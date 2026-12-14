@@ -41,7 +41,7 @@ describe("event → query keys", () => {
     // (Core's settings for S12's held switches, Connected for P03's).
     ["approval.resolved", [qk.coreSettings(), qk.connected()]],
     // P06: an applied security change reads Safety's mode and overview again too.
-    ["security.configuration_applied", [qk.coreSettings(), qk.connected(), qk.policy(), qk.safety()]],
+    ["security.configuration_applied", [qk.coreSettings(), qk.connected(), qk.policy(), qk.safety(), qk.vault(), qk.models(), qk.hooks()]],
   ] as const)("%s", (event, keys) => {
     expect(invalidationFor(event)).toEqual(keys);
   });

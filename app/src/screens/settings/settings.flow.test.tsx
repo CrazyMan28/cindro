@@ -104,16 +104,21 @@ describe("the four tiles", () => {
     open("/home?sheet=about", c);
     const d = await sheet();
     const about = await within(d).findByRole("region", { name: "About" });
-    await within(about).findByText(/Cindro Core 1\.4\.2/);
+    // P07: on a computer the Updates line carries the version.
+    await within(about).findByText("Version 1.4.2");
     await waitFor(() => { expect(within(d).getByRole("button", { name: /^About/ })).toHaveAccessibleName(/Cindro Core 1\.4\.2/); });
   });
 
-  // M3: status.get is not on DeviceServer's list; settings.get carries the version too.
-  it.each(["phone", "client"] as const)("About on a %s reads Core's version from its settings", async (role) => {
+  // M3: status.get is not on DeviceServer's list; settings.get carries the version too. A phone
+  // has no Updates (P07), so it says the version itself; a client says it on the Updates line.
+  it.each([
+    ["phone", /Cindro Core 1\.4\.2/],
+    ["client", /^Version 1\.4\.2$/],
+  ] as const)("About on a %s reads Core's version from its settings", async (role, says) => {
     const { c } = core({ status: () => ({ error: { code: "forbidden", message: "not allowed" } }), version: "1.4.2" });
     open("/home?sheet=about", c, role);
     const about = await within(await sheet()).findByRole("region", { name: "About" });
-    await within(about).findByText(/Cindro Core 1\.4\.2/);
+    await within(about).findByText(says);
   });
 
   it("About says when it couldn't read Core, with a way to try again", async () => {
@@ -148,8 +153,9 @@ describe("with no Core at all", () => {
     expect(within(safety).getByText("cindro-core isn't reachable")).toBeInTheDocument();
     // Both security switches (computer and P01's Lock) say so, neither a skeleton.
     for (const row of ["computer", "lock"]) expect(safety.querySelector(`[data-row='${row}']`)).toHaveTextContent("Not connected");
-    // So do P06's four short Safety sections, which have nothing to read either.
-    expect(within(safety).getAllByText("Not connected")).toHaveLength(6);
+    // So do P06's four short Safety sections and P07's Vault, which have nothing to read either.
+    expect(within(safety).getAllByText("Not connected")).toHaveLength(7);
+    expect(safety.querySelector("[data-row='vault']")).toHaveTextContent("Not connected");
     fireEvent.click(within(safety).getByRole("button", { name: "Connect" }));
     await waitFor(() => { expect(history.location.pathname).toBe("/connect"); });
   });

@@ -24,7 +24,7 @@ import {
 } from "../../../services/vault";
 import { SecureField, type SecureFieldHandle } from "../../../ui/SecureField";
 import * as c from "../connected/connected.css";
-import { Said } from "../safety/parts";
+import { FormGroup, Said } from "../safety/parts";
 import { InnerFold } from "./InnerFold";
 import * as v from "./vault.css";
 
@@ -185,8 +185,7 @@ function AddPassword({ onDone }: { onDone: () => void }) {
     if (r) onDone();
   };
   return (
-    <fieldset className={c.form}>
-      <legend className={c.legend}>{copy.passwords.add}</legend>
+    <FormGroup title={copy.passwords.add}>
       <label className={c.label}>
         {copy.passwords.site}
         <input
@@ -221,7 +220,7 @@ function AddPassword({ onDone }: { onDone: () => void }) {
         </button>
       </div>
       <Said outcome={add.outcome} onAgain={add.again} canAgain={false} />
-    </fieldset>
+    </FormGroup>
   );
 }
 
@@ -312,8 +311,7 @@ function ConnectForm({ onCancel, onConnected }: { onCancel: () => void; onConnec
   };
   const shape = (k: keyof typeof filled) => (sh: { length: number }) => { setFilled((f) => (f[k] === sh.length > 0 ? f : { ...f, [k]: sh.length > 0 })); };
   return (
-    <fieldset className={c.form}>
-      <legend className={c.legend}>{copy.passwords.vwConnect}</legend>
+    <FormGroup title={copy.passwords.vwConnect}>
       <label className={c.label}>
         {copy.passwords.vwServer}
         <input
@@ -354,6 +352,6 @@ function ConnectForm({ onCancel, onConnected }: { onCancel: () => void; onConnec
         </button>
       </div>
       <Said outcome={connect.outcome} onAgain={connect.again} canAgain={false} />
-    </fieldset>
+    </FormGroup>
   );
 }

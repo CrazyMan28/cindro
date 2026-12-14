@@ -46,8 +46,10 @@ function CapacityForm() {
   const cap = useCapacity().data;
   const change = useCapacityChange();
   const [kept, setDraft] = useState<Draft>({});
-  // Once Core has the change, its own numbers show again.
-  const draft: Draft = change.outcome.kind === "saved" ? {} : kept;
+  // A change still waiting for your OK shows the numbers it asked for, even once the fold has
+  // closed and opened again (the wait lives in the app's store); once Core has it, its own show.
+  const asked: Draft = change.busy ? { ...change.pending?.provider_caps, ...(change.pending?.reserved_interactive !== undefined ? { [RESERVE]: change.pending.reserved_interactive } : {}) } : {};
+  const draft: Draft = change.outcome.kind === "saved" ? {} : { ...asked, ...kept };
   if (!cap) return null;
   const services = [...KNOWN, ...Object.keys(cap.provider_caps).filter((k) => !KNOWN.includes(k))];
   const valueOf = (id: string): number | undefined => (id in draft ? draft[id] : id === RESERVE ? cap.reserved_interactive : cap.provider_caps[id]);
