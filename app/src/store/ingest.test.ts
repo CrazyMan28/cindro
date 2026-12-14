@@ -518,6 +518,23 @@ describe("S06: resolved approvals, answered questions and actions", () => {
     expect(s.actions.live?.status).toBe("awaiting_approval");
   });
 
+  it("an approval and a question remember where the chat was when this app first saw them; their receipts keep it", () => {
+    const s0 = run([
+      sessionEvent("s_forge", 0, { kind: "message", role: "user", text: "hi" }),
+      sessionEvent("s_forge", 1, { kind: "message", role: "assistant", text: "hello" }),
+      e({ event: "approval.requested", data: { ...ev.approval_requested.data, session_id: "s_worker", chat_session_id: "s_forge", card: { bot_id: "forge" } } }),
+      e({ event: "question.asked", data: { ...ev.question_asked.data, session_id: "s_forge" } }),
+      sessionEvent("s_forge", 2, { kind: "message", role: "assistant", text: "later" }),
+    ]);
+    expect(s0.approvals.ap_1?.afterSeq).toBe(1);
+    expect(s0.questions["q-1"]?.afterSeq).toBe(1);
+    const s1 = run([e(ev.question_resolved), e({ event: "approval.resolved", data: { approval_id: "ap_1", decision: "allow", by_device: "admin", session_id: "s_worker" } })], s0);
+    expect(s1.resolved.ap_1).toMatchObject({ afterSeq: 1, bot_id: "forge" });
+    expect(s1.answered["q-1"]?.afterSeq).toBe(1);
+    // A chat this app hasn't loaded: no anchor (the card sits at the end).
+    expect(run([e(ev.approval_requested)]).approvals.ap_1?.afterSeq).toBeUndefined();
+  });
+
   it("keeps only the newest receipts", () => {
     let s = emptyState();
     for (let i = 0; i < KEEP.resolvedApprovals + 5; i++) {

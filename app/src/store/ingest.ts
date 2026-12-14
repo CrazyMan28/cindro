@@ -136,6 +136,8 @@ export interface Approval extends Obj, ApprovalLink {
   expiresAt?: number;
   /** Core took this app's answer; it leaves when Core resolves it or stops listing it. */
   sent?: SentAnswer;
+  /** Its chat's last seq when this app first saw it: the card sits after that row. */
+  afterSeq?: number;
 }
 
 export interface Question extends Obj {
@@ -147,6 +149,8 @@ export interface Question extends Obj {
   /** The job's title, for "From <bot>'s task: <title>". */
   title?: string;
   seenAt: number;
+  /** Its chat's last seq when this app first saw it: the card sits after that row. */
+  afterSeq?: number;
 }
 
 /** A resolved approval, kept so its card collapses into a receipt (S06). */
@@ -170,6 +174,10 @@ export interface Resolved extends ApprovalLink {
   apply_error?: string;
   /** Core's note on the resolve (`emergency stop`). */
   note?: string;
+  /** The bot the card named (PolicyEngine `card.bot_id`). */
+  bot_id?: string;
+  /** Where its card sat in the chat (the approval's `afterSeq`). */
+  afterSeq?: number;
 }
 
 /** A resolved question, kept so its card says how it ended (S06). */
@@ -182,6 +190,8 @@ export interface Answered {
   /** When this app first saw the question (its clock); `at` when it never saw it asked. */
   seenAt: number;
   job_id?: string;
+  /** Where its card sat in the chat (the question's `afterSeq`). */
+  afterSeq?: number;
 }
 
 /** A managed action (`action.updated`), for the ghost approval (S06). */
@@ -546,12 +556,21 @@ function linkOf(d: Obj | undefined): ApprovalLink {
   return out;
 }
 
-function toApproval(d: unknown, at: number, prev?: Approval): Approval | undefined {
+/** The chat's last seq right now, or undefined when this app hasn't loaded that chat. */
+function chatSeq(st: AppState, sid: string | undefined): number | undefined {
+  const last = sid ? st.sessions[sid]?.lastSeq : undefined;
+  return last === undefined || last < 0 ? undefined : last;
+}
+
+function toApproval(st: AppState, d: unknown, at: number, prev?: Approval): Approval | undefined {
   if (!isObj(d)) return undefined;
   const id = str(d.approval_id);
   if (!id) return undefined;
   const a: Approval = { ...d, approval_id: id, session_id: str(d.session_id) ?? "", question: str(d.question) ?? "", seenAt: prev?.seenAt ?? at };
   if (prev?.sent) a.sent = prev.sent;
+  const afterSeq = prev ? prev.afterSeq : chatSeq(st, str(d.chat_session_id) || a.session_id);
+  if (afterSeq === undefined) delete a.afterSeq;
+  else a.afterSeq = afterSeq;
   const life = approvalLife(d);
   const expiresAt = prev?.expiresAt ?? (life === undefined ? undefined : at + life);
   if (expiresAt === undefined) delete a.expiresAt;
@@ -562,11 +581,15 @@ function toApproval(d: unknown, at: number, prev?: Approval): Approval | undefin
 /** Still waiting at `now` (this app's clock)? */
 export const approvalLive = (a: { expiresAt?: number }, now: number): boolean => a.expiresAt === undefined || now <= a.expiresAt;
 
-function toQuestion(d: unknown, at: number, prev?: Question): Question | undefined {
+function toQuestion(st: AppState, d: unknown, at: number, prev?: Question): Question | undefined {
   if (!isObj(d)) return undefined;
   const id = str(d.question_id);
   if (!id) return undefined;
-  return { ...d, question_id: id, session_id: str(d.session_id) ?? "", question: str(d.question) ?? "", options: strs(d.options), seenAt: prev?.seenAt ?? at };
+  const q: Question = { ...d, question_id: id, session_id: str(d.session_id) ?? "", question: str(d.question) ?? "", options: strs(d.options), seenAt: prev?.seenAt ?? at };
+  const afterSeq = prev ? prev.afterSeq : chatSeq(st, q.session_id);
+  if (afterSeq === undefined) delete q.afterSeq;
+  else q.afterSeq = afterSeq;
+  return q;
 }
 
 /**
@@ -588,6 +611,10 @@ function resolveApproval(st: AppState, id: string, decision: string, by: string,
   };
   const sent = prev?.sent;
   if (sent && sent.decision === decision) receipt.scope = sent.scope;
+  const bot = prev?.card?.bot_id;
+  if (bot) receipt.bot_id = bot;
+  const afterSeq = prev ? prev.afterSeq : chatSeq(st, receipt.chat_session_id ?? receipt.session_id);
+  if (afterSeq !== undefined) receipt.afterSeq = afterSeq;
   for (const k of ["apply_error", "note", "warning"] as const) {
     const v = str(d?.[k]);
     if (v) receipt[k] = v;
@@ -609,6 +636,8 @@ function resolveQuestion(st: AppState, id: string, d: Obj, at: number): AppState
   };
   const job = prev?.job_id ?? str(d.job_id);
   if (job) done.job_id = job;
+  const afterSeq = prev ? prev.afterSeq : chatSeq(st, done.session_id);
+  if (afterSeq !== undefined) done.afterSeq = afterSeq;
   const out = slice(st, "answered", put(st.answered, id, done));
   return slice(out, "questions", drop(out.questions, id));
 }
@@ -691,7 +720,7 @@ function jobsList(st: AppState, params: unknown, result: unknown, at: number): A
 function approvalsPending(st: AppState, result: unknown, at: number): AppState {
   const incoming = new Map<string, Approval>();
   for (const x of listOf(result, "approvals")) {
-    const a = toApproval(x, at, isObj(x) ? st.approvals[str(x.approval_id) ?? ""] : undefined);
+    const a = toApproval(st, x, at, isObj(x) ? st.approvals[str(x.approval_id) ?? ""] : undefined);
     if (a) incoming.set(a.approval_id, a);
   }
   let out = st;
@@ -709,7 +738,7 @@ function questionList(st: AppState, params: unknown, result: unknown, at: number
   const sid = paramStr(params, "session_id");
   const incoming = new Map<string, Question>();
   for (const x of listOf(result, "questions")) {
-    const q = toQuestion(x, at, isObj(x) ? st.questions[str(x.question_id) ?? ""] : undefined);
+    const q = toQuestion(st, x, at, isObj(x) ? st.questions[str(x.question_id) ?? ""] : undefined);
     if (q) incoming.set(q.question_id, q);
   }
   return slice(st, "questions", replaceCovered(st.questions, incoming, (q) => sid === undefined || q.session_id === sid));
@@ -805,7 +834,7 @@ function onEvent(st: AppState, e: CoreEvent, at: number): AppState {
       return job ? slice(st, "jobs", put(st.jobs, job.id, job)) : st;
     }
     case "approval.requested": {
-      const a = toApproval(d, at, st.approvals[str(d.approval_id) ?? ""]);
+      const a = toApproval(st, d, at, st.approvals[str(d.approval_id) ?? ""]);
       return a ? securityExpiry(slice(st, "approvals", put(st.approvals, a.approval_id, a)), a) : st;
     }
     case "approval.resolved": {
@@ -813,7 +842,7 @@ function onEvent(st: AppState, e: CoreEvent, at: number): AppState {
       return id ? resolveApproval(st, id, str(d.decision) ?? "", str(d.by_device) ?? "", d, at) : st;
     }
     case "question.asked": {
-      const q = toQuestion(d, at);
+      const q = toQuestion(st, d, at, st.questions[str(d.question_id) ?? ""]);
       return q ? slice(st, "questions", put(st.questions, q.question_id, q)) : st;
     }
     case "question.resolved": {
@@ -851,7 +880,7 @@ function onResult(st: AppState, method: string, params: unknown, result: unknown
       // Merge only: Core's approval.list covers ask/plan/install, not every kind.
       let rec = st.approvals;
       for (const x of listOf(result, "approvals")) {
-        const a = toApproval(x, at, isObj(x) ? rec[str(x.approval_id) ?? ""] : undefined);
+        const a = toApproval(st, x, at, isObj(x) ? rec[str(x.approval_id) ?? ""] : undefined);
         if (a) rec = put(rec, a.approval_id, a);
       }
       return slice(st, "approvals", rec);
