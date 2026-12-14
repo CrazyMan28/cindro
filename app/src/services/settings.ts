@@ -4,7 +4,7 @@
  */
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { settings as copy, ui } from "../copy/strings";
 import { CoreError } from "../protocol/contractA/errors";
 import { qk } from "../query/keys";
@@ -64,14 +64,17 @@ export function useCoreVersion(): string | undefined {
   return useCoreStatus().data?.version;
 }
 
-/** Closes the sheet and pre-fills Cindro's composer with "Help me with {what}: ". */
-export function useAskCindro(): (what: string) => void {
+/**
+ * Closes the sheet and pre-fills Cindro's composer with "Help me with {what}: ", or with a whole
+ * sentence when one is given ("Keep me quiet on weekdays after 10 pm.").
+ */
+export function useAskCindro(): (what: string, sentence?: string) => void {
   const navigate = useNavigate();
   const sid = useChatSession(EXEC, undefined);
   return useCallback(
-    (what: string) => {
+    (what: string, sentence?: string) => {
       // Before the session is known, the words wait under the chat's early key (S11 adoptDraft).
-      setDraft(sid ?? `bot:${EXEC}`, ui.askCindroPrefill(what));
+      setDraft(sid ?? `bot:${EXEC}`, sentence ?? ui.askCindroPrefill(what));
       void navigate({ to: "/team/$botId", params: { botId: EXEC }, replace: true });
     },
     [navigate, sid],
@@ -97,14 +100,23 @@ export type SecurityKey = "let_jarvis_use_computer" | "auth_lock_enabled";
 export function useSecurityToggle(key: SecurityKey): ComputerToggle {
   const { link, app } = useServices();
   const client = useQueryClient();
-  const core = useCoreSettings().data;
+  const coreQ = useCoreSettings();
+  const core = coreQ.data;
   const [ask, setAsk] = useState<{ id: string; want: boolean } | undefined>(undefined);
   const [error, setError] = useState<{ code: string; why: string } | undefined>(undefined);
   const wait = useAppData((st) => (ask ? st.security[ask.id] : undefined));
 
+  // Once Core has applied a held change, read the setting again: after that read, the switch
+  // follows what Core says (another client may have changed it since).
+  const applied = wait?.state === "applied";
+  useEffect(() => {
+    if (applied) void client.invalidateQueries({ queryKey: qk.coreSettings() });
+  }, [applied, client]);
+  const readSince = applied && coreQ.dataUpdatedAt > (wait.settledAt ?? 0);
+
   let value: Toggle3Value | undefined;
   if (wait?.state === "awaiting") value = "pending";
-  else if (wait?.state === "applied" && ask) value = ask.want ? "on" : "off";
+  else if (applied && ask && !readSince) value = ask.want ? "on" : "off";
   else if (core) value = core[key] === true ? "on" : "off";
 
   let note: ComputerNote | undefined;

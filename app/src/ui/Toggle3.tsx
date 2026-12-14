@@ -14,10 +14,12 @@ export interface Toggle3Props {
 export function Toggle3({ label, value, onChange }: Toggle3Props) {
   const labelId = useId();
   const pendingId = useId();
+  const switchId = useId();
   const pending = value === "pending";
   return (
     <span className={s.toggleRow}>
       <button
+        id={switchId}
         type="button"
         role="switch"
         className={s.toggle}
@@ -31,9 +33,10 @@ export function Toggle3({ label, value, onChange }: Toggle3Props) {
           if (!pending) onChange(value === "off");
         }}
       />
-      <span id={labelId} className={s.toggleLabel}>
+      {/* The words are part of the target: a click on them flips the switch. */}
+      <label id={labelId} htmlFor={switchId} className={s.toggleLabel}>
         {label}
-      </span>
+      </label>
       {pending && (
         <span id={pendingId} className={s.pendingText}>
           {ui.waitingForFingerprint}

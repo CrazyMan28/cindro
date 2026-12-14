@@ -18,8 +18,8 @@ export interface SettingsRow {
   section?: true;
   /** Its method only works on Core's own computer (X8): hidden on a client or a phone. */
   hostOnly?: boolean;
-  /** A switch in the row itself (X5) instead of asking Cindro. */
-  toggle?: "computer";
+  /** A security switch in the row itself (X5) instead of asking Cindro. */
+  toggle?: "computer" | "lock";
 }
 
 export const SETTINGS_ROWS: readonly SettingsRow[] = [
@@ -28,7 +28,6 @@ export const SETTINGS_ROWS: readonly SettingsRow[] = [
   { id: "voice", tile: "you", card: "voice", section: true },
   { id: "quiet", tile: "you", card: null, section: true },
   { id: "notifications", tile: "you", card: null, section: true },
-  { id: "lock", tile: "you", card: null, section: true },
   { id: "brain", tile: "you", card: "model" },
   { id: "team", tile: "you", card: "bot" },
   { id: "remember", tile: "you", card: "memory" },
@@ -42,6 +41,7 @@ export const SETTINGS_ROWS: readonly SettingsRow[] = [
   { id: "calls", tile: "connected", card: "calls" },
   { id: "folders", tile: "connected", card: "workspace" },
   { id: "computer", tile: "safety", card: "permissions", toggle: "computer" },
+  { id: "lock", tile: "safety", card: null, toggle: "lock" },
   { id: "botPermissions", tile: "safety", card: "bot_permission" },
   { id: "accountAccess", tile: "safety", card: "connector_access" },
 ];

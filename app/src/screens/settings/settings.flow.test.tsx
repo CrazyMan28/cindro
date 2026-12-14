@@ -78,7 +78,8 @@ describe("the four tiles", () => {
     const d = await sheet();
     const you = await within(d).findByRole("region", { name: "You" });
     for (const name of ["Brain", "Team", "Morning briefing", "Routines"]) expect(within(you).getByRole("button", { name: new RegExp(`^${name}`) })).toBeInTheDocument();
-    for (const name of ["Names", "Look", "Voice", "Quiet hours", "Notifications", "Lock"]) expect(within(you).getByRole("region", { name })).toBeInTheDocument();
+    for (const name of ["Names", "Look", "Voice", "Quiet hours", "Notifications"]) expect(within(you).getByRole("region", { name })).toBeInTheDocument();
+    expect(within(you).queryByRole("region", { name: "Lock" })).toBeNull();
     fireEvent.click(within(d).getByRole("button", { name: /^Connected/ }));
     const connected = await within(d).findByRole("region", { name: "Connected" });
     for (const name of ["Accounts", "Pair a phone", "Devices", "Browser extension", "Phone calls", "Folders"]) expect(within(connected).getByRole("button", { name: new RegExp(`^${name}`) })).toBeInTheDocument();

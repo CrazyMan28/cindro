@@ -166,7 +166,8 @@ export const holdRing = style({
 /** The empty ring: the pill's own ink, faint. */
 export const holdTrack = style({ stroke: "currentColor", opacity: vars.opacity.track, strokeDashoffset: "0" });
 
-export const toggleRow = style({ display: "inline-flex", alignItems: "center", gap: vars.space.s5 });
+/** The switch and its words are one 44 px row; "Waiting for your fingerprint" gets its own line under them. */
+export const toggleRow = style({ display: "inline-flex", flexWrap: "wrap", alignItems: "center", columnGap: vars.space.s5, rowGap: vars.space.s1, minHeight: vars.size.control });
 
 export const toggle = style({
   position: "relative",
@@ -210,8 +211,8 @@ export const toggle = style({
   },
 });
 
-export const toggleLabel = style({ fontSize: vars.type.body.size, color: vars.color.fg });
-export const pendingText = style({ fontSize: vars.type.small.size, color: vars.color.terraText });
+export const toggleLabel = style({ flex: "1 1 0", minWidth: 0, fontSize: vars.type.body.size, color: vars.color.fg, cursor: "pointer" });
+export const pendingText = style({ flexBasis: "100%", fontSize: vars.type.small.size, color: vars.color.terraText });
 
 /** A paper card: the surface for empty and error states. */
 export const state = style({

@@ -78,6 +78,8 @@ export const modeRule = z
     start_min: z.number().optional(),
     end_min: z.number().optional(),
     signal: z.string().optional(),
+    calendar_match: z.string().optional(),
+    priority: z.number().optional(),
     enabled: z.boolean().optional(),
   })
   .loose();
@@ -105,11 +107,14 @@ export const modeRulesSet = defineMethod(
         .object({
           id: z.string(),
           mode: z.string(),
-          kind: z.enum(["schedule", "signal"]),
+          kind: z.enum(["schedule", "signal", "calendar"]),
           days: z.array(z.number()).optional(),
           start: z.string().optional(),
           end: z.string().optional(),
           signal: z.string().optional(),
+          calendar_match: z.string().optional(),
+          priority: z.number().optional(),
+          enabled: z.boolean().optional(),
         })
         .loose(),
     })

@@ -52,6 +52,9 @@ export const activeMode = z
     source: z.string().optional(),
     reason: z.string().optional(),
     until: z.number().optional(),
+    rule_id: z.string().optional(),
+    next_transition: z.number().optional(),
+    next_mode: z.string().optional(),
   })
   .loose();
 

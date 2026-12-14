@@ -8,9 +8,11 @@ export interface CoreQueryOpts {
   refetchInterval?: number;
   /** False holds the read back (S04: until the chat knows its session). */
   when?: boolean;
+  /** Read again each time a screen showing it opens (lists Core sends no event about, P01). */
+  fresh?: boolean;
 }
 
-export function useCoreQuery<T>(key: readonly unknown[], fetch: (link: CoreLink) => Promise<T>, { when = true, ...opts }: CoreQueryOpts = {}) {
+export function useCoreQuery<T>(key: readonly unknown[], fetch: (link: CoreLink) => Promise<T>, { when = true, fresh = false, ...opts }: CoreQueryOpts = {}) {
   const { link } = useServices();
   const { state } = useConnection();
   return useQuery({
@@ -20,6 +22,7 @@ export function useCoreQuery<T>(key: readonly unknown[], fetch: (link: CoreLink)
       return fetch(link);
     },
     enabled: when && !!link && state === "connected",
+    ...(fresh ? { refetchOnMount: "always" as const } : {}),
     ...opts,
   });
 }
