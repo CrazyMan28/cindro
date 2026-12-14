@@ -21,6 +21,6 @@ describe("chat_card revisions", () => {
 
   it("different cards stay apart", () => {
     const items = threadItems([card(1, "A", {}, "widget_a"), card(2, "B", {}, "widget_b")], { detail: "simple" });
-    expect(items.filter((i) => i.type === "card").map((i) => (i.type === "card" ? i.cardId : ""))).toEqual(["widget_a", "widget_b"]);
+    expect(items.flatMap((i) => (i.type === "card" ? [i.cardId] : []))).toEqual(["widget_a", "widget_b"]);
   });
 });

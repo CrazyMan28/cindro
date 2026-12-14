@@ -207,10 +207,15 @@ export interface AppState {
   resolved: Record<string, Resolved>;
   answered: Record<string, Answered>;
   actions: Record<string, Action>;
+  /** L03: each live card's newest readings (`widget_state`), by card id. Ephemeral. */
+  widgets: Record<string, WidgetValues>;
 }
 
+/** A live card's readings: primitives, or a number list from a `_samples` source. */
+export type WidgetValues = Record<string, string | number | boolean | null | number[]>;
+
 /** How many ended records each slice keeps; the oldest go first. Live ones are never dropped. */
-export const KEEP = { endedCalls: 20, endedJobs: 50, settledSecurity: 20, resolvedApprovals: 50, answeredQuestions: 50 } as const;
+export const KEEP = { endedCalls: 20, endedJobs: 50, settledSecurity: 20, resolvedApprovals: 50, answeredQuestions: 50, widgetCards: 64 } as const;
 
 export type Input =
   | { type: "event"; event: CoreEvent; at: number }
@@ -228,6 +233,7 @@ export const emptyState = (): AppState => ({
   resolved: {},
   answered: {},
   actions: {},
+  widgets: {},
 });
 
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -360,9 +366,35 @@ function sessionStep(s: SessionView, ev: Obj, seq: number | undefined, ts: numbe
   return applyEvent(next, ev, seq, ts, at, false) ? next : s;
 }
 
+/** A reading Core may send: a primitive, or a list of numbers (a `_samples` source). */
+function readingOf(v: unknown): WidgetValues[string] | undefined {
+  if (v === null || typeof v === "string" || typeof v === "boolean") return v;
+  if (typeof v === "number") return Number.isFinite(v) ? v : undefined;
+  if (Array.isArray(v) && v.every((n) => typeof n === "number" && Number.isFinite(n))) return v as number[];
+  return undefined;
+}
+
+const sameValues = (a: WidgetValues | undefined, b: WidgetValues): boolean => a !== undefined && JSON.stringify(a) === JSON.stringify(b);
+
+/** `widget_state`: a live card's newest readings, at most KEEP.widgetCards cards (oldest go). */
+function widgetState(st: AppState, ev: Obj): AppState {
+  const id = str(ev.card_id);
+  if (!id || !isObj(ev.values)) return st;
+  const values: WidgetValues = {};
+  for (const [k, v] of Object.entries(ev.values)) {
+    const r = readingOf(v);
+    if (r !== undefined) values[k] = r;
+  }
+  if (sameValues(st.widgets[id], values)) return st;
+  const rest = Object.entries(st.widgets).filter(([k]) => k !== id);
+  const kept = rest.slice(Math.max(0, rest.length - (KEEP.widgetCards - 1)));
+  return slice(st, "widgets", Object.fromEntries([...kept, [id, values]]));
+}
+
 function sessionEvent(st: AppState, d: Obj, at: number): AppState {
   const sid = str(d.session_id);
   if (!sid || !isObj(d.ev)) return st;
+  if (d.ev.kind === "widget_state") return widgetState(st, d.ev);
   const cur = st.sessions[sid] ?? emptySession();
   const next = sessionStep(cur, d.ev, num(d.seq), num(d.ts), at);
   return next === cur ? st : slice(st, "sessions", put(st.sessions, sid, next));

@@ -1,0 +1,23 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "popout",
+  "description": "L03: a card popped out into its own window. Least privilege: the link events and the calls a live card makes (connect, call, close, watch, outbox for its pin), and closing or dragging its own frameless window. Nothing else: no device link, no pop-out of its own, no launches.",
+  "windows": [
+    "popout-*"
+  ],
+  "platforms": [
+    "linux",
+    "windows"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-close",
+    "core:window:allow-start-dragging",
+    "allow-link-connect",
+    "allow-link-call",
+    "allow-link-close",
+    "allow-link-watch",
+    "allow-link-outbox"
+  ]
+}

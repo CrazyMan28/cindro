@@ -1,6 +1,7 @@
 /** S06: the card registry maps a kind to its card; anything unknown is a NoticeCard. */
 import { describe, expect, it } from "vitest";
 import { ApprovalCard } from "./ApprovalCard";
+import { LiveCard } from "./LiveCard";
 import { NoticeCard } from "./NoticeCard";
 import { QuestionCard } from "./QuestionCard";
 import { cardFor, knownKinds } from "./registry";
@@ -9,6 +10,10 @@ describe("card registry", () => {
   it("maps approvals and questions to their cards", () => {
     expect(cardFor("approval")).toBe(ApprovalCard);
     expect(cardFor("question")).toBe(QuestionCard);
+  });
+
+  it("L03: maps a bot's live card (card_type widget) to LiveCard", () => {
+    expect(cardFor("widget")).toBe(LiveCard);
   });
 
   it("falls back to NoticeCard for a kind it doesn't know", () => {

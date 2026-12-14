@@ -52,7 +52,7 @@ export interface LinkEnv {
   clearHash(): void;
 }
 
-const tauriIpc: TauriIpc = {
+export const tauriIpc: TauriIpc = {
   invoke: (cmd, args) => invoke(cmd, args),
   listen: (event, fn) => listen(event, fn),
   channel: (onMessage) => {

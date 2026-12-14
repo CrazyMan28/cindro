@@ -57,7 +57,8 @@ describe("a live card in the chat", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
     expect(viewing(c).length).toBeGreaterThan(before);
     act(() => { history.push("/home"); });
-    await waitFor(() => { expect(viewing(c).at(-1)).toEqual({ scope: "s_forge", kind: "chat", active: false }); });
+    // The Stage's own desktop lease is let go too, in either order.
+    await waitFor(() => { expect(viewing(c)).toContainEqual({ scope: "s_forge", kind: "chat", active: false }); });
     for (const p of viewing(c)) expect(p).not.toHaveProperty("request_id");
   });
 
@@ -93,7 +94,8 @@ describe("the Canvas tab", () => {
 
   it("with none, says so", async () => {
     openStage("/team/forge/task/canvas", liveCore({ cards: [] }));
-    expect(await screen.findByRole("region", { name: "Forge's canvas" })).toHaveTextContent("Forge hasn't made any live cards yet");
+    const canvas = await screen.findByRole("region", { name: "Forge's canvas" });
+    expect(await within(canvas).findByText("Forge hasn't made any live cards yet")).toBeVisible();
   });
 
   it("Pin to Home saves a card pin next to the bot pins; Unpin takes it off", async () => {
@@ -116,9 +118,9 @@ describe("the Canvas tab", () => {
 
 describe("the App tab", () => {
   it("says the bot hasn't built its app yet (Core has no bot apps)", async () => {
-    const { container } = openStage("/team/forge/task/app", liveCore());
+    openStage("/team/forge/task/app", liveCore());
     expect(await screen.findByRole("region", { name: "Forge's app" })).toHaveTextContent("Forge hasn't built its app yet");
-    expect(container.querySelector("iframe")).toBeNull();
+    expect(document.querySelector("iframe")).toBeNull();
   });
 });
 

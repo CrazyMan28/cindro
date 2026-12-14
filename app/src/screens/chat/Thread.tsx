@@ -4,6 +4,7 @@ import { AttachmentCard } from "../../cards/AttachmentCard";
 import { DiffCard } from "../../cards/DiffCard";
 import { FileOfferCard } from "../../cards/FileOfferCard";
 import { JobCard } from "../../cards/JobCard";
+import { LiveCard } from "../../cards/LiveCard";
 import { SETUP_CARD_TYPES } from "../../services/onboarding";
 import { SetupCardSlot } from "./SetupCardSlot";
 import { pages } from "../../copy/strings";
@@ -195,6 +196,7 @@ function ItemView({ item, botName, sessionId, working, pending, onReply, jobIds,
           <span className={s.mono}>{item.title || item.cardType}</span>
         </div>
       );
+      if (item.cardType === "widget") return <LiveCard sessionId={sessionId ?? ""} cardId={item.cardId} title={item.title} spec={item.spec} />;
       return SETUP_CARD_TYPES.has(item.cardType) ? <SetupCardSlot cardId={item.cardId} botName={botName} fallback={row} /> : row;
     }
     case "attachment":

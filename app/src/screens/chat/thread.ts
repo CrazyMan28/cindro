@@ -149,6 +149,7 @@ export function allItems(rows: readonly Row[]): Item[] {
   const items: Item[] = [];
   const tools = new Map<string, ToolItem>();
   const jobs = new Map<string, JobItem>();
+  const cards = new Map<string, CardItem>();
   let thinking: ThinkingItem | undefined;
   for (const r of rows) {
     const ev = r.ev;
@@ -209,9 +210,21 @@ export function allItems(rows: readonly Row[]): Item[] {
         t.ok = typeof ev.ok === "boolean" ? ev.ok : undefined;
         break;
       }
-      case "chat_card":
-        items.push({ type: "card", key, seq: r.seq, cardId: str(ev.card_id) ?? key, cardType: str(ev.card_type) ?? "", title: str(ev.title) ?? "", spec: ev.spec });
+      case "chat_card": {
+        // L03: a revision (same card_id) keeps the first one's place and takes its title and spec.
+        const cardId = str(ev.card_id) ?? key;
+        const was = cards.get(cardId);
+        if (was) {
+          was.title = str(ev.title) ?? was.title;
+          was.cardType = str(ev.card_type) ?? was.cardType;
+          was.spec = ev.spec;
+          break;
+        }
+        const c: CardItem = { type: "card", key, seq: r.seq, cardId, cardType: str(ev.card_type) ?? "", title: str(ev.title) ?? "", spec: ev.spec };
+        cards.set(cardId, c);
+        items.push(c);
         break;
+      }
       case "attachment":
         items.push({ type: "attachment", key, seq: r.seq, fileId: str(ev.file_id) ?? "", name: str(ev.name) ?? "", mime: str(ev.mime) ?? "", size: num(ev.size), caption: str(ev.caption) });
         break;

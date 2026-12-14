@@ -22,6 +22,7 @@ fn main() {
             "device_close",
             "launch_flags",
             "instance_ready",
+            "popout_open",
         ])),
     )
     .expect("failed to run tauri-build");

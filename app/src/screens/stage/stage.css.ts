@@ -410,3 +410,22 @@ export const browserPicture = style({ position: "absolute", inset: 0, width: "10
 export const pageLine = style({ margin: 0, display: "flex", gap: vars.space.s3, minWidth: 0, color: vars.color.mut, fontSize: vars.type.small.size });
 export const pageTitle = style({ color: vars.color.text, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
 export const pageUrl = style({ fontFamily: vars.font.mono, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
+
+// ── L03 Canvas and App ────────────────────────────────────────────────────────────────
+
+export const canvas = style({
+  gridRow: "2 / -1",
+  minHeight: 0,
+  overflowY: "auto",
+  columnWidth: vars.size.approvalSheet,
+  columnGap: vars.space.s6,
+  padding: `${vars.space.s2} ${vars.space.s1} ${vars.space.s8}`,
+});
+export const canvasCell = style({ breakInside: "avoid", marginBottom: vars.space.s6, display: "flex" });
+export const appFrame = style({
+  width: "100%",
+  minHeight: vars.size.approvalSheet,
+  border: `${vars.size.hairline} solid ${vars.color.line}`,
+  borderRadius: vars.radius.card,
+  background: vars.color.s1,
+});

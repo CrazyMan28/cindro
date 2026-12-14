@@ -13,6 +13,7 @@ import { SetupPage } from "../screens/setup/SetupPage";
 import { TaskPage } from "./pages";
 import { BotSpace } from "../screens/chat/BotSpace";
 import { BotsIndex } from "../screens/bots/BotsIndex";
+import { Popout } from "../screens/popout/Popout";
 import { inboxSegment, INBOX_SEGMENTS, parseSearch, taskKind } from "./search";
 
 const rootRoute = createRootRoute({
@@ -59,6 +60,8 @@ const inboxRoute = createRoute({
 });
 const setupRoute = createRoute({ getParentRoute: () => rootRoute, path: "/setup", component: SetupPage });
 const connectRoute = createRoute({ getParentRoute: () => rootRoute, path: "/connect", component: Connect });
+/** L03: a card in its own window; the Shell draws no chrome here. */
+const popoutRoute = createRoute({ getParentRoute: () => rootRoute, path: "/popout/$sessionId/$cardId", component: Popout });
 
 export const routeTree = rootRoute.addChildren([
   indexRoute,
@@ -71,6 +74,7 @@ export const routeTree = rootRoute.addChildren([
   inboxRoute,
   setupRoute,
   connectRoute,
+  popoutRoute,
 ]);
 
 export function createAppRouter(history: RouterHistory) {

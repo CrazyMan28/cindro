@@ -1472,6 +1472,13 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
     - `widget.viewing active:false` is accepted.
     - `ui.prefs.set` keeps a `card:` pin next to a bot pin.
   - **Live test.** e2e `@live` against jarvisd with the mock brain: the card shows in the chat, a bound reading fills in, the Canvas tab shows it, and the pop-out route shows it on its own and keeps updating.
+- **Outcome (2026-12-14).** Built as the notes say, with these differences:
+  - Pop-out words reuse `stageWords.close` and `cards.live.gone`; there is no `pages.popout`. The drag bar shows the card's title and Close.
+  - A pinned card that is gone stays on Home as "This card can't be shown here." with Unpin, so it can be taken off.
+  - `popout_open` is a desktop-only command (Android answers an error); `capabilities/popout.json` is Linux and Windows only.
+  - Three red tests asked for too much: the chat lease release is checked with `toContainEqual` (the Stage's desktop lease is let go too, in either order), the empty Canvas is waited for (it says "Finding its cards…" first), and the App tab test reads `document`. Behaviour is unchanged.
+  - Two type errors from P05 (`useScout`'s `refetchInterval` under `exactOptionalPropertyTypes`) are fixed here, since `tsc -b` gates this phase.
+  - Gates: unit + component 2472/2472, contract `widgets` 3/3, live `widgets.live` 1/1 against jarvisd, e2e + visual 79/79, Rust `popout` 5/5 and `capabilities` 6/6, lint, `tsc -b`, tokens.
 
 **L04 Replay, Todo and Plan cards, plan mode**
 - Features: M.session-replay, M.live-todo-plan-card, A.plan-mode (cards).

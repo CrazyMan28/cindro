@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 /** L03: a card's svg is rebuilt from Core's allow-list, never put in as HTML (PLAN L03 build notes). */
 import { describe, expect, it } from "vitest";
 import { safeSvg } from "./svg";

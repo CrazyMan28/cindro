@@ -3,7 +3,8 @@ import { StrictMode, lazy, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./app";
 import { applyTheme, initialTheme } from "./design/applyTheme";
-import { browserLinkEnv, createConnectNative, createLink, watchBrowserKeyFragments } from "./services/linkFactory";
+import { installPopout, tauriPopout } from "./native/popout";
+import { browserLinkEnv, createConnectNative, createLink, tauriIpc, watchBrowserKeyFragments } from "./services/linkFactory";
 import "./design/global.css";
 import "./design/tokens.css";
 
@@ -21,7 +22,11 @@ const link = createLink(linkEnv);
 const connectNative = createConnectNative(linkEnv, navigator.userAgent);
 // The app opens on the wake (S01); `?nowake` skips it. The browser build (dev, e2e) shows it
 // only when asked, with `?wake`, so specs land straight on their page.
-const wake = linkEnv.tauri ? !params.has("nowake") : params.has("wake");
+// A pop-out window (L03) opens straight on its card.
+const popout = window.location.pathname.startsWith("/popout/");
+const wake = !popout && (linkEnv.tauri ? !params.has("nowake") : params.has("wake"));
+// L03: the desktop app's main window can pop cards out into their own windows.
+if (linkEnv.tauri && !popout) installPopout(tauriPopout(tauriIpc));
 watchBrowserKeyFragments(linkEnv);
 
 // Visual stories exist only in the test bundle (VITE_GALLERY=1); release builds drop this branch.

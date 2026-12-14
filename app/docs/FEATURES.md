@@ -387,4 +387,9 @@ Totals: A 31 · C 35 · N 51 · P 48 · M 13 = **178 items**.
 | `phone.setup` reads the `mistral` key slot; `voice.config` writes `mistral_speech`; its step text says "Settings › API keys" | P.phone-calls | The key box writes `api_keys.mistral`; the app words each step by id (P09) |
 | Recent calls are kept only in memory; `/relay/media` is not proxied and checks no token | A.phone-calls, M.relay-puck-mode | L06 / A06 (P09) |
 | A paired client (not the phone) can read and change `phone.config` | C.phone-calls | The app offers it on Core's computer only (P09) |
+| No RPC to remove a live card or clear a chat's cards | A.widgets-canvas, N.widgets-canvas | Cards stay in the chat and on the Canvas; Unpin takes one off Home (L03) |
+| No listing of live cards across chats | A.widgets-canvas | The Canvas shows the bot's own chat's cards only (L03) |
+| No bot apps (`apps.*`, the `cindro-app` scheme) | P.bot-apps | The App tab says the bot hasn't built its app yet; `AppFrame` is built and tested for later (L03) |
+| `widget_state` is ephemeral and a card's local state is not kept | A.widgets-canvas | Readings show "Waiting for a reading…" until the next one; local state resets on reload (L03) |
+| `ui.prefs.pins` is one list for bots and cards (≤ 24) | C.live-widgets-home | Cards are stored as `card:<chat>:<card>`; each saver keeps the other's pins (L03) |
 | A face personality id. Core's `face` is only `{body, colour, state}`, and `identity.personality` is free text (up to 240 characters, e.g. "Focused engineer who ships with tests"), not one of face-spec `personalities` (calm, zippy, curious, dramatic, shy, bouncy, steady) | P.bot-faces, P.bot-studio, C.bot-face-widget | The face falls back to `curious` for any name it does not know (`personality()` in `src/face/personality.ts`), so every Core bot moves alike until Core reports the id. Tricks, blinks and glances need nothing from Core: they are the face's own motion, never a state. |

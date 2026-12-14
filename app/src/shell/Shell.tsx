@@ -2,7 +2,7 @@
  * The frame (PLAN F09, BRIEF §3). It reads the window width and the place, asks layout.ts for
  * the columns, and lays out the bars around the routed page. /setup hides the bars.
  */
-import { Outlet } from "@tanstack/react-router";
+import { Outlet, useRouterState } from "@tanstack/react-router";
 import { ApprovalSheet } from "../screens/overlays/ApprovalSheet";
 import { BotPanelSheet, SideSlot } from "../screens/panel/BotPanel";
 import { TeamColumn } from "../screens/panel/TeamColumn";
@@ -21,6 +21,11 @@ import { Toaster } from "./Toaster";
 import { TopBar } from "./TopBar";
 
 export function Shell() {
+  const path = useRouterState({ select: (st) => st.location.pathname });
+  return path.startsWith("/popout/") ? <Outlet /> : <AppShell />;
+}
+
+function AppShell() {
   const width = useWindowWidth();
   const screen = useScreen();
   const [sideOpen, setSideOpen] = useState(true);

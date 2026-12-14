@@ -174,6 +174,8 @@ export const pages = {
     needsYou: { title: "Needs you", empty: "Nothing needs you right now." },
     happening: { title: "Happening now", empty: "No work running." },
     comingUp: { title: "Coming up", empty: "Routines, reminders and briefings show here." },
+    /** L03: live cards pinned from a bot's canvas. */
+    pinned: { title: "Pinned cards" },
     /** Countdowns (S02). */
     soon: "in under a minute",
     inMin: (n: number) => `in ${String(n)} min`,
@@ -489,6 +491,28 @@ export const errors = {
 
 /** S06 cards: approvals, questions, receipts, the approval sheet and the fallback notice. */
 export const cards = {
+  /** L03: a bot's live card. */
+  live: {
+    waiting: "Waiting for a reading…",
+    cantShow: "This card can't be shown here.",
+    gone: "This card is gone.",
+    fillIn: (label: string) => `Fill in ${label}`,
+    right: "Right",
+    notQuite: "Not quite",
+    page: (n: number, of: number) => `Page ${String(n)} of ${String(of)}`,
+    goPage: (n: number) => `Go to page ${String(n)}`,
+    prev: "Previous",
+    next: "Next",
+    notes: "Notes",
+    drawing: "Drawing",
+    chart: (title: string) => (title ? `${title} chart` : "Chart"),
+    popOut: (title: string) => `Pop out ${title}`,
+    pin: (title: string) => `Pin ${title} to Home`,
+    unpin: (title: string) => `Unpin ${title}`,
+    pinsFull: "Home holds 24 pins. Unpin one first.",
+    pinFailed: "That pin didn't save. Try again.",
+    untitled: "Live card",
+  },
   approval: {
     wants: (bot: string) => `${bot} wants to`,
     why: "Why",
@@ -2191,8 +2215,18 @@ export const stageWords = {
     loading: "Finding apps…",
     opening: (app: string) => `Opening ${app}…`,
   },
-  tabs: { label: (bot: string) => `${bot}'s stage`, computer: "Computer", code: "Code", browser: "Browser" },
-  kindTitle: { code: (bot: string) => `${bot}'s code`, browser: (bot: string) => `${bot}'s browser` },
+  tabs: { label: (bot: string) => `${bot}'s stage`, computer: "Computer", code: "Code", browser: "Browser", canvas: "Canvas", app: "App" },
+  kindTitle: { code: (bot: string) => `${bot}'s code`, browser: (bot: string) => `${bot}'s browser`, canvas: (bot: string) => `${bot}'s canvas`, app: (bot: string) => `${bot}'s app` },
+  canvas: {
+    none: (bot: string) => `${bot} hasn't made any live cards yet`,
+    noneHint: "Ask it for a dashboard, a checklist or a chart and it shows up here, live.",
+    loading: "Finding its cards…",
+  },
+  app: {
+    none: (bot: string) => `${bot} hasn't built its app yet`,
+    noneHint: "A bot's app is a small tool it makes for you. It will open here.",
+    frame: (bot: string) => `${bot}'s app`,
+  },
   code: {
     sessions: "Coding tasks",
     session: (agent: string, title: string) => `${agent} · ${title}`,

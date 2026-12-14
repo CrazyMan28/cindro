@@ -9,6 +9,7 @@
 
 pub mod hotkey;
 pub mod launch_flags;
+pub mod popout;
 pub mod single_instance;
 
 use std::path::PathBuf;

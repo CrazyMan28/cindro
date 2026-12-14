@@ -17,6 +17,7 @@ import type { AppState } from "../store/ingest";
 import { useCoreQuery } from "./coreQuery";
 import { useAppData, useServices, useToasts } from "./services";
 import { pages } from "../copy/strings";
+import { splitPins, withBotPins } from "./widgets";
 
 type Prefs = Record<string, unknown> & { pins?: string[] };
 
@@ -45,10 +46,10 @@ export function useAllBots(): { id: string; name: string }[] | undefined {
   }, [q.data]);
 }
 
-/** The pinned bot ids, in order (`ui.prefs.pins`). */
+/** The pinned bot ids, in order (`ui.prefs.pins`, less L03's `card:` pins, which Home shows). */
 export function usePins(): string[] {
   const q = useCoreQuery(qk.prefs(), (link) => link.call("ui.prefs.get", {}));
-  return useMemo(() => q.data?.pins ?? [], [q.data]);
+  return useMemo(() => splitPins(q.data?.pins ?? []).bots, [q.data]);
 }
 
 export interface PinSaver {
@@ -62,7 +63,7 @@ export interface PinSaver {
   retry: () => void;
 }
 
-/** Saves the pins: shown at once, put back if Core refuses. */
+/** Saves the bot pins (the card pins kept after them): shown at once, put back if Core refuses. */
 export function usePinSaver(): PinSaver {
   const { link } = useServices();
   const client = useQueryClient();
@@ -88,14 +89,16 @@ export function usePinSaver(): PinSaver {
   const retry = useCallback(() => {
     if (variables) mutate(variables);
   }, [mutate, variables]);
-  const preview = useCallback((pins: string[]) => {
-    client.setQueryData<Prefs>(qk.prefs(), (before) => ({ ...before, pins }));
+  const all = useCallback(() => client.getQueryData<Prefs>(qk.prefs())?.pins ?? [], [client]);
+  const save = useCallback((bots: string[]) => { mutate(withBotPins(all(), bots)); }, [all, mutate]);
+  const preview = useCallback((bots: string[]) => {
+    client.setQueryData<Prefs>(qk.prefs(), (before) => ({ ...before, pins: withBotPins(before?.pins ?? [], bots) }));
   }, [client]);
   const commit = useCallback(() => {
     const pins = client.getQueryData<Prefs>(qk.prefs())?.pins;
     if (pins) mutate(pins);
   }, [client, mutate]);
-  return { save: mutate, preview, commit, failed: m.isError, retry };
+  return { save, preview, commit, failed: m.isError, retry };
 }
 
 const activityOf = makeActivitySelector();

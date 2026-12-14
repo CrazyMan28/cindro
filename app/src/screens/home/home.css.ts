@@ -83,3 +83,11 @@ export const device = style({ display: "flex", alignItems: "center", gap: vars.s
 
 /** One part of the activity rail: its label, then its rows. */
 export const railPart = style({ display: "flex", flexDirection: "column", gap: vars.space.s2 });
+
+/** L03: pinned live cards, side by side as the width allows. */
+export const pinned = style({
+  display: "grid",
+  gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 18rem), 1fr))",
+  gap: vars.space.s4,
+  alignItems: "start",
+});

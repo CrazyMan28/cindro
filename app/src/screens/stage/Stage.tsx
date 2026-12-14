@@ -1,7 +1,8 @@
 /**
- * The Stage (L01, tabs L02): the bot's computer, code and browser, big, at
+ * The Stage (L01, tabs L02, Canvas and App L03): the bot's computer, code, browser, live cards
+ * and app, big, at
  * /team/$botId/task/$kind. A quiet bar (Close, the bot's face and name, where its computer runs,
- * the Computer · Code · Browser tabs, More with the computer's limits) over the view. The Stage
+ * the Computer · Code · Browser · Canvas · App tabs, More with the computer's limits) over the view. The Stage
  * holds the controls, so they stay yours while you switch tabs and are handed back when it closes.
  * Esc closes it unless you hold the controls on the Computer tab (then Esc goes to the computer).
  */
@@ -15,14 +16,16 @@ import { Face } from "../../face/Face";
 import { useBotName, useBotsById } from "../../services/inbox";
 import { locationWords, useControls, useDeskInfo, useLinkRole, useTakeover, useViewingLease } from "../../services/stage";
 import { useReducedMotion } from "../../shell/useReducedMotion";
+import { AppView } from "./AppView";
 import { BrowserView } from "./BrowserView";
+import { CanvasView } from "./CanvasView";
 import { CodeView } from "./CodeView";
 import { ComputerLimits } from "./ComputerLimits";
 import { ComputerView } from "./ComputerView";
 import * as s from "./stage.css";
 
-export type StageKind = "computer" | "code" | "browser";
-const KINDS: readonly StageKind[] = ["computer", "code", "browser"];
+export type StageKind = "computer" | "code" | "browser" | "canvas" | "app";
+const KINDS: readonly StageKind[] = ["computer", "code", "browser", "canvas", "app"];
 
 export function Stage({ botId, kind }: { botId: string; kind: StageKind }) {
   const navigate = useNavigate();
@@ -117,6 +120,8 @@ export function Stage({ botId, kind }: { botId: string; kind: StageKind }) {
       {kind === "computer" && <ComputerView botId={botId} name={name} info={info} takeover={takeover} role={role} controls={controls} />}
       {kind === "code" && <CodeView botId={botId} name={name} />}
       {kind === "browser" && <BrowserView botId={botId} name={name} takeover={takeover} controls={controls} />}
+      {kind === "canvas" && <CanvasView botId={botId} name={name} />}
+      {kind === "app" && <AppView name={name} />}
       {more && kind === "computer" && <ComputerLimits />}
     </m.section>
   );
