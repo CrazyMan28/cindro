@@ -706,7 +706,7 @@ describe("What Cindro knows about you (P08)", () => {
     fireEvent.change(within(row).getByRole("textbox", { name: "What you like" }), { target: { value: "Likes soy milk" } });
     fireEvent.click(within(row).getByRole("button", { name: "Save" }));
     await waitFor(() => { expect(sent(t.c, "memory.life.set")).toEqual([{ text: "Likes soy milk", kind: "preference", replaces: "m1" }]); });
-    fireEvent.click(within(sec).getByRole("button", { name: "Add to Your goals" }));
+    fireEvent.click(within(sec).getByRole("button", { name: "Add one to Your goals" }));
     fireEvent.change(within(sec).getByRole("textbox", { name: "Your goals" }), { target: { value: "Learn Portuguese" } });
     fireEvent.click(within(sec).getByRole("button", { name: "Add" }));
     await waitFor(() => { expect(sent(t.c, "memory.life.set").at(-1)).toEqual({ text: "Learn Portuguese", kind: "goal" }); });
@@ -723,7 +723,7 @@ describe("What Cindro knows about you (P08)", () => {
     fireEvent.click(within(row).getByRole("button", { name: "Save" }));
     fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
     await waitFor(() => { expect(sent(t.c, "memory.life.set").at(-1)).toEqual({ text: "Likes oat milk", kind: "preference", replaces: "m9" }); });
-    fireEvent.click(within(sec).getByRole("button", { name: "Add to Your goals" }));
+    fireEvent.click(within(sec).getByRole("button", { name: "Add one to Your goals" }));
     fireEvent.change(within(sec).getByRole("textbox", { name: "Your goals" }), { target: { value: "Learn Portuguese" } });
     fireEvent.click(within(sec).getByRole("button", { name: "Add" }));
     await waitFor(() => { expect(sent(t.c, "memory.life.set").at(-1)).toEqual({ text: "Learn Portuguese", kind: "goal" }); });

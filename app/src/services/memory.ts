@@ -12,6 +12,7 @@ import { CoreError } from "../protocol/contractA/errors";
 import { qk } from "../query/keys";
 import { EXEC_BOT } from "../store/selectors/activity";
 import { useCoreQuery } from "./coreQuery";
+import { agoWords } from "./inbox";
 import { useServices, useToasts } from "./services";
 import { takenBy, useArchivedSkills, useSkills } from "./skills";
 import { useSettled } from "./searchFanout";
@@ -54,6 +55,15 @@ const GENERAL = "user";
 const byPinThenNew = (a: MemoryRow, b: MemoryRow) => Number(b.pinned) - Number(a.pinned) || b.updated - a.updated;
 
 /** The bot's memories, filtered by the Library search, plus Core's matches beyond the list. */
+const WEEK_MS = 7 * 24 * 3_600_000;
+
+/** "5 h ago", "just now", "on Dec 5": a time that reads as a whole phrase, not a column cell. */
+export function agoPhrase(at: number, now: number): string {
+  if (now - at < 60_000) return t.when.now;
+  const words = agoWords(at, now);
+  return now - at < WEEK_MS ? t.when.ago(words) : t.when.on(words);
+}
+
 export interface MemoryRowsView {
   rows: MemoryRow[];
   all: number;

@@ -22,18 +22,20 @@ function LifeLine({ row, kind }: { row: MemoryRow; kind: string }) {
   const set = useSetLife();
   const label = w.life[kind] ?? kind;
   return (
-    <li className={s.rule}>
+    <li className={s.item}>
       {editing ? (
         <form
-          className={s.line}
+          className={s.editForm}
           onSubmit={(e) => {
             e.preventDefault();
             if (!set.busy) void set.save(text, kind, { id: row.id, before: row.text }).then((ok) => { if (ok) setEditing(false); });
           }}
         >
-          <input className={s.input} aria-label={label} value={text} autoFocus onChange={(e) => { setText(e.target.value); }} />
-          <button type="button" className={s.small} onClick={() => { setEditing(false); setText(row.text); }}>{w.cancel}</button>
-          <button type="submit" className={s.primary} aria-disabled={set.busy || !text.trim()}>{w.save}</button>
+          <textarea className={s.area} aria-label={label} rows={2} value={text} autoFocus onChange={(e) => { setText(e.target.value); }} />
+          <div className={s.buttons}>
+            <button type="button" className={s.small} onClick={() => { setEditing(false); setText(row.text); }}>{w.cancel}</button>
+            <button type="submit" className={s.primary} aria-disabled={set.busy || !text.trim()}>{w.save}</button>
+          </div>
         </form>
       ) : (
         <>
@@ -53,8 +55,8 @@ function LifeGroup({ kind, rows }: { kind: string; rows: MemoryRow[] }) {
   const label = w.life[kind] ?? kind;
   const headId = useId();
   return (
-    <div className={s.card} role="group" aria-labelledby={headId}>
-      <h5 id={headId} className={s.cardTitle}>{label}</h5>
+    <div className={s.field} role="group" aria-labelledby={headId}>
+      <h5 id={headId} className={s.kindTitle}>{label}</h5>
       {rows.length === 0 ? <p className={s.note}>{w.lifeEmpty}</p> : (
         <ul className={s.rules} aria-labelledby={headId}>
           {rows.map((r) => <LifeLine key={r.id} row={r} kind={kind} />)}
@@ -68,13 +70,13 @@ function LifeGroup({ kind, rows }: { kind: string; rows: MemoryRow[] }) {
             if (!set.busy) void set.save(text, kind).then((ok) => { if (ok) { setAdding(false); setText(""); } });
           }}
         >
-          <input className={s.input} aria-label={label} value={text} autoFocus onChange={(e) => { setText(e.target.value); }} />
+          <input className={`${s.input} ${s.grow}`} aria-label={label} value={text} autoFocus onChange={(e) => { setText(e.target.value); }} />
           <button type="button" className={s.small} onClick={() => { setAdding(false); }}>{w.cancel}</button>
           <button type="submit" className={s.primary} aria-disabled={set.busy || !text.trim()}>{w.addDo}</button>
         </form>
       ) : (
-        <div className={s.actions}>
-          <button type="button" className={s.small} onClick={() => { setAdding(true); }}>{w.addTo(label)}</button>
+        <div className={s.line}>
+          <button type="button" className={s.small} aria-label={w.addTo(label)} onClick={() => { setAdding(true); }}>{w.addOne}</button>
         </div>
       )}
       {set.error && <p className={s.refusal} role="alert">{set.error}</p>}
@@ -89,9 +91,11 @@ function Retention() {
   const shown = asking ?? (now && (RETENTION as readonly string[]).includes(now) ? now : undefined);
   const hintId = useId();
   return (
-    <div className={s.card}>
+    <div className={s.field}>
+      <span className={s.label}>{w.forgetAfter}</span>
       <Segmented
         label={w.forgetAfter}
+        fill
         options={RETENTION.map((id) => ({ id, label: retentionLabel(id) }))}
         value={shown}
         onChange={(id) => {
@@ -106,13 +110,13 @@ function Retention() {
       />
       <p id={hintId} className={s.note}>{w.forgetAfterHint}</p>
       {asking && (
-        <div className={s.card} role="group" aria-label={w.retentionDo(retentionLabel(asking))}>
+        <div className={s.confirm} role="group" aria-label={w.retentionDo(retentionLabel(asking))}>
           <p className={s.note}>{w.retentionConfirm(retentionLabel(asking))}</p>
-          <div className={s.actions}>
+          <div className={s.buttons}>
             <button type="button" className={s.small} onClick={() => { setAsking(undefined); }}>{w.cancel}</button>
             <button
               type="button"
-              className={s.danger}
+              className={s.dangerSolid}
               aria-disabled={busy}
               onClick={() => {
                 if (busy) return;
@@ -136,12 +140,12 @@ function NeverKeep() {
   const fieldId = useId();
   const listId = useId();
   return (
-    <div className={s.card}>
-      <h5 id={listId} className={s.cardTitle}>{w.neverKeep}</h5>
+    <div className={s.field}>
+      <h5 id={listId} className={s.kindTitle}>{w.neverKeep}</h5>
       {settings && (words.length === 0 ? <p className={s.note}>{w.neverKeepEmpty}</p> : (
         <ul className={s.rules} aria-labelledby={listId}>
           {words.map((x) => (
-            <li key={x} className={s.rule}>
+            <li key={x} className={s.item}>
               <span>{x}</span>
               <button type="button" className={s.small} aria-label={w.removeWord(x)} onClick={() => { if (!busy) void set({ never_store: words.filter((y) => y !== x) }, { never_store: words }); }}>{w.removeDo}</button>
             </li>
@@ -157,8 +161,8 @@ function NeverKeep() {
           void set({ never_store: words.includes(x) ? words : [...words, x] }, { never_store: words }).then((ok) => { if (ok) setWord(""); });
         }}
       >
-        <label className={s.label} htmlFor={fieldId}>{w.neverKeepField}</label>
-        <input id={fieldId} className={s.input} value={word} onChange={(e) => { setWord(e.target.value); }} />
+        <label className={s.note} htmlFor={fieldId}>{w.neverKeepField}</label>
+        <input id={fieldId} className={`${s.input} ${s.grow}`} value={word} onChange={(e) => { setWord(e.target.value); }} />
         <button type="submit" className={s.small} aria-disabled={busy || !word.trim()}>{w.addWord}</button>
       </form>
       {error && <p className={s.refusal} role="alert">{error}</p>}

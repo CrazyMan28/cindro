@@ -16,6 +16,8 @@ export interface SegmentedProps<T extends string> {
   /** Undefined while Core hasn't said: nothing is chosen. */
   value: T | undefined;
   onChange: (id: T) => void;
+  /** Fill the row, the options sharing it evenly (a long choice that would otherwise wrap). */
+  fill?: boolean;
 }
 
 export function Segmented<T extends string>({
@@ -23,6 +25,7 @@ export function Segmented<T extends string>({
   options,
   value,
   onChange,
+  fill = false,
 }: SegmentedProps<T>) {
   const current = Math.max(
     0,
@@ -45,7 +48,7 @@ export function Segmented<T extends string>({
     }
   };
   return (
-    <div role="radiogroup" aria-label={label} className={s.track}>
+    <div role="radiogroup" aria-label={label} className={s.track} data-fill={fill ? "true" : undefined}>
       {options.map((o, i) => (
         <button
           key={o.id}

@@ -1,5 +1,5 @@
 /** The chat (S04): header, Today strip, the virtualized thread, bubbles, thinking, chips, cards. */
-import { keyframes, style } from "@vanilla-extract/css";
+import { globalStyle, keyframes, style } from "@vanilla-extract/css";
 import { vars } from "../../design/theme.css";
 import { Z } from "../../shell/layout";
 
@@ -27,6 +27,7 @@ export const space = style({
 
 export const head = style({
   display: "flex",
+  flexWrap: "wrap",
   alignItems: "center",
   gap: vars.space.s4,
   paddingBottom: vars.space.s3,
@@ -47,9 +48,10 @@ export const faceOpen = style({
   },
 });
 
-export const who = style({ display: "flex", flexDirection: "column", minWidth: 0, flex: 1 });
+/** Takes what's left of the row; on a phone the tools wrap under it before it squeezes. */
+export const who = style({ display: "flex", flexDirection: "column", minWidth: 0, flex: "1 1 8rem" });
 
-export const name = style({ margin: 0, fontSize: vars.type.h2.size, lineHeight: vars.type.h2.line, fontWeight: vars.weight.semibold, color: vars.color.fg });
+export const name = style({ margin: 0, fontSize: vars.type.h2.size, lineHeight: vars.type.h2.line, fontWeight: vars.weight.semibold, color: vars.color.fg, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
 
 export const line = style({
   overflow: "hidden",
@@ -60,7 +62,7 @@ export const line = style({
   color: vars.color.mut,
 });
 
-export const tools = style({ display: "flex", alignItems: "center", gap: vars.space.s3, flexWrap: "wrap", justifyContent: "flex-end" });
+export const tools = style({ display: "flex", alignItems: "center", gap: vars.space.s3, flexWrap: "wrap", justifyContent: "flex-end", minWidth: 0, marginLeft: "auto" });
 
 /** The model chip: quiet, amber when the running model isn't the one asked for. */
 export const model = style({
@@ -558,15 +560,19 @@ export const memoryChip = style([
     ...quiet,
     display: "inline-flex",
     alignItems: "center",
+    gap: vars.space.s1,
     minHeight: vars.size.badge,
     padding: `0 ${vars.space.s3}`,
     borderRadius: vars.radius.pill,
     background: vars.color.s2,
+    // A hairline edge, as the model chip beside it has (P08 review m12).
+    border: `${vars.size.hairline} solid ${vars.color.line}`,
     fontSize: vars.type.tiny.size,
     whiteSpace: "nowrap",
     selectors: { "&:hover": { color: vars.color.fg }, "&:focus-visible": focus, '&[aria-expanded="true"]': { color: vars.color.fg, background: vars.color.s3 } },
   },
 ]);
+/** Grows from the chip; never wider than the window, whatever the chip's place. */
 export const memoryPop = style({
   position: "absolute",
   top: `calc(100% + ${vars.space.s2})`,
@@ -575,19 +581,48 @@ export const memoryPop = style({
   display: "flex",
   flexDirection: "column",
   gap: vars.space.s4,
-  width: vars.size.nowPillMax,
-  maxWidth: "90vw",
+  width: `min(${vars.size.nowPillMax}, calc(100vw - 2 * ${vars.space.s5}))`,
   maxHeight: "70vh",
   overflow: "auto",
   padding: vars.space.s5,
   borderRadius: vars.radius.card,
   background: vars.color.s2,
+  border: `${vars.size.hairline} solid ${vars.color.line2}`,
   boxShadow: vars.elevation.e2.shadow,
+  selectors: { "&:focus-visible": focus },
 });
-export const memoryTitle = style({ margin: 0, fontSize: vars.type.small.size, fontWeight: vars.type.chip.weight, color: vars.color.fg });
+/** On a phone: the app's bottom sheet, a little shorter. */
+export const memorySheet = style({ maxHeight: "70dvh" });
+export const memoryTitle = style({
+  margin: 0,
+  fontFamily: vars.type.ask.family,
+  fontSize: vars.type.ask.size,
+  fontWeight: vars.type.ask.weight,
+  lineHeight: vars.type.ask.line,
+  color: vars.color.fg,
+});
 export const memoryPart = style({ display: "flex", flexDirection: "column", gap: vars.space.s2 });
-export const memoryHead = style({ margin: 0, fontSize: vars.type.chip.size, color: vars.color.mut, letterSpacing: vars.type.chip.tracking });
-export const memoryList = style({ margin: 0, padding: 0, listStyle: "none", display: "flex", flexDirection: "column", gap: vars.space.s1, fontSize: vars.type.small.size, color: vars.color.softFg });
+export const memoryHead = style({
+  margin: 0,
+  fontSize: vars.type.label.size,
+  fontWeight: vars.type.label.weight,
+  letterSpacing: vars.type.label.tracking,
+  lineHeight: vars.type.label.line,
+  textTransform: vars.type.label.transform,
+  color: vars.color.mut,
+});
+export const memoryList = style({
+  margin: 0,
+  padding: 0,
+  listStyle: "none",
+  display: "flex",
+  flexDirection: "column",
+  fontSize: vars.type.small.size,
+  lineHeight: vars.type.small.line,
+  color: vars.color.softFg,
+});
+globalStyle(`${memoryList} > li`, { padding: `${vars.space.s2} 0`, overflowWrap: "anywhere" });
+globalStyle(`${memoryList} > li + li`, { borderTop: `${vars.size.hairline} solid ${vars.color.line}` });
 export const memoryNone = style({ margin: 0, fontSize: vars.type.small.size, color: vars.color.mut });
-export const meter = style({ position: "relative", height: vars.size.hairline, borderRadius: vars.radius.pill, background: vars.color.line2, overflow: "hidden" });
-export const meterFill = style({ position: "absolute", inset: 0, transformOrigin: "left", background: vars.color.blue });
+export const meter = style({ position: "relative", height: vars.space.s1, borderRadius: vars.radius.pill, background: vars.color.s3, overflow: "hidden" });
+export const meterFill = style({ position: "absolute", inset: 0, borderRadius: vars.radius.pill, transformOrigin: "left", background: vars.color.blue });

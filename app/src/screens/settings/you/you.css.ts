@@ -151,8 +151,10 @@ export const small = style({
   color: vars.color.fg,
   cursor: "pointer",
   selectors: {
-    "&:hover": { background: vars.color.s4 },
+    '&:hover:not([aria-disabled="true"])': { background: vars.color.s4 },
     "&:focus-visible": focus,
+    // aria-disabled keeps the button focusable (its reason can be read) but looks and feels off.
+    '&[aria-disabled="true"]': { opacity: vars.opacity.disabled, cursor: "not-allowed" },
   },
 });
 
@@ -167,7 +169,7 @@ export const primary = style([
     background: vars.color.fg,
     color: vars.color.inkFg,
     borderColor: vars.color.fg,
-    selectors: { "&:hover": { background: vars.color.fg } },
+    selectors: { '&:hover:not([aria-disabled="true"])': { background: vars.color.fg } },
   },
 ]);
 
@@ -272,3 +274,48 @@ export const timeLine = style({
   alignItems: "flex-end",
   gap: vars.space.s3,
 });
+
+/** P08 › What Cindro knows: a kind's lines as quiet paper rows, its button at the row's end. */
+export const item = style({
+  ...text("body"),
+  display: "grid",
+  gridTemplateColumns: "minmax(0, 1fr) auto",
+  alignItems: "center",
+  gap: vars.space.s3,
+  minHeight: vars.size.control,
+  padding: `${vars.space.s2} ${vars.space.s3}`,
+  borderRadius: vars.radius.r3,
+  background: vars.color.s1,
+  color: vars.color.fg,
+  overflowWrap: "anywhere",
+});
+/** A line being changed: the whole text in sight, its buttons on their own row. */
+export const editForm = style({ gridColumn: "1 / -1", display: "flex", flexDirection: "column", gap: vars.space.s2 });
+export const area = style({
+  ...text("body"),
+  width: "100%",
+  minWidth: 0,
+  padding: `${vars.space.s2} ${vars.space.s4}`,
+  borderRadius: vars.radius.r3,
+  border: `${vars.size.hairline} solid ${vars.color.controlLine}`,
+  background: vars.color.s1,
+  color: vars.color.fg,
+  resize: "vertical",
+  selectors: { "&:focus-visible": focus },
+});
+export const buttons = style({ display: "flex", flexWrap: "wrap", justifyContent: "flex-end", gap: vars.space.s2 });
+/** An add field takes the row's room; its button sits after it. */
+export const grow = style({ flex: "1 1 12rem" });
+/** "This will: …": the red paper every confirm that deletes sits on. */
+export const confirm = style({
+  display: "flex",
+  flexDirection: "column",
+  gap: vars.space.s3,
+  padding: vars.space.s4,
+  borderRadius: vars.radius.r3,
+  background: vars.color.redDim,
+  color: vars.color.fg,
+});
+export const dangerSolid = style([ui.button.dangerSolid]);
+/** A kind's heading ("WHAT YOU LIKE"): the uppercase label, as Look's are. */
+export const kindTitle = style([label, { margin: 0 }]);

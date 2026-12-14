@@ -4,18 +4,17 @@
  * every bot, and Forget for good, which can't be undone and so says exactly what goes. Simple shows
  * no ids, kinds or layers.
  */
-import { AnimatePresence, motion as m } from "motion/react";
+import { AnimatePresence, motion as mo } from "motion/react";
 import { useId, useState } from "react";
 import { memoryWords as w, panel as p } from "../../../copy/strings";
 import type { MemoryRow } from "../../../protocol/contractA/methods/panel";
-import { agoWords } from "../../../services/inbox";
 import { useShownAt } from "../../../services/panel";
-import { useAddMemory, useForgetMemory, useMemoryFlags, type MemoryRowsView, useRevisions, useRewordMemory } from "../../../services/memory";
+import { agoPhrase, useAddMemory, useForgetMemory, useMemoryFlags, type MemoryRowsView, useRevisions, useRewordMemory } from "../../../services/memory";
 import { motion } from "../../../design/motion";
 import * as ui from "../../../ui/ui.css";
 import * as s from "../panel.css";
 import * as l from "./library.css";
-
+import { Chevron, Pin } from "./marks";
 
 function Reword({ m, kind, onDone }: { m: MemoryRow; kind: "edit" | "supersede"; onDone: () => void }) {
   const [text, setText] = useState(kind === "edit" ? m.text : "");
@@ -59,7 +58,7 @@ function Versions({ id }: { id: string }) {
         <li key={`${String(r.at)}-${String(i)}`} className={l.version}>
           <span>{r.text}</span>
           <span className={l.hint}>
-            {r.at > 0 ? agoWords(r.at, now) : ""}
+            {r.at > 0 ? agoPhrase(r.at, now) : ""}
             {r.at > 0 ? " · " : ""}
             {r.kind === "superseded" ? w.wasReplaced : (r.by ? (w.by[r.by] ?? w.byBot) : w.byBot)}
           </span>
@@ -93,11 +92,10 @@ function OpenMemory({ m }: { m: MemoryRow }) {
   if (mode === "edit" || mode === "supersede") return <Reword m={m} kind={mode} onDone={() => { setMode("view"); }} />;
   return (
     <div className={l.openCard}>
-      {m.updated > 0 && <p className={l.meta}>{w.saved(agoWords(m.updated, now))}</p>}
+      {m.updated > 0 && <p className={l.meta}>{w.saved(agoPhrase(m.updated, now))}</p>}
       <div className={l.actions}>
         <button type="button" className={s.small} onClick={() => { setMode("edit"); }}>{w.fixWording}</button>
         <button type="button" className={s.small} onClick={() => { setMode("supersede"); }}>{w.changed}</button>
-        <button type="button" className={s.small} aria-expanded={versions} onClick={() => { setVersions((v) => !v); }}>{w.earlier}</button>
       </div>
       <span className={ui.toggleRow}>
         <button
@@ -123,7 +121,6 @@ function OpenMemory({ m }: { m: MemoryRow }) {
         />
         <span id={shareId} className={ui.toggleLabel}>{w.share}</span>
       </span>
-      {versions && <Versions id={m.id} />}
       {mode === "forget" ? (
         <div className={l.confirm} role="group" aria-label={w.forget}>
           <p className={l.confirmText}>{w.forgetConfirm(m.text)}</p>
@@ -134,9 +131,22 @@ function OpenMemory({ m }: { m: MemoryRow }) {
           </div>
         </div>
       ) : (
-        <div className={l.actions}>
-          <button type="button" className={s.small} onClick={() => { setMode("forget"); }}>{w.forget}</button>
-        </div>
+        <>
+          <div className={l.footer}>
+            <button type="button" className={l.disclosure} aria-expanded={versions} onClick={() => { setVersions((v) => !v); }}>
+              <Chevron />
+              {w.earlier}
+            </button>
+            <button type="button" className={l.dangerQuiet} aria-label={w.forget} onClick={() => { setMode("forget"); }}>{w.forgetMore}</button>
+          </div>
+          <AnimatePresence initial={false}>
+            {versions && (
+              <mo.div key="versions" className={l.reveal} initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={motion.card}>
+                <Versions id={m.id} />
+              </mo.div>
+            )}
+          </AnimatePresence>
+        </>
       )}
     </div>
   );
@@ -191,17 +201,17 @@ export function MemorySection({ botId, name, query, m: list }: { botId: string; 
           <ul className={s.list} aria-label={p.library.memory}>
             {rows.map((row) => (
               <li key={row.id}>
-                <div className={s.row}>
+                <div className={l.row}>
                   <button type="button" className={s.rowButton} aria-expanded={isOpen(row)} onClick={() => { setOpen(isOpen(row) ? undefined : row.id); }}>
                     <span className={s.rowMain}><span>{row.text}</span></span>
-                    {row.pinned && <span className={l.marker}>{w.onTop}</span>}
+                    {row.pinned && <span className={l.marker}><Pin />{w.onTop}</span>}
                   </button>
                 </div>
                 <AnimatePresence initial={false}>
                   {isOpen(row) && (
-                    <m.div key="open" className={l.reveal} initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={motion.card}>
+                    <mo.div key="open" className={l.reveal} initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={motion.card}>
                       <OpenMemory m={row} />
-                    </m.div>
+                    </mo.div>
                   )}
                 </AnimatePresence>
               </li>

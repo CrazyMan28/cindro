@@ -23,6 +23,37 @@ export interface DiffLine {
 
 const lines = (s: string) => (s === "" ? [] : s.split("\n"));
 
+/** A diff with long unchanged runs folded into a count, so the changes show without scrolling. */
+export type FoldedLine = DiffLine | { op: "fold"; count: number };
+
+/**
+ * Folds every unchanged run, keeping `context` lines next to each change. A fold of two lines
+ * or fewer would save nothing, so those stay.
+ */
+export function foldSame(diff: readonly DiffLine[], context = 1): FoldedLine[] {
+  const out: FoldedLine[] = [];
+  let i = 0;
+  while (i < diff.length) {
+    const d = diff[i];
+    if (d === undefined) break;
+    if (d.op !== "same") {
+      out.push(d);
+      i++;
+      continue;
+    }
+    let j = i;
+    while (diff[j]?.op === "same") j++;
+    const run = diff.slice(i, j);
+    const lead = i === 0 ? 0 : context;
+    const tail = j === diff.length ? 0 : context;
+    const hidden = run.length - lead - tail;
+    if (hidden > 2) out.push(...run.slice(0, lead), { op: "fold", count: hidden }, ...run.slice(run.length - tail));
+    else out.push(...run);
+    i = j;
+  }
+  return out;
+}
+
 /** Line-by-line changes from `before` to `after` (longest common subsequence). */
 export function lineDiff(before: string, after: string): DiffLine[] {
   const a = lines(before);

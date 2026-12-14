@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import "../protocol/contractA/methods";
 import { methodDef } from "../protocol/contractA/registry";
-import { earlierVersions, exportName, usedThisTurn } from "./memory";
+import { agoPhrase, earlierVersions, exportName, usedThisTurn } from "./memory";
 
 /** Core's epoch is `<brain>:<generation>` (plus a boot nonce for the api brain): a string. */
 const row = (turn: number, epoch: string, id: string, text?: string, reason = "match") => ({ turn, epoch, id, reason, layer: "semantic", tokens: 1, ts: turn, ...(text ? { text } : {}) });
@@ -64,5 +64,17 @@ describe("exportName", () => {
     // Half past midnight on New Year's Day, local time: UTC may still be on the old year.
     expect(exportName(new Date(2026, 0, 1, 0, 30))).toBe("cindro-memories-2026-01-01.json");
     expect(exportName(new Date(2026, 11, 31, 23, 45))).toBe("cindro-memories-2026-12-31.json");
+  });
+});
+
+describe("agoPhrase (P08 review m4: \"Saved 5 h\" read as clipped)", () => {
+  const now = Date.UTC(2026, 11, 14, 12);
+  it("says how long ago, in words that end", () => {
+    expect(agoPhrase(now - 5 * 3_600_000, now)).toBe("5 h ago");
+    expect(agoPhrase(now - 2 * 86_400_000, now)).toBe("2 d ago");
+    expect(agoPhrase(now - 10_000, now)).toBe("just now");
+  });
+  it("names the day for anything older than a week", () => {
+    expect(agoPhrase(now - 30 * 86_400_000, now)).toMatch(/^on \w+ \d+$/);
   });
 });

@@ -4,11 +4,13 @@
  */
 import { useMemo } from "react";
 import { parseMarkdown } from "../services/markdown";
+import * as s from "./markdown.css";
 
-export function Markdown({ source, className, label }: { source: string; className?: string; label: string }) {
+/** `folded` shows only the top of a long page, fading out; the caller offers Show all. */
+export function Markdown({ source, className, label, folded }: { source: string; className?: string; label: string; folded?: boolean | undefined }) {
   const blocks = useMemo(() => parseMarkdown(source), [source]);
   return (
-    <article className={className} aria-label={label}>
+    <article className={[s.doc, className].filter(Boolean).join(" ")} aria-label={label} data-folded={folded === undefined ? undefined : String(folded)}>
       {blocks.map((b, i) => {
         const key = `${String(i)}-${b.type}`;
         switch (b.type) {

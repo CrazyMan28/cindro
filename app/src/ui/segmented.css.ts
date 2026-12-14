@@ -10,6 +10,7 @@ export const track = style({
   borderRadius: vars.radius.pill,
   background: vars.color.s3,
   border: `${vars.size.hairline} solid ${vars.color.line}`,
+  selectors: { '&[data-fill="true"]': { display: "flex", flexWrap: "nowrap", width: "100%" } },
 });
 
 export const seg = style({
@@ -26,6 +27,7 @@ export const seg = style({
   cursor: "pointer",
   transition: `background-color ${vars.duration.tap} ${vars.curve.out}, color ${vars.duration.tap} ${vars.curve.out}`,
   selectors: {
+    [`${track}[data-fill="true"] &`]: { flex: "1 1 0", minWidth: 0, padding: `0 ${vars.space.s2}`, whiteSpace: "nowrap" },
     "&:hover": { color: vars.color.fg },
     "&[aria-checked='true']": {
       background: vars.color.s1,

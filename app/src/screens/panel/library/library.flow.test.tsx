@@ -129,8 +129,8 @@ function core(opts: Opts = {}) {
   return c;
 }
 
-function open(c = core(), path = "/team/forge") {
-  Object.defineProperty(window, "innerWidth", { configurable: true, value: 1280 });
+function open(c = core(), path = "/team/forge", width = 1280) {
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
   window.dispatchEvent(new Event("resize"));
   const link = new FakeLink(c, { outbox: memoryStore() });
   const history = createMemoryHistory({ initialEntries: [path] });
@@ -393,6 +393,14 @@ describe("Skills on the bot page", () => {
     expect(document.body.textContent).not.toContain("/home/sam");
   });
 
+  it("a skill row says how often it's used and that it's kept on its own sub line, not in a squeezed column (P08 review M9)", async () => {
+    open(core({ skills: [SKILL("planning", { description: "Plans a project", use_count: 4, pinned: true })] }));
+    const skills = await region("Skills");
+    const row = await within(skills).findByRole("button", { name: /planning/ });
+    expect(row).toHaveTextContent("Used 4 times · Kept");
+    expect(row.closest("li")?.querySelectorAll(":scope > div > *")).toHaveLength(1);
+  });
+
   it("open shows the skill as a page (headings and lists), never as raw Markdown", async () => {
     const { c } = open(core({ skills: [SKILL("planning")] }));
     const skills = await region("Skills");
@@ -402,6 +410,20 @@ describe("Skills on the bot page", () => {
     expect(within(page).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["step one", "step two"]);
     expect(page.textContent).not.toContain("# Plan");
     expect(c.seen("skills.get")).toEqual([{ name: "planning" }]);
+  });
+
+  it("a long skill page folds with Show all, not a box that scrolls inside the panel (P08 review M4)", async () => {
+    const c = core({ skills: [SKILL("planning")] });
+    const long = ["# Plan", "", ...Array.from({ length: 30 }, (_, i) => `- step ${String(i + 1)}`)].join("\n");
+    c.handle("skills.get", () => ({ frontmatter: { name: "planning", description: "", tags: [], group: "self", self_authored: true }, body: long }));
+    open(c);
+    const skills = await region("Skills");
+    fireEvent.click(await within(skills).findByRole("button", { name: /planning/ }));
+    const page = await within(skills).findByRole("article", { name: "planning" });
+    expect(page).toHaveAttribute("data-folded", "true");
+    fireEvent.click(within(skills).getByRole("button", { name: "Show all" }));
+    expect(page).toHaveAttribute("data-folded", "false");
+    expect(within(skills).queryByRole("button", { name: "Show all" })).toBeNull();
   });
 
   it("Edit shows the changes, then saves with its group, description and tags; Undo saves the old skill back", async () => {
@@ -417,6 +439,9 @@ describe("Skills on the bot page", () => {
     const changes = within(skills).getByRole("list", { name: "Changes" });
     expect(within(changes).getByText("- step two").closest("li")).toHaveAttribute("data-change", "del");
     expect(within(changes).getByText("- step three").closest("li")).toHaveAttribute("data-change", "add");
+    // The unchanged top folds away, so the change shows without scrolling (P08 review M13).
+    expect(within(changes).getByText("… 4 lines the same")).toBeInTheDocument();
+    expect(within(changes).queryByText("Think first.")).toBeNull();
     fireEvent.click(within(skills).getByRole("button", { name: "Save" }));
     await waitFor(() => {
       expect(c.seen("skills.create")).toEqual([{ name: "planning", group: "builtin", description: "Plans a project in three steps", tags: ["work"], body: "# Plan\n\nThink first.\n\n- step one\n- step three" }]);
@@ -524,6 +549,14 @@ describe("Skills on the bot page", () => {
     fireEvent.click(within(skills).getByRole("button", { name: "Create" }));
     expect(await within(skills).findByText("There's already a skill called Old Report.")).toBeInTheDocument();
     expect(c.seen("skills.create")).toHaveLength(0);
+  });
+
+  it("Tidied away shows only when something was tidied away (P08 review m3)", async () => {
+    const { c } = open(core({ skills: [SKILL("planning")], archived: [] }));
+    const skills = await region("Skills");
+    await within(skills).findByRole("button", { name: /planning/ });
+    await waitFor(() => { expect(c.seen("skills.list_archived")).toHaveLength(1); });
+    expect(within(skills).queryByRole("button", { name: "Tidied away" })).toBeNull();
   });
 
   it("Tidied away lists archived skills, and Bring back restores one", async () => {
@@ -683,7 +716,8 @@ describe("the chat's Memory chip (Detailed)", () => {
     const box = await screen.findByRole("dialog", { name: "Memory in this chat" });
     const used = within(box).getByRole("list", { name: "Used this turn" });
     expect(within(used).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["Likes oat milk"]);
-    expect(await within(box).findByText("42% full")).toBeInTheDocument();
+    // It says what is full (P08 review m9).
+    expect(await within(box).findByText("This chat is 42% full")).toBeInTheDocument();
     expect(within(box).getByRole("list", { name: "Squeezed earlier" })).toHaveTextContent("Talked about builds");
     expect(within(box).getByRole("list", { name: "From this chat" })).toHaveTextContent("Fixed the CI build");
     expect(box.textContent).not.toMatch(/s_forge|skill:|mem_/);
@@ -702,6 +736,47 @@ describe("the chat's Memory chip (Detailed)", () => {
     fireEvent.click(chip);
     await waitFor(() => { expect(c.seen("memory.timeline")).toHaveLength(1); });
     expect(c.seen("memory.compactions")).toHaveLength(1);
+  });
+
+  it("the popover takes the focus, Esc closes it and the focus goes back to the chip (P08 review M10)", async () => {
+    open(core({ detail: "detailed" }));
+    const chip = await screen.findByRole("button", { name: /^Memory/ });
+    fireEvent.click(chip);
+    const box = await screen.findByRole("dialog", { name: "Memory in this chat" });
+    await waitFor(() => { expect(box.contains(document.activeElement)).toBe(true); });
+    fireEvent.keyDown(document.activeElement ?? box, { key: "Escape" });
+    await waitFor(() => { expect(screen.queryByRole("dialog", { name: "Memory in this chat" })).toBeNull(); });
+    expect(chip).toHaveFocus();
+  });
+
+  it("a press outside the popover closes it", async () => {
+    open(core({ detail: "detailed" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Memory/ }));
+    await screen.findByRole("dialog", { name: "Memory in this chat" });
+    fireEvent.pointerDown(screen.getByRole("log", { name: /Forge/ }));
+    await waitFor(() => { expect(screen.queryByRole("dialog", { name: "Memory in this chat" })).toBeNull(); });
+  });
+
+  it("an empty chat's chip just says Memory, and an empty meter isn't drawn (P08 review m11)", async () => {
+    const c = core({ detail: "detailed" });
+    c.handle("context.budget", () => ({ session_id: "s_forge", window: 200_000, percent: 0, used_tokens: 0, memory_tokens: 0, compactions: 0 }));
+    open(c);
+    const chip = await screen.findByRole("button", { name: "Memory" });
+    fireEvent.click(chip);
+    const box = await screen.findByRole("dialog", { name: "Memory in this chat" });
+    await within(box).findByText("Nothing kept from this chat yet.");
+    expect(within(box).queryByText(/% full/)).toBeNull();
+  });
+
+  it("on a phone the chip is a mark and a count, and opens as a sheet from the bottom (P08 review B2)", async () => {
+    const c = core({ detail: "detailed" });
+    c.handle("memory.usage", () => ({ session_id: "s_forge", usage: [{ turn: 1, epoch: "api:1", id: "m1", layer: "semantic", reason: "match", tokens: 10, ts: 1, text: "Likes oat milk" }] }));
+    open(c, "/team/forge", 390);
+    const chip = await screen.findByRole("button", { name: "Memory: 1 used" });
+    expect(chip).toHaveTextContent(/^1$/);
+    fireEvent.click(chip);
+    const box = await screen.findByRole("dialog", { name: "Memory in this chat" });
+    expect(box).toHaveAttribute("aria-modal", "true");
   });
 
   it("context.meter reads what was used again", async () => {

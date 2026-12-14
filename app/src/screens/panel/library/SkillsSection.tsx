@@ -13,20 +13,26 @@ import type { SkillRow } from "../../../protocol/contractA/methods/composer";
 import type { SkillPage } from "../../../protocol/contractA/methods/memory";
 import { useChatSession } from "../../../services/chat";
 import { setDraft, useSendMessage } from "../../../services/composer";
-import { lineDiff, useArchivedSkills, useSkillActions, useSkillNow, useSkillPage, useSkills } from "../../../services/skills";
+import { foldSame, lineDiff, useArchivedSkills, useSkillActions, useSkillNow, useSkillPage, useSkills } from "../../../services/skills";
 import { EXEC_BOT } from "../../../store/selectors/activity";
 import { Markdown } from "../../../ui/Markdown";
 import * as ui from "../../../ui/ui.css";
 import { matches } from "../libraryQuery";
 import * as s from "../panel.css";
 import * as l from "./library.css";
+import { Chevron } from "./marks";
+
+/** A page longer than this many lines opens folded, with Show all. */
+const FOLD_LINES = 16;
 
 function Changes({ before, after }: { before: string; after: string }) {
   const diff = lineDiff(before, after);
   if (diff.every((d) => d.op === "same")) return <p className={l.meta}>{w.noChanges}</p>;
   return (
     <ul className={l.diff} aria-label={w.changes}>
-      {diff.map((d, i) => (
+      {foldSame(diff).map((d, i) => d.op === "fold" ? (
+        <li key={`${String(i)}-fold`} className={l.diffFold}>{w.sameLines(d.count)}</li>
+      ) : (
         <li key={`${String(i)}-${d.op}`} className={l.diffLine} data-change={d.op}>
           <span className={l.sign} aria-hidden="true">{d.op === "add" ? "+" : d.op === "del" ? "−" : " "}</span>
           <span>{d.text}</span>
@@ -54,8 +60,14 @@ function EditSkill({ skill, page, onDone }: { skill: string; page: SkillPage; on
     >
       {page.extra && <p className={l.warn}>{w.dropsSettings}</p>}
       {page.copies && <p className={l.warn}>{w.makesCopy}</p>}
-      <input className={s.field} aria-label={w.whatItDoes} placeholder={w.whatItDoes} value={what} onChange={(e) => { setWhat(e.target.value); }} />
-      <textarea className={`${s.area} ${l.mono}`} aria-label={w.skillField} rows={8} value={text} onChange={(e) => { setText(e.target.value); setShowing(false); }} />
+      <label className={l.fieldLabel}>
+        <span>{w.whatItDoes}</span>
+        <input className={s.field} value={what} onChange={(e) => { setWhat(e.target.value); }} />
+      </label>
+      <label className={l.fieldLabel}>
+        <span>{w.skillField}</span>
+        <textarea className={`${s.area} ${l.mono}`} rows={8} value={text} onChange={(e) => { setText(e.target.value); setShowing(false); }} />
+      </label>
       {showing && <Changes before={body} after={text} />}
       {act.error && <p className={l.refusal} role="alert">{act.error}</p>}
       <div className={s.formRow}>
@@ -67,6 +79,12 @@ function EditSkill({ skill, page, onDone }: { skill: string; page: SkillPage; on
   );
 }
 
+/** About two lines of the side slot; longer words end at a word with "…". */
+const CLIP = 80;
+const clip = (text: string) => (text.length <= CLIP ? text : `${text.slice(0, text.lastIndexOf(" ", CLIP) > 40 ? text.lastIndexOf(" ", CLIP) : CLIP).trimEnd()}…`);
+
+const long = (body: string) => body.split("\n").length > FOLD_LINES;
+
 function OpenSkill({ k, botId }: { k: SkillRow; botId: string }) {
   const { page, error, retry } = useSkillPage(k.name, true);
   const [mode, setMode] = useState<"view" | "edit" | "delete">("view");
@@ -75,6 +93,7 @@ function OpenSkill({ k, botId }: { k: SkillRow; botId: string }) {
   const send = useSendMessage(sid, -1, false);
   const runNow = useSkillNow(send);
   const keepId = useId();
+  const [all, setAll] = useState(false);
   if (error) {
     return (
       <div className={l.openCard}>
@@ -89,7 +108,12 @@ function OpenSkill({ k, botId }: { k: SkillRow; botId: string }) {
   if (mode === "edit") return <EditSkill skill={k.name} page={page} onDone={() => { setMode("view"); }} />;
   return (
     <div className={l.openCard}>
-      <Markdown source={page.body} className={l.page} label={k.name} />
+      <Markdown source={page.body} label={k.name} folded={long(page.body) ? !all : undefined} />
+      {long(page.body) && !all && (
+        <div className={l.actions}>
+          <button type="button" className={l.disclosure} onClick={() => { setAll(true); }}>{w.showAll}</button>
+        </div>
+      )}
       {!k.cli && (<>
       <span className={ui.toggleRow}>
         <button
@@ -109,8 +133,13 @@ function OpenSkill({ k, botId }: { k: SkillRow; botId: string }) {
       <div className={l.actions}>
         <button type="button" className={s.primary} onClick={() => { runNow(k.name); }}>{w.useNow}</button>
         <button type="button" className={s.small} onClick={() => { setMode("edit"); }}>{w.edit}</button>
-        <button type="button" className={s.small} onClick={() => { setMode("delete"); }}>{w.delete}</button>
       </div>
+      {mode !== "delete" && (
+        <div className={l.footer}>
+          <span />
+          <button type="button" className={l.dangerQuiet} aria-label={w.delete} onClick={() => { setMode("delete"); }}>{w.deleteMore}</button>
+        </div>
+      )}
       {mode === "delete" && (
         <div className={l.confirm} role="group" aria-label={w.delete}>
           <p className={l.confirmText}>{w.deleteConfirm(k.name)}</p>
@@ -142,9 +171,18 @@ function NewSkill({ active, onDone }: { active: readonly SkillRow[]; onDone: () 
         void act.create({ name, description: what.trim(), body }, taken).then((ok) => { if (ok) onDone(); });
       }}
     >
-      <input className={s.field} aria-label={w.name} placeholder={w.name} value={name} autoFocus onChange={(e) => { setName(e.target.value); act.clear(); }} />
-      <input className={s.field} aria-label={w.whatItDoes} placeholder={w.whatItDoes} value={what} onChange={(e) => { setWhat(e.target.value); }} />
-      <textarea className={`${s.area} ${l.mono}`} aria-label={w.skillField} placeholder={w.skillField} rows={6} value={body} onChange={(e) => { setBody(e.target.value); }} />
+      <label className={l.fieldLabel}>
+        <span>{w.name}</span>
+        <input className={s.field} value={name} autoFocus onChange={(e) => { setName(e.target.value); act.clear(); }} />
+      </label>
+      <label className={l.fieldLabel}>
+        <span>{w.whatItDoes}</span>
+        <input className={s.field} value={what} onChange={(e) => { setWhat(e.target.value); }} />
+      </label>
+      <label className={l.fieldLabel}>
+        <span>{w.skillField}</span>
+        <textarea className={`${s.area} ${l.mono}`} rows={6} value={body} onChange={(e) => { setBody(e.target.value); }} />
+      </label>
       {act.error && <p className={l.refusal} role="alert">{act.error}</p>}
       <div className={s.formRow}>
         <button type="button" className={s.small} onClick={onDone}>{w.cancel}</button>
@@ -154,16 +192,21 @@ function NewSkill({ active, onDone }: { active: readonly SkillRow[]; onDone: () 
   );
 }
 
+/** A quiet disclosure, there only when Cindro has tidied something away. */
 function Tidied() {
   const [open, setOpen] = useState(false);
-  const { rows, loaded } = useArchivedSkills(open);
+  const { rows } = useArchivedSkills(true);
   const act = useSkillActions();
+  if (rows.length === 0 && !act.error) return null;
   return (
     <div className={s.group}>
       <div className={l.actions}>
-        <button type="button" className={s.small} aria-expanded={open} onClick={() => { setOpen((o) => !o); }}>{w.tidied}</button>
+        <button type="button" className={l.disclosure} aria-expanded={open} onClick={() => { setOpen((o) => !o); }}>
+          <Chevron />
+          {w.tidied}
+        </button>
       </div>
-      {open && loaded && (rows.length === 0 ? <p className={l.meta}>{w.tidiedEmpty}</p> : (
+      {open && (rows.length === 0 ? <p className={l.meta}>{w.tidiedEmpty}</p> : (
         <ul className={s.list} aria-label={w.tidied}>
           {rows.map((k) => (
             <li key={k.name} className={s.row}>
@@ -217,15 +260,14 @@ export function SkillsSection({ botId, query }: { botId: string; query: string }
         <ul className={s.list} aria-label={p.library.skills}>
           {shown.map((k) => (
             <li key={k.name}>
-              <div className={s.row}>
+              <div className={l.row}>
                 <button type="button" className={s.rowButton} aria-expanded={open === k.name} onClick={() => { setOpen(open === k.name ? undefined : k.name); }}>
                   <span className={s.rowMain}>
                     <span>{k.name}</span>
-                    {k.description && <span className={s.rowSub}>{k.description}</span>}
+                    {k.description && <span className={`${s.rowSub} ${l.clamp}`}>{clip(k.description)}</span>}
+                    <span className={l.hint}>{[k.use_count > 0 ? w.used(k.use_count) : w.neverUsed, ...(k.pinned ? [w.kept] : [])].join(" · ")}</span>
                   </span>
-                  {k.pinned && <span className={l.marker}>{w.keep}</span>}
                 </button>
-                <span className={s.rowSub}>{k.use_count > 0 ? w.used(k.use_count) : w.neverUsed}</span>
               </div>
               <AnimatePresence initial={false}>
                 {open === k.name && (
