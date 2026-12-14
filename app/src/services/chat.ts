@@ -15,7 +15,7 @@ import { sharedClock } from "../store/clock";
 import type { AppStore, Row, SessionView } from "../store/ingest";
 import type { CoreLink } from "../protocol/link/CoreLink";
 import type { StoreApi } from "zustand/vanilla";
-import type { DetailLevel } from "../store/view";
+import { type DetailLevel, detailLevel } from "../store/view";
 import { useCoreQuery } from "./coreQuery";
 import { useAppData, useConnection, useServices, useToasts } from "./services";
 
@@ -143,9 +143,6 @@ export function useSendText(sid: string | undefined, onRefused?: () => void): (t
   }, [link, sid, show, onRefused]);
 }
 
-const LEVELS: ReadonlySet<string> = new Set(["simple", "detailed"]);
-const level = (v: unknown): DetailLevel | undefined => (typeof v === "string" && LEVELS.has(v) ? (v as DetailLevel) : undefined);
-
 /**
  * This screen's detail level: its own override (`screens.chat`), else the global `detail`.
  * `ready` is false until Core's prefs are in: saving before then would send a partial prefs.
@@ -155,8 +152,7 @@ export function useDetail(screen: string): [DetailLevel, (next: DetailLevel) => 
   const client = useQueryClient();
   const q = useCoreQuery(qk.prefs(), (l) => l.call("ui.prefs.get", {}));
   const prefs = q.data as Prefs | undefined;
-  const screens = prefs?.screens && typeof prefs.screens === "object" ? (prefs.screens as Record<string, unknown>) : {};
-  const current = level(screens[screen]) ?? level(prefs?.detail) ?? "simple";
+  const current = detailLevel(prefs ?? {}, screen);
   const set = useMutation({
     mutationFn: async (next: DetailLevel) => {
       if (!link) throw new Error("no link");
