@@ -12,8 +12,11 @@ import type { QueryClient } from "@tanstack/react-query";
 import type { CoreEvent, LinkState } from "../protocol/link/CoreLink";
 import { qk, type QueryKeyName } from "./keys";
 
-export const INVALIDATION: Readonly<Record<string, readonly QueryKeyName[]>> = {
-  "bots.changed": ["bots"],
+/** The key names that take no argument: an event invalidates a whole root, never one id. */
+export type RootKeyName = { [K in QueryKeyName]: Parameters<(typeof qk)[K]>["length"] extends 0 ? K : never }[QueryKeyName];
+
+export const INVALIDATION: Readonly<Record<string, readonly RootKeyName[]>> = {
+  "bots.changed": ["bots", "panels"],
   "devices.changed": ["devices"],
   "policy.changed": ["policy"],
   "models.changed": ["models"],
@@ -36,7 +39,7 @@ export const INVALIDATION: Readonly<Record<string, readonly QueryKeyName[]>> = {
 };
 
 export function invalidationFor(event: string): readonly (readonly string[])[] {
-  return (INVALIDATION[event] ?? []).map((name) => (qk[name] as () => readonly string[])());
+  return (INVALIDATION[event] ?? []).map((name) => qk[name]());
 }
 
 interface EventSource {

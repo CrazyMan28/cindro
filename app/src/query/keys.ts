@@ -4,8 +4,9 @@
  */
 export const qk = {
   bots: () => ["bots"] as const,
-  /** Under `bots`, so `bots.changed` refetches a warmed panel (S03). */
-  botPanel: (id: string) => ["bots", id, "panel"] as const,
+  /** Warmed bot panels; `bots.changed` refetches them. Not saved: a panel holds live task state (X9). */
+  panels: () => ["panel"] as const,
+  botPanel: (id: string) => ["panel", id] as const,
   /** The live subagents (`agents.running`); polled while shown, as Core sends no event for them (S03). */
   agents: () => ["agents"] as const,
   history: (sid: string) => ["history", sid] as const,
