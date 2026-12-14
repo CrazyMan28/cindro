@@ -1,6 +1,6 @@
 /**
  * What the top bar and the wake read (S01): look prefs, the devices overview and the active mode
- * (daemon ControlServerUi dispatchUi, devicesOverview, ControlServerModes).
+ * (daemon ControlServerUi dispatchUi, devicesOverview, ControlServerModes), and the mode chip's End now / Undo.
  */
 import { z } from "zod";
 import { defineMethod } from "../registry";
@@ -60,6 +60,16 @@ export const activeMode = z
 
 export const modeGetActive = defineMethod("mode.get_active", empty, activeMode);
 export const modeClearOverride = defineMethod("mode.clear_override", empty, activeMode, { mutating: true });
+/**
+ * Turns a mode on (ControlServerModes): `minutes` 0 or left out is until you end it. The chip's
+ * Undo uses it, and so does Settings › You › Quiet hours (P01).
+ */
+export const modeSetOverride = defineMethod(
+  "mode.set_override",
+  z.object({ mode: z.string(), minutes: z.number().int().min(0).optional(), reason: z.string().optional() }),
+  activeMode,
+  { mutating: true },
+);
 
 declare module "../registry" {
   interface Methods {
@@ -67,5 +77,6 @@ declare module "../registry" {
     "devices.overview": typeof devicesOverview;
     "mode.get_active": typeof modeGetActive;
     "mode.clear_override": typeof modeClearOverride;
+    "mode.set_override": typeof modeSetOverride;
   }
 }

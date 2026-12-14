@@ -3,7 +3,8 @@
  * only this change's keys go back, and only if they still hold this change's value, so a later
  * change still on its way is never undone. Core's answer is taken only when no later change is
  * still on its way (its answer will be newer), and never when it is older than what is shown.
- * Used by the look prefs (You), the pins (Team) and the per-screen detail level (chat).
+ * Used by the look prefs (You) and the per-screen detail level (chat); Team's pins save through
+ * their own queue (S03/S12) and take Core's answer through `takePrefsAnswer`, under the same rule.
  */
 import type { QueryClient } from "@tanstack/react-query";
 import { qk } from "../query/keys";
@@ -53,4 +54,23 @@ export function prefsPatchHandlers<V>(client: QueryClient, toPatch: (v: V, befor
       });
     },
   };
+}
+
+/**
+ * Core's answer to a prefs change saved outside these handlers (Team's pins queue): its own keys
+ * are always taken; the rest only when no prefs change is on its way and the answer is not older
+ * (rev) than what is shown, so a pin save never undoes a look change still on its way.
+ */
+export function takePrefsAnswer(client: QueryClient, answer: Obj, own: readonly string[]): void {
+  client.setQueryData<Obj>(qk.prefs(), (now) => {
+    const a = rev(answer);
+    const n = rev(now);
+    if (a !== undefined && n !== undefined && a < n) return now;
+    if (client.isMutating({ mutationKey: PREFS_MUTATION }) > 0) {
+      const mine: Obj = {};
+      for (const k of own) if (k in answer) mine[k] = answer[k];
+      return { ...now, ...mine };
+    }
+    return { ...now, ...answer };
+  });
 }

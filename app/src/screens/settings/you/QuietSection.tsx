@@ -210,7 +210,7 @@ export function QuietSection() {
         <Button
           variant="quiet"
           onClick={() => {
-            ask(settings.rows.quiet.label, t.sayItAsk);
+            ask(t.sayItAsk);
           }}
         >
           {t.sayIt}

@@ -5,7 +5,8 @@ import { tokens } from "../../src/design/tokens";
  * F09 follow-up (live recording): a layer is above the whole frame. At the phone size the
  * Cindro sheet and the Ask dialog are not covered by the floating ask bar or the bottom bar:
  * every tile and the Ask field are on screen and are what a tap at their centre hits. And the
- * Ask card's ring is B+ terra, from the tokens, not a cool blue that reads as a browser default.
+ * Ask card's ring is a quiet paper line from the tokens (S10 review: terra means "needs you", so
+ * an always-on terra ring made Ask look like an alert), not a cool blue browser default.
  */
 /** Waits out the layer's own entrance (not the face inside it, whose idle loops never end). */
 async function settled(el: Locator) {
@@ -75,17 +76,18 @@ const hexToRgb = (hex: string) => {
 };
 
 for (const [theme, colors] of [["dark", tokens.color], ["light", tokens.light]] as const) {
-  test(`${theme}: the Ask card's ring is the terra token, not the blue focus ring`, async ({ page }) => {
+  test(`${theme}: the Ask card's ring is the line token, not terra or the blue focus ring`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto(`/home?theme=${theme}`);
-    // The shortcut is bound once the app is up: wait for the shell before pressing it.
-    await expect(page.getByRole("button", { name: /Ask/ })).toBeVisible();
+    // The shortcut listens once the app has mounted: a key pressed before that goes nowhere.
+    await expect(page.getByRole("button", { name: "Ask or tell Cindro anything" })).toBeVisible();
     await page.keyboard.press("Control+k");
     const dialog = page.getByRole("dialog", { name: "Ask" });
     await settled(dialog);
     await expect(dialog.getByRole("combobox", { name: "Ask" })).toBeFocused();
     const shadow = await dialog.evaluate((el) => getComputedStyle(el).boxShadow);
-    expect(shadow).toContain(hexToRgb(colors.terra));
+    expect(shadow).toContain(hexToRgb(colors.line2));
+    expect(shadow).not.toContain(hexToRgb(colors.terra));
     expect(shadow).not.toContain(hexToRgb(colors.focus));
   });
 }

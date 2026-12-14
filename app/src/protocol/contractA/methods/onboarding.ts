@@ -87,11 +87,16 @@ export const onboardingSuspend = defineMethod("onboarding.suspend", none, onboar
 export const onboardingReset = defineMethod("onboarding.reset", none, onboardingState);
 export const onboardingRetry = defineMethod("onboarding.retry", none, onboardingState);
 
-/** Codex's answer to a device code login (`account/login/start`). */
+/**
+ * Codex's answer to a device code login (`account/login/start`). Core hands a live code out again
+ * (same loginId, `expiresAt` in ms) unless `fresh` asks for a new one ("Get a new code").
+ */
 export const chatgptLogin = defineMethod(
   "auth.chatgpt.login",
-  z.object({ device: z.boolean().optional() }).loose(),
-  z.object({ loginId: z.string().optional(), userCode: z.string().optional(), verificationUrl: z.string().optional(), authUrl: z.string().optional() }).loose(),
+  z.object({ device: z.boolean().optional(), fresh: z.boolean().optional() }).loose(),
+  z
+    .object({ loginId: z.string().optional(), userCode: z.string().optional(), verificationUrl: z.string().optional(), authUrl: z.string().optional(), expiresAt: z.number().optional() })
+    .loose(),
 );
 export const chatgptStatus = defineMethod(
   "auth.chatgpt.status",
@@ -100,7 +105,11 @@ export const chatgptStatus = defineMethod(
 );
 export const chatgptCancel = defineMethod("auth.chatgpt.cancel", z.object({ login_id: z.string() }).loose(), none);
 
-/** Settings, as far as setup needs them: which provider keys are set (never the keys). */
+/**
+ * Settings, as far as the app needs them: which provider keys are set (never the keys), the
+ * computer switch (S12), and Core's version (`handleSettingsGet`; a client or a phone can read
+ * this, unlike `status.get`).
+ */
 export const settingsGet = defineMethod(
   "settings.get",
   none,
@@ -112,14 +121,28 @@ export const settingsGet = defineMethod(
       assistant_name: z.string().optional(),
       wake_notify: z.string().optional(),
       auth_lock_enabled: z.boolean().optional(),
+      version: z.string().optional(),
     })
     .loose(),
 );
-/** A patch. A provider key goes in `api_keys` and must be sent as a secure call. */
+/**
+ * A patch. A provider key goes in `api_keys` and must be sent as a secure call. A host-security
+ * key (`api_keys` included) may answer `{needs_approval, applied:false, state:"awaiting_authorization",
+ * approval_id}`: Core holds it in memory until the phone OKs it (`security.configuration_applied`).
+ */
 export const settingsSet = defineMethod(
   "settings.set",
   z.object({ patch: z.record(z.string(), z.unknown()) }).loose(),
-  z.object({ ok: z.boolean().optional(), approval_id: z.string().optional() }).loose(),
+  z
+    .object({
+      ok: z.boolean().optional(),
+      applied: z.boolean().optional(),
+      needs_approval: z.boolean().optional(),
+      approval_id: z.string().optional(),
+      state: z.string().optional(),
+      card: z.unknown().optional(),
+    })
+    .loose(),
 );
 
 declare module "../registry" {

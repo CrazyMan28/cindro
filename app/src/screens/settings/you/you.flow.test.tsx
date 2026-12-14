@@ -824,12 +824,13 @@ describe("Quiet hours (modes)", () => {
     act(() => {
       t.c.settle("mode.set_override", { mode: "focus", source: "manual", reason: "you turned it on", until: 0 });
     });
-    expect(t.c.seen("mode.set_override")[0]).toEqual({ mode: "focus" });
+    // S01 made mode.set_override a mutating call: it carries a fresh request_id (FEATURES X4).
+    expect(t.c.seen("mode.set_override")[0]).toEqual({ mode: "focus", request_id: expect.any(String) as string });
     const howLong = await within(quiet).findByRole("radiogroup", { name: "How long" });
     t.c.handle("mode.set_override", (p) => ({ mode: p.mode, source: "manual", reason: "you turned it on", until: Date.now() + 3_600_000 }));
     fireEvent.click(within(howLong).getByRole("radio", { name: "For an hour" }));
     await waitFor(() => {
-      expect(t.c.seen("mode.set_override")[1]).toEqual({ mode: "focus", minutes: 60 });
+      expect(t.c.seen("mode.set_override")[1]).toEqual({ mode: "focus", minutes: 60, request_id: expect.any(String) as string });
     });
     expect(await within(quiet).findByText(/until/)).toBeInTheDocument();
     fireEvent.click(within(now).getByRole("radio", { name: "Normal" }));

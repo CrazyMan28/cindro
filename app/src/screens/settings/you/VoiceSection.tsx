@@ -369,7 +369,7 @@ export function VoiceSection() {
                   }}
                   onArrow={onArrow(i)}
                   onSetUp={() => {
-                    ask(settings.rows.voice.label, t.setUpVoiceAsk);
+                    ask(t.setUpVoiceAsk);
                   }}
                   onFocusPick={() => {
                     setRoving(v.id);

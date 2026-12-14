@@ -216,7 +216,7 @@ export function voiceIdFor(name: string): string | undefined {
 
 /** The voices, read again each time You opens (Core sends no event about them). */
 export function useVoices(): { data: VoiceData | undefined; retry: () => void } {
-  const q = useCoreQuery(qk.voices(), (l) => l.call("voice.list_voices", {}), { fresh: true });
+  const q = useCoreQuery(qk.voices(), (l) => l.call("voice.list_voices", {}), { refetchOnMount: "always" });
   const { data, refetch } = q;
   return {
     data: useMemo(() => (data ? toVoiceData(data) : undefined), [data]),
@@ -385,7 +385,7 @@ export function readAudio(
 
 /** Your modes and their times, read again each time You opens. */
 export function useModes() {
-  return useCoreQuery(qk.modeList(), (l) => l.call("mode.list", {}), { fresh: true });
+  return useCoreQuery(qk.modeList(), (l) => l.call("mode.list", {}), { refetchOnMount: "always" });
 }
 
 export type ActiveMode = z.infer<typeof activeMode>;

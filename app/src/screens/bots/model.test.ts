@@ -3,7 +3,7 @@
  * M.subagent-tree): one row per bot, pins in their order, and the live subagent tree.
  */
 import { describe, expect, it } from "vitest";
-import { botRows, movePin, pinnedFaces, subagentTree, togglePin } from "./model";
+import { ago, botRows, moveBy, movePin, PIN_CAP, pinnedFaces, samePins, sortRows, subagentTree, togglePin } from "./model";
 
 const bot = (id: string, over: Record<string, unknown> = {}) => ({
   id,
@@ -38,6 +38,13 @@ describe("botRows", () => {
     expect(r?.sessionId).toBeUndefined();
   });
 
+  it("puts a bot that needs you right under the executive, the rest staying by name", () => {
+    const rows = botRows([bot("zed"), bot("ada"), bot("mia"), bot("exec", { kind: "executive", name: "Cindro" })]);
+    expect(sortRows(rows, new Set(["zed"])).map((r) => r.id)).toEqual(["exec", "zed", "ada", "mia"]);
+    expect(sortRows(rows, new Set(["mia", "zed", "exec"])).map((r) => r.id)).toEqual(["exec", "mia", "zed", "ada"]);
+    expect(sortRows(rows, new Set()).map((r) => r.id)).toEqual(["exec", "ada", "mia", "zed"]);
+  });
+
   it("ignores rows without an id", () => {
     expect(botRows([{ name: "nobody" }, bot("exec", { kind: "executive" })]).map((r) => r.id)).toEqual(["exec"]);
   });
@@ -53,6 +60,26 @@ describe("pins", () => {
   it("toggles a pin on at the end and off again", () => {
     expect(togglePin(["exec"], "forge")).toEqual(["exec", "forge"]);
     expect(togglePin(["exec", "forge"], "exec")).toEqual(["forge"]);
+  });
+
+  it("stops at Core's 24-pin cap: a 25th pin changes nothing", () => {
+    const full = Array.from({ length: PIN_CAP }, (_, i) => `b${String(i)}`);
+    expect(togglePin(full, "one-more")).toEqual(full);
+    expect(togglePin(full, "b3")).toHaveLength(PIN_CAP - 1);
+  });
+
+  it("moves a pin one place within what is shown; at an edge nothing changes", () => {
+    expect(moveBy(["a", "b", "c"], "a", 1)).toEqual(["b", "a", "c"]);
+    expect(moveBy(["a", "b", "c"], "c", -1)).toEqual(["a", "c", "b"]);
+    expect(moveBy(["a", "b", "c"], "a", -1)).toEqual(["a", "b", "c"]);
+    expect(moveBy(["a", "b", "c"], "c", 1)).toEqual(["a", "b", "c"]);
+    expect(moveBy(["a", "b"], "zz", 1)).toEqual(["a", "b"]);
+  });
+
+  it("compares two pin lists by order", () => {
+    expect(samePins(["a", "b"], ["a", "b"])).toBe(true);
+    expect(samePins(["a", "b"], ["b", "a"])).toBe(false);
+    expect(samePins(["a"], ["a", "b"])).toBe(false);
   });
 
   it("moves a pin to a new place, clamped to the ends, without touching the input", () => {
@@ -102,9 +129,72 @@ describe("subagentTree", () => {
     expect(t.orphans).toEqual([]);
   });
 
+  it("never lists a bot's own standing chat as a subagent (Core gives specialists' chats an agent name)", () => {
+    const t = subagentTree(
+      [
+        agent("s_forge", "", { standing_bot_id: "forge", agent: "forge" }),
+        agent("s_side", "", { standing_bot_id: "forge" }),
+        agent("s_exec", ""),
+        agent("f1", "s_forge"),
+      ],
+      rows,
+      {},
+    );
+    expect(t.orphans).toEqual([]);
+    expect(t.byBot.forge?.map((n) => n.id)).toEqual(["f1"]);
+  });
+
+  it("nests under a bot through any of its chats the store knows (side chats, a chat made after bots.list)", () => {
+    const noExecChat = botRows([bot("exec", { kind: "executive", standing_session_id: "" }), bot("forge")]);
+    const t = subagentTree([agent("a1", "s_side"), agent("a2", "s_exec_new")], noExecChat, {}, { s_side: "forge", s_exec_new: "exec" });
+    expect(t.byBot.forge?.map((n) => n.id)).toEqual(["a1"]);
+    expect(t.byBot.exec?.map((n) => n.id)).toEqual(["a2"]);
+    expect(t.orphans).toEqual([]);
+    expect(t.unknownParents).toEqual([]);
+  });
+
+  it("names the parents it can't place, so the bots can be read again", () => {
+    const t = subagentTree([agent("a1", "s_new"), agent("a2", "a1"), agent("a3", "")], rows, {});
+    expect(t.unknownParents).toEqual(["s_new"]);
+  });
+
+  it("keeps a live subagent that waits on the user; drops a live one that went idle or failed", () => {
+    const t = subagentTree(
+      [
+        agent("w", "s_exec", { running: false, live: true, state: "waiting_action" }),
+        agent("i", "s_exec", { running: false, live: true, state: "idle" }),
+        agent("e", "s_exec", { running: false, live: true, state: "worker_failed" }),
+        agent("x", "s_exec", { running: false, live: false, state: "running" }),
+      ],
+      rows,
+      {},
+    );
+    expect(t.byBot.exec?.map((n) => n.id)).toEqual(["w"]);
+  });
+
+  it("carries the owning bot and when each started, for its link and its clock", () => {
+    const t = subagentTree([agent("a1", "s_exec", { created: 1000 }), agent("a2", "a1", { created: 2000 }), agent("o", "")], rows, {});
+    expect(t.byBot.exec?.[0]).toMatchObject({ id: "a1", botId: "exec", created: 1000 });
+    expect(t.byBot.exec?.[0]?.children[0]).toMatchObject({ id: "a2", botId: "exec", created: 2000 });
+    expect(t.orphans[0]?.botId).toBeUndefined();
+  });
+
   it("never loops on a cycle", () => {
     const t = subagentTree([agent("x", "y"), agent("y", "x")], rows, {});
     expect(t.orphans.map((n) => n.id)).toEqual(["x", "y"]);
     expect(t.orphans.flatMap((n) => n.children)).toEqual([]);
+  });
+});
+
+describe("ago", () => {
+  const now = 10 * 86_400_000;
+  it("says how long ago, in the row's short form", () => {
+    expect(ago(now - 20_000, now)).toBe("now");
+    expect(ago(now - 12 * 60_000, now)).toBe("12 min");
+    expect(ago(now - 3 * 3_600_000, now)).toBe("3 h");
+    expect(ago(now - 3 * 86_400_000, now)).toBe("3 d");
+  });
+  it("treats a time in the future (clock skew) as now", () => {
+    expect(ago(now + 60_000, now)).toBe("now");
   });
 });

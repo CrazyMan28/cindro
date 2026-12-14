@@ -5,7 +5,6 @@
  */
 import { z } from "zod";
 import { defineMethod } from "../registry";
-import { activeMode } from "./status";
 
 const empty = z.object({}).loose();
 const ok = z.object({ ok: z.boolean().optional() }).loose();
@@ -94,11 +93,6 @@ export const modeList = defineMethod(
     })
     .loose(),
 );
-export const modeSetOverride = defineMethod(
-  "mode.set_override",
-  z.object({ mode: z.string(), minutes: z.number().optional() }).loose(),
-  activeMode,
-);
 export const modeRulesSet = defineMethod(
   "mode.rules.set",
   z
@@ -151,7 +145,6 @@ declare module "../registry" {
     "voice.delete_clone": typeof voiceDelete;
     "voice.create_clone": typeof voiceCreate;
     "mode.list": typeof modeList;
-    "mode.set_override": typeof modeSetOverride;
     "mode.rules.set": typeof modeRulesSet;
     "mode.rules.remove": typeof modeRulesRemove;
     "mode.define": typeof modeDefine;

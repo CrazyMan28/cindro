@@ -6,6 +6,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import "../../src/protocol/contractA/methods";
 import { WsLink } from "../../src/protocol/link/WsLink";
+import { brainName, brainStatus } from "../../src/services/onboarding";
 import { trackFailures } from "./harness/failures";
 import { startJarvisd, type Jarvisd } from "./harness/jarvisd";
 import { startMockBrain, type MockBrain } from "./harness/mockBrain";
@@ -64,6 +65,22 @@ describe("S11 onboarding against a live jarvisd", () => {
     expect(Object.keys(st.objectives).sort()).toEqual(["connections", "devices", "goals", "identity", "memory", "preferences", "proactivity", "routines", "team"]);
     expect(st.providers.length).toBeGreaterThan(0);
     expect(st.providers.every((p) => typeof p.status === "string")).toBe(true);
+  });
+
+  it("Core's Codex entry is `chatgpt` (or `codex` for an API-key account), and the app gives it a way on", async () => {
+    const st = await link().call("onboarding.get", {});
+    const codex = st.providers.find((p) => p.label === "Codex");
+    expect(codex).toBeDefined();
+    if (!codex) return;
+    expect(["chatgpt", "codex"]).toContain(codex.id);
+    expect(brainName(codex)).toBe("ChatGPT");
+    // Not signed in → the device code; not installed (or not answering) → another brain or Check again.
+    const fix = brainStatus(codex).fix;
+    if (codex.available) expect(fix).toBe("none");
+    else if (/^sign in/i.test(codex.status)) expect(fix).toBe("code");
+    else expect(["another", "recheck"]).toContain(fix);
+    // Core's raw words never reach the tile: it shows the app's plain short words.
+    expect(brainStatus(codex).short).not.toMatch(/cindro-core|provider/i);
   });
 
   it("the old answer method is refused; finish before start says not_started", async () => {

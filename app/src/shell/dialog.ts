@@ -37,15 +37,21 @@ export interface DialogOpts {
   from: RefObject<HTMLElement | null>;
   /** What takes focus first (else the first control). */
   initial?: () => HTMLElement | null;
+  /** False when what closed it put focus somewhere on purpose (S10: an Ask pick); default true. */
+  returnFocus?: () => boolean;
   onClose: () => void;
 }
 
 /** Returns the dialog's keydown handler (the Tab trap). */
-export function useDialog({ ref, from, initial, onClose }: DialogOpts): (e: KeyboardEvent) => void {
+export function useDialog({ ref, from, initial, returnFocus, onClose }: DialogOpts): (e: KeyboardEvent) => void {
   const present = useIsPresent();
   useLayer(onClose);
   const first = useRef(initial);
-  useEffect(() => { first.current = initial; });
+  const giveBack = useRef(returnFocus);
+  useEffect(() => {
+    first.current = initial;
+    giveBack.current = returnFocus;
+  });
 
   useLayoutEffect(() => {
     const el = ref.current;
@@ -62,7 +68,7 @@ export function useDialog({ ref, from, initial, onClose }: DialogOpts): (e: Keyb
       const target = opener ?? back;
       // Only when focus would otherwise be lost (it was in the dialog, or nowhere).
       const lost = document.activeElement === null || document.activeElement === document.body || el.contains(document.activeElement);
-      if (target?.isConnected && lost) target.focus();
+      if (target?.isConnected && lost && (giveBack.current?.() ?? true)) target.focus();
     };
   }, [ref, from]);
 
@@ -70,7 +76,13 @@ export function useDialog({ ref, from, initial, onClose }: DialogOpts): (e: Keyb
     if (present) return;
     const el = ref.current;
     const target = from.current;
-    if (el && target?.isConnected && el.contains(document.activeElement)) target.focus();
+    if (!el || !el.contains(document.activeElement)) return;
+    if ((giveBack.current?.() ?? true)) {
+      if (target?.isConnected) target.focus();
+    } else {
+      // Leave the closing dialog without landing on the control that opened it.
+      (document.activeElement as HTMLElement | null)?.blur();
+    }
   }, [present, ref, from]);
 
   return (e) => {
