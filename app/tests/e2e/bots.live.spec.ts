@@ -55,7 +55,7 @@ test("@live a dispatched subagent nests under its bot; a pin syncs to a second w
     brain: "api",
     model: MOCK_MODEL,
   });
-  await expect(cindro.getByRole("list", { name: "Subagents" }).getByRole("listitem")).toHaveCount(1, { timeout: 20_000 });
+  await expect(cindro.getByRole("list", { name: "Helpers" }).getByRole("listitem")).toHaveCount(1, { timeout: 20_000 });
   await expect(cindro.getByText("1 helper working")).toHaveCount(1);
 
   await cindro.hover();
@@ -90,6 +90,6 @@ test("@live a specialist's own chat at work is its row, not a helper", async ({ 
   }, { timeout: 20_000 }).toBe(true);
   await page.waitForTimeout(11_000);
   await expect(page.getByRole("heading", { name: "Other helpers" })).toHaveCount(0);
-  await expect(page.getByRole("list", { name: "Subagents" })).toHaveCount(0);
+  await expect(page.getByRole("list", { name: "Helpers" })).toHaveCount(0);
   await expect(forge.getByText(/helpers? working/)).toHaveCount(0);
 });

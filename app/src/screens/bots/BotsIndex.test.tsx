@@ -225,7 +225,7 @@ describe("Team (S03): subagents", () => {
     renderTeam(core({ detail: "detailed" }));
     const forge = await rowOf("Forge");
     await waitFor(() => { expect(within(forge).getByText("2 helpers working")).toBeInTheDocument(); });
-    const [outer, inner] = within(forge).getAllByRole("list", { name: "Subagents" });
+    const [outer, inner] = within(forge).getAllByRole("list", { name: "Helpers" });
     expect(outer).toHaveTextContent("Read the logs");
     expect(outer?.contains(inner ?? null)).toBe(true);
     expect(inner).toHaveTextContent("Grep for errors");
@@ -236,7 +236,7 @@ describe("Team (S03): subagents", () => {
     renderTeam();
     const forge = await rowOf("Forge");
     await waitFor(() => { expect(within(forge).getByText("2 helpers working")).toBeInTheDocument(); });
-    expect(within(forge).queryByRole("list", { name: "Subagents" })).toBeNull();
+    expect(within(forge).queryByRole("list", { name: "Helpers" })).toBeNull();
   });
 
   it("opens a subagent's own chat", async () => {
