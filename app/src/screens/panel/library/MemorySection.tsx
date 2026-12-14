@@ -25,6 +25,7 @@ function Reword({ m, kind, onDone }: { m: MemoryRow; kind: "edit" | "supersede";
       className={l.openCard}
       onSubmit={(e) => {
         e.preventDefault();
+        if (busy) return;
         void save(m.id, text).then((ok) => { if (ok) onDone(); });
       }}
     >
@@ -74,16 +75,20 @@ function OpenMemory({ m, botId }: { m: MemoryRow; botId: string }) {
   const [mode, setMode] = useState<Mode>("view");
   const [versions, setVersions] = useState(false);
   const flag = useMemoryFlags(botId);
-  // The switch moves under the finger; the cache follows a moment later, and both go back on a refusal.
-  const [over, setOver] = useState<{ pinned?: boolean; shared?: boolean }>({});
+  // The switch moves under the finger, and stays: on success the cache is patched to the same.
+  // A refusal drops the guess, and the cache, read back from Core, shows where it really is.
+  const [over, setOver] = useState<{ pinned?: boolean | undefined; shared?: boolean | undefined }>({});
   const pinned = over.pinned ?? m.pinned;
   const shared = over.shared ?? m.shared;
   const toggle = (f: "pinned" | "shared", on: boolean) => {
     setOver((o) => ({ ...o, [f]: on }));
-    flag(m, f, on, () => { setOver((o) => ({ ...o, [f]: !on })); });
+    void flag(m, f, on).then((ok) => {
+      if (!ok) setOver((o) => ({ ...o, [f]: undefined }));
+    });
   };
   const forget = useForgetMemory();
   const shareId = useId();
+  const pinId = useId();
   const now = useShownAt();
   if (mode === "edit" || mode === "supersede") return <Reword m={m} kind={mode} onDone={() => { setMode("view"); }} />;
   return (
@@ -92,9 +97,20 @@ function OpenMemory({ m, botId }: { m: MemoryRow; botId: string }) {
       <div className={l.actions}>
         <button type="button" className={s.small} onClick={() => { setMode("edit"); }}>{w.fixWording}</button>
         <button type="button" className={s.small} onClick={() => { setMode("supersede"); }}>{w.changed}</button>
-        <button type="button" className={s.small} aria-pressed={pinned} onClick={() => { toggle("pinned", !pinned); }}>{w.keepOnTop}</button>
         <button type="button" className={s.small} aria-expanded={versions} onClick={() => { setVersions((v) => !v); }}>{w.earlier}</button>
       </div>
+      <span className={ui.toggleRow}>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={pinned}
+          aria-labelledby={pinId}
+          className={ui.toggle}
+          data-state={pinned ? "on" : "off"}
+          onClick={() => { toggle("pinned", !pinned); }}
+        />
+        <span id={pinId} className={ui.toggleLabel}>{w.keepOnTop}</span>
+      </span>
       <span className={ui.toggleRow}>
         <button
           type="button"

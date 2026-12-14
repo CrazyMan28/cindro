@@ -240,19 +240,59 @@ describe("Memory on the bot page", () => {
     expect(c.seen("memory.revisions")).toEqual([{ id: "m1" }]);
   });
 
-  it("Keep it on top pins at once (no event comes from Core), and rolls back on a refusal", async () => {
+  it("Keep it on top is a switch that pins at once (no event comes from Core)", async () => {
     const c = core({ memories: [MEM("m1", "Likes oat milk")] });
     open(c);
     const mem = await region("Memory");
     fireEvent.click(await within(mem).findByRole("button", { name: /Likes oat milk/ }));
-    const pin = within(mem).getByRole("button", { name: "Keep it on top" });
-    expect(pin).toHaveAttribute("aria-pressed", "false");
+    const pin = within(mem).getByRole("switch", { name: "Keep it on top" });
+    expect(pin).toHaveAttribute("aria-checked", "false");
     fireEvent.click(pin);
-    expect(within(mem).getByRole("button", { name: "Keep it on top" })).toHaveAttribute("aria-pressed", "true");
+    expect(within(mem).getByRole("switch", { name: "Keep it on top" })).toHaveAttribute("aria-checked", "true");
     await waitFor(() => { expect(c.seen("memory.pin")).toEqual([{ id: "m1", pinned: true }]); });
-    c.handle("memory.pin", () => ({ error: { code: "not_found", message: "memory not found (or superseded)" } }));
-    fireEvent.click(within(mem).getByRole("button", { name: "Keep it on top" }));
-    await waitFor(() => { expect(within(mem).getByRole("button", { name: "Keep it on top" })).toHaveAttribute("aria-pressed", "true"); });
+    expect(await within(mem).findByText("On top")).toBeInTheDocument();
+  });
+
+  it("two quick refused changes end as Core has it, and say so", async () => {
+    const c = core({ memories: [MEM("m1", "Likes oat milk")] });
+    c.handle("memory.pin", () => c.defer());
+    open(c);
+    const mem = await region("Memory");
+    fireEvent.click(await within(mem).findByRole("button", { name: /Likes oat milk/ }));
+    fireEvent.click(within(mem).getByRole("switch", { name: "Keep it on top" }));
+    fireEvent.click(within(mem).getByRole("switch", { name: "Keep it on top" }));
+    await waitFor(() => { expect(c.seen("memory.pin")).toHaveLength(2); });
+    const refused = { error: { code: "not_found", message: "memory not found (or superseded)" } };
+    act(() => { c.settle("memory.pin", refused); });
+    act(() => { c.settle("memory.pin", refused); });
+    expect((await screen.findAllByText("Couldn't change that. It's back as it was."))[0]).toBeInTheDocument();
+    await waitFor(() => { expect(within(mem).getByRole("switch", { name: "Keep it on top" })).toHaveAttribute("aria-checked", "false"); });
+  });
+
+  it("It's changed sends once, however fast you press Save", async () => {
+    const c = core({ memories: [MEM("m1", "Lives in Lisbon")] });
+    c.handle("memory.supersede", () => c.defer());
+    open(c);
+    const mem = await region("Memory");
+    fireEvent.click(await within(mem).findByRole("button", { name: /Lives in Lisbon/ }));
+    fireEvent.click(within(mem).getByRole("button", { name: "It's changed" }));
+    fireEvent.change(within(mem).getByRole("textbox", { name: "What's true now" }), { target: { value: "Lives in Porto" } });
+    fireEvent.click(within(mem).getByRole("button", { name: "Save" }));
+    fireEvent.click(within(mem).getByRole("button", { name: "Save" }));
+    await waitFor(() => { expect(c.seen("memory.supersede")).toHaveLength(1); });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(c.seen("memory.supersede")).toHaveLength(1);
+  });
+
+  it("the Library search waits for a pause in typing before asking Core", async () => {
+    const c = core({ memories: [MEM("m1", "Likes oat milk")] });
+    open(c);
+    const lib = await library();
+    const box = within(lib).getByRole("searchbox", { name: "Search Forge's library" });
+    fireEvent.change(box, { target: { value: "oa" } });
+    fireEvent.change(box, { target: { value: "oat" } });
+    await waitFor(() => { expect(c.seen("memory.search").length).toBeGreaterThan(0); });
+    expect(c.seen("memory.search").map((p) => p.q)).toEqual(["oat"]);
   });
 
   it("Share with every bot is a switch (memory.share)", async () => {
@@ -582,11 +622,25 @@ describe("the chat's Memory chip (Detailed)", () => {
     const box = await screen.findByRole("dialog", { name: "Memory in this chat" });
     const used = within(box).getByRole("list", { name: "Used this turn" });
     expect(within(used).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["Likes oat milk"]);
-    expect(within(box).getByText("42% full")).toBeInTheDocument();
+    expect(await within(box).findByText("42% full")).toBeInTheDocument();
     expect(within(box).getByRole("list", { name: "Squeezed earlier" })).toHaveTextContent("Talked about builds");
     expect(within(box).getByRole("list", { name: "From this chat" })).toHaveTextContent("Fixed the CI build");
     expect(box.textContent).not.toMatch(/s_forge|skill:|mem_/);
     expect(c.seen("memory.usage").at(-1)).toEqual({ session: "s_forge" });
+  });
+
+  it("only what the chip shows on its face is read every turn; the rest when it opens", async () => {
+    const c = core({ detail: "detailed" });
+    open(c);
+    const chip = await screen.findByRole("button", { name: /^Memory/ });
+    await waitFor(() => { expect(c.seen("memory.usage").length).toBeGreaterThan(0); });
+    act(() => { c.emit("context.meter", { session_id: "s_forge", percent: 10, turn: 4 }); });
+    await waitFor(() => { expect(c.seen("memory.usage").length).toBeGreaterThan(1); });
+    expect(c.seen("memory.timeline")).toHaveLength(0);
+    expect(c.seen("memory.compactions")).toHaveLength(0);
+    fireEvent.click(chip);
+    await waitFor(() => { expect(c.seen("memory.timeline")).toHaveLength(1); });
+    expect(c.seen("memory.compactions")).toHaveLength(1);
   });
 
   it("context.meter reads what was used again", async () => {

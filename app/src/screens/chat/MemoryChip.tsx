@@ -57,8 +57,8 @@ function Inside({ used, percent, squeezes, episodes }: ChatMemory) {
 export function MemoryChip({ sid }: { sid: string | undefined }) {
   const [open, setOpen] = useState(false);
   const used = useChatMemoryUsed(sid);
-  // Read while Detailed is on, so the chip opens on what Core said, not on a blank.
-  const rest = useChatMemory(sid, true);
+  // Only what the chip shows on its face is read every turn; the rest when it opens.
+  const rest = useChatMemory(sid, open);
   const client = useQueryClient();
   const id = useId();
   const titleId = useId();

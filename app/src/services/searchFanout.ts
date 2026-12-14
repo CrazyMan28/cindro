@@ -161,7 +161,7 @@ export const coverageLine = (failed: readonly GroupKey[]): string => t.coverage(
 // ------------------------------------------------------------------ hooks
 
 /** `q`, once typing pauses (`timing.searchWait`). */
-function useSettled(q: string): string {
+export function useSettled(q: string): string {
   const [settled, setSettled] = useState(q);
   useEffect(() => {
     const id = window.setTimeout(() => { setSettled(q); }, tokens.timing.searchWait);

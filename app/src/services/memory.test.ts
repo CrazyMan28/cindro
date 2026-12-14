@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import "../protocol/contractA/methods";
 import { methodDef } from "../protocol/contractA/registry";
-import { earlierVersions, usedThisTurn } from "./memory";
+import { earlierVersions, exportName, usedThisTurn } from "./memory";
 
 /** Core's epoch is `<brain>:<generation>` (plus a boot nonce for the api brain): a string. */
 const row = (turn: number, epoch: string, id: string, text?: string, reason = "match") => ({ turn, epoch, id, reason, layer: "semantic", tokens: 1, ts: turn, ...(text ? { text } : {}) });
@@ -56,5 +56,13 @@ describe("earlierVersions", () => {
   it("orders newest first even when Core walks the chain oldest first", () => {
     const rows = [{ memory_id: "a", text: "one", at: 1, kind: "edit" }, { memory_id: "a", text: "two", at: 5, kind: "edit" }];
     expect(earlierVersions(rows).map((r) => r.text)).toEqual(["two", "one"]);
+  });
+});
+
+describe("exportName", () => {
+  it("dates the copy by the person's own calendar, not UTC's", () => {
+    // Half past midnight on New Year's Day, local time: UTC may still be on the old year.
+    expect(exportName(new Date(2026, 0, 1, 0, 30))).toBe("cindro-memories-2026-01-01.json");
+    expect(exportName(new Date(2026, 11, 31, 23, 45))).toBe("cindro-memories-2026-12-31.json");
   });
 });

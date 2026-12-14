@@ -13,6 +13,7 @@ import { qk } from "../query/keys";
 import { useCoreQuery } from "./coreQuery";
 import { useServices, useToasts } from "./services";
 import { takenBy, useArchivedSkills, useSkills } from "./skills";
+import { useSettled } from "./searchFanout";
 import { saveText } from "./vault";
 
 export interface UsageRow {
@@ -48,7 +49,9 @@ export function memoryRefusal(e: unknown): string {
 export function useMemoryRows(botId: string, query: string): { rows: MemoryRow[]; all: number; loaded: boolean } {
   const list = useCoreQuery(qk.botMemory(botId), (link) => link.call("memory.list", { owner: botId, limit: 200 }));
   const q = query.trim().toLowerCase();
-  const find = useCoreQuery(qk.memoryFind(botId, q), (link) => link.call("memory.search", { q, limit: 50 }), { when: q.length >= 2 });
+  // Core is asked once typing pauses, never on every key.
+  const settled = useSettled(q);
+  const find = useCoreQuery(qk.memoryFind(botId, settled), (link) => link.call("memory.search", { q: settled, limit: 50 }), { when: settled.length >= 2 && settled === q });
   const rows = useMemo(() => {
     const own = list.data?.memories ?? [];
     if (!q) return own;
@@ -137,26 +140,28 @@ export function useForgetMemory() {
 
 /**
  * Pin and share at once (BRIEF: safe changes are optimistic with an honest rollback). Core sends
- * no event for either, so the app's cache is the record: it is never read back over the change.
+ * no event for either, so on success the app's caches are patched; on a refusal Core's own value
+ * is read back (two quick refusals must end where Core is, not where the app guessed).
  */
 export function useMemoryFlags(botId: string) {
   const { link } = useServices();
   const client = useQueryClient();
   const { show } = useToasts();
-  const key = qk.botMemory(botId);
-  const patch = useCallback((id: string, next: Partial<MemoryRow>) => {
-    client.setQueryData<{ memories: MemoryRow[] }>(key, (d) => (d ? { ...d, memories: d.memories.map((m) => (m.id === id ? { ...m, ...next } : m)) } : d));
-  }, [client, key]);
-  const set = useCallback((m: MemoryRow, flag: "pinned" | "shared", on: boolean, undo: () => void) => {
-    if (!link) return;
-    patch(m.id, { [flag]: on });
-    const call = flag === "pinned" ? link.call("memory.pin", { id: m.id, pinned: on }) : link.call("memory.share", { id: m.id, shared: on });
-    call.catch(() => {
-      patch(m.id, { [flag]: !on });
-      undo();
+  const set = useCallback(async (m: MemoryRow, flag: "pinned" | "shared", on: boolean): Promise<boolean> => {
+    if (!link) return false;
+    try {
+      await (flag === "pinned" ? link.call("memory.pin", { id: m.id, pinned: on }) : link.call("memory.share", { id: m.id, shared: on }));
+      const patch = (rows: MemoryRow[]) => rows.map((r) => (r.id === m.id ? { ...r, [flag]: on } : r));
+      client.setQueryData<{ memories: MemoryRow[] }>(qk.botMemory(botId), (d) => (d ? { ...d, memories: patch(d.memories) } : d));
+      client.setQueriesData<{ memories: MemoryRow[] }>({ queryKey: [...qk.memoryMore(), "find"] }, (d) => (d ? { ...d, memories: patch(d.memories) } : d));
+      return true;
+    } catch {
       show(t.pinFailed);
-    });
-  }, [link, patch, show]);
+      void client.invalidateQueries({ queryKey: qk.botMemory(botId) });
+      void client.invalidateQueries({ queryKey: [...qk.memoryMore(), "find"] });
+      return false;
+    }
+  }, [link, client, botId, show]);
   return set;
 }
 
@@ -331,6 +336,12 @@ export function useMemorySettings() {
 
 export type ExportState = "idle" | "saving" | "saved" | "error";
 
+/** The copy's file name, dated by the person's own calendar (not UTC's). */
+export function exportName(d: Date): string {
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `cindro-memories-${String(d.getFullYear())}-${two(d.getMonth() + 1)}-${two(d.getDate())}.json`;
+}
+
 /** Every memory, straight from Core's answer to a file: never cached, never sent with a request id. */
 export function useMemoryExport() {
   const { link } = useServices();
@@ -340,7 +351,7 @@ export function useMemoryExport() {
     setState("saving");
     try {
       const r = await link.call("memory.export", {});
-      saveText(`cindro-memories-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(r, null, 2), "application/json");
+      saveText(exportName(new Date()), JSON.stringify(r, null, 2), "application/json");
       setState("saved");
     } catch {
       setState("error");
@@ -364,6 +375,7 @@ export function useChatMemoryUsed(sid: string | undefined): UsageRow[] {
   return useMemo(() => usedThisTurn(q.data?.usage ?? []), [q.data]);
 }
 
+/** How full the chat is, its squeezes and its episodes: read only while the chip is open. */
 export function useChatMemory(sid: string | undefined, open: boolean): Omit<ChatMemory, "used"> {
   const when = !!sid && open;
   const s = sid ?? "";
