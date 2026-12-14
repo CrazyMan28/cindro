@@ -72,6 +72,11 @@ describe("bars, slots and sheets", () => {
     expect(layout(1440, { screen: "setup" })).toMatchObject({ bar: "none", columns: [{ name: "center", width: 1440 }] });
     expect(layout(390, { screen: "setup" }).bar).toBe("none");
   });
+  it("compact: a task (the Stage) hides the bottom bar and the floating ask, keeping the strip with STOP (L01)", () => {
+    expect(layout(390, { screen: "task" })).toMatchObject({ bar: "bottom", bottomNav: false });
+    expect(layout(390, { screen: "bot" }).bottomNav).toBe(true);
+    expect(layout(1280, { screen: "task" }).bottomNav).toBe(false);
+  });
   it("bar heights: top 56, bottom 64", () => {
     expect(layout(1280, { screen: "home" }).barHeight).toBe(56);
     expect(layout(390, { screen: "home" }).barHeight).toBe(64);

@@ -25,8 +25,13 @@ export function screenFor(pathname: string): Screen {
   return "home";
 }
 
+/**
+ * The place the rendered route is: the deepest match, so the frame changes in the same commit as
+ * the page (the location moves a commit earlier). L01: the bot panel's peek and the Stage then
+ * swap at once, which a shared element (#5) needs.
+ */
 export function useScreen(): Screen {
-  return useRouterState({ select: (s) => screenFor(s.location.pathname) });
+  return useRouterState({ select: (s) => screenFor(s.matches.at(-1)?.pathname ?? s.location.pathname) });
 }
 
 const liveCount = (approvals: Record<string, Approval>, now: number) =>

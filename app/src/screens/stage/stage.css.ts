@@ -1,9 +1,10 @@
 /**
  * L01 the Stage in B+ "Paper plus": the whole window under the top bar. A quiet paper bar on top
  * (Close · face and name · where it runs · More), and the computer's picture on a dark glass
- * well with 24 px gutters. Blue means you hold the controls (live input); amber waits.
+ * well with 24 px gutters, shaped like the desktop (so the peek grows into it uniformly). Blue
+ * means you hold the controls (live input); amber waits.
  */
-import { globalStyle, style } from "@vanilla-extract/css";
+import { createVar, globalStyle, keyframes, style } from "@vanilla-extract/css";
 import { vars } from "../../design/theme.css";
 import { Z } from "../../shell/layout";
 import { app as shell } from "../../shell/shell.css";
@@ -14,11 +15,17 @@ const compact = `${shell}[data-size='compact'] &`;
 
 const focusRing = { outline: `${vars.size.focus} solid ${vars.color.focus}`, outlineOffset: vars.size.focusGap } as const;
 
+/** The desktop's width ÷ height, set inline from `agent_desktop.info` (16:9 until Core says). */
+export const ratio = createVar();
+
+export const srOnly = ui.srOnly;
+
 export const stage = style({
   position: "relative",
   display: "grid",
   gridTemplateRows: "auto 1fr auto",
   gap: vars.space.s5,
+  width: "100%",
   height: "100%",
   minHeight: 0,
   padding: `${vars.space.s5} ${vars.space.s8} ${vars.space.s7}`,
@@ -29,10 +36,10 @@ export const stage = style({
   },
 });
 
-export const bar = style({ display: "flex", alignItems: "center", gap: vars.space.s5, minWidth: 0, flexWrap: "wrap" });
+export const bar = style({ display: "flex", alignItems: "center", gap: vars.space.s5, minWidth: 0 });
 export const close = style([
   ui.button.secondary,
-  { display: "inline-flex", alignItems: "center", gap: vars.space.s2 },
+  { display: "inline-flex", alignItems: "center", gap: vars.space.s2, flexShrink: 0 },
 ]);
 export const who = style({ display: "flex", alignItems: "center", gap: vars.space.s4, minWidth: 0, flex: 1 });
 export const titles = style({ display: "flex", flexDirection: "column", minWidth: 0 });
@@ -46,23 +53,46 @@ export const title = style({
   textOverflow: "ellipsis",
   whiteSpace: "nowrap",
 });
-export const where = style({ margin: 0, color: vars.color.mut, fontSize: vars.type.small.size, lineHeight: vars.type.small.line });
-export const barButtons = style({ display: "flex", alignItems: "center", gap: vars.space.s3, flexWrap: "wrap" });
-export const quiet = style([ui.button.secondary]);
+export const where = style({
+  margin: 0,
+  color: vars.color.mut,
+  fontSize: vars.type.small.size,
+  lineHeight: vars.type.small.line,
+  whiteSpace: "nowrap",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+});
+export const barButtons = style({ display: "flex", alignItems: "center", gap: vars.space.s3, flexShrink: 0 });
+
+/** Shown but not usable now (taking, waking): it looks it, and doesn't press. */
+const notNow = {
+  '&[aria-disabled="true"]': { opacity: vars.opacity.disabled, cursor: "not-allowed", boxShadow: "none", transform: "none" },
+} as const;
+export const quiet = style([ui.button.secondary, { selectors: notNow }]);
+export const primary = style([ui.button.primary, { selectors: notNow }]);
 /** "Forge waits while you drive", in the bar while you hold the controls on another tab. */
 export const heldChip = style([ui.pillBase, { color: vars.color.blueText, background: vars.color.blueDim }]);
-export const primary = style([ui.button.primary]);
-export const more = style([
+/** More, Apps and Page: open, they read as pressed (the ink pill). */
+export const toggle = style([
   ui.button.secondary,
-  { selectors: { '&[aria-expanded="true"]': { background: vars.color.s3, color: vars.color.fg } } },
+  { selectors: { '&[aria-expanded="true"], &[aria-expanded="true"]:hover:not(:disabled)': { background: vars.color.fg, color: vars.color.inkFg } } },
 ]);
+
+/** The grid cell the well sits in: the well is as big as fits at the desktop's shape. */
+export const wellBox = style({
+  position: "relative",
+  minHeight: 0,
+  minWidth: 0,
+  display: "grid",
+  placeItems: "center",
+  containerType: "size",
+});
 
 /** The well the picture sits in: dark glass in both themes, so a desktop reads as a screen. */
 export const well = style({
   position: "relative",
-  minHeight: 0,
-  display: "grid",
-  placeItems: "center",
+  aspectRatio: ratio,
+  width: `min(100cqw, calc(100cqh * ${ratio}))`,
   borderRadius: vars.radius.card,
   background: vars.color.term,
   border: `${vars.size.hairline} solid ${vars.color.line}`,
@@ -84,39 +114,87 @@ export const picture = style({
     '&[data-driving="true"]': { cursor: "default" },
   },
 });
-export const slot = style({ position: "absolute", inset: 0, borderRadius: 0 });
+export const slot = style({ position: "absolute", inset: 0, borderRadius: 0, transition: `opacity ${vars.duration.fade} ${vars.curve.ease}` });
 globalStyle(`${slot} canvas`, {
   width: "100%",
   height: "100%",
   objectFit: "contain",
   background: "transparent",
 });
-export const zoom = style({ position: "absolute", inset: 0, transformOrigin: "50% 50%" });
+/** A stale picture under words is dimmed, so it reads as old. */
+globalStyle(`${picture}[data-dim="true"] ${slot}`, { opacity: vars.opacity.disabled });
+export const zoom = style({ position: "absolute", inset: 0, transformOrigin: "0 0" });
 
-/** What the picture says while it isn't live: centred, on the glass. */
+/** What the picture says while it isn't live: centred words on a solid glass pill. */
 export const veil = style({
   position: "absolute",
   inset: 0,
   display: "grid",
   placeItems: "center",
   alignContent: "center",
-  gap: vars.space.s3,
+  gap: vars.space.s4,
   pointerEvents: "none",
-  color: vars.color.termFg,
-  fontSize: vars.type.body.size,
   textAlign: "center",
   padding: vars.space.s7,
 });
+export const veilWords = style({
+  margin: 0,
+  padding: `${vars.space.s2} ${vars.space.s5}`,
+  borderRadius: vars.radius.pill,
+  background: vars.color.term,
+  color: vars.color.termFg,
+  fontSize: vars.type.body.size,
+  lineHeight: vars.type.body.line,
+});
+/** The live region, kept while there is nothing to say. */
+export const veilQuiet = style([ui.srOnly]);
+const breathe = keyframes({ "0%, 100%": { opacity: 1 }, "50%": { opacity: vars.opacity.track } });
+/** Still → it breathes while waiting (never a glow); still under reduced motion. */
 export const veilDot = style({
   width: vars.size.dot,
   height: vars.size.dot,
   borderRadius: vars.radius.pill,
   background: vars.color.blue,
-  boxShadow: `0 0 ${vars.space.s5} ${vars.color.blue}`,
+  animation: `${breathe} ${vars.duration.shimmer} ${vars.curve.ease} infinite`,
+  "@media": { "(prefers-reduced-motion: reduce)": { animation: "none" } },
+  selectors: { ':root[data-motion="reduced"] &': { animation: "none" } },
 });
+export const veilButton = style([ui.button.secondary, { pointerEvents: "auto" }]);
 
 export const foot = style({ display: "flex", alignItems: "center", gap: vars.space.s4, flexWrap: "wrap", minHeight: vars.size.control });
-export const status = style({ margin: 0, color: vars.color.text, fontSize: vars.type.small.size, lineHeight: vars.type.small.line });
+export const status = style({
+  margin: 0,
+  minWidth: 0,
+  fontSize: vars.type.small.size,
+  lineHeight: vars.type.small.line,
+  color: vars.color.text,
+  selectors: {
+    '&[data-tone="error"]': { color: vars.color.redText },
+    '&[data-tone="wait"]': { color: vars.color.amberText },
+    // You drive: the one live state, in a blue pill (like the Now pill).
+    '&[data-tone="yours"]': {
+      display: "inline-flex",
+      alignItems: "center",
+      minHeight: vars.size.chip,
+      padding: `0 ${vars.space.s5}`,
+      borderRadius: vars.radius.pill,
+      background: vars.color.blueDim,
+      color: vars.color.blueText,
+      fontWeight: vars.weight.medium,
+    },
+  },
+});
+const nudge = keyframes({ "0%, 100%": { transform: "translateX(0)" }, "33%": { transform: `translateX(calc(${vars.space.s1} / 2))` }, "66%": { transform: `translateX(calc(${vars.space.s1} / -2))` } });
+/** A new problem nudges once (MOTION §3.11); not under reduced motion. */
+export const statusWords = style({
+  display: "inline-block",
+  selectors: {
+    '[data-tone="error"] > &': { animation: `${nudge} ${vars.duration.tap} ${vars.curve.out}` },
+    ':root[data-motion="reduced"] [data-tone="error"] > &': { animation: "none" },
+  },
+  "@media": { "(prefers-reduced-motion: reduce)": { selectors: { '[data-tone="error"] > &': { animation: "none" } } } },
+});
+export const hint = style({ color: vars.color.mut, fontSize: vars.type.chip.size, selectors: { [compact]: { display: "none" } } });
 export const statusYours = style([status, { color: vars.color.blueText }]);
 export const statusWait = style([status, { color: vars.color.amberText }]);
 export const statusError = style([status, { color: vars.color.redText }]);
@@ -126,13 +204,11 @@ export const statusNeeds = style([status, { color: vars.color.terraText }]);
 export const inlineLink = style([ui.link, { display: "inline", minHeight: 0, fontSize: "inherit" }]);
 export const spacer = style({ flex: 1 });
 
-/** The apps drawer and the limits: small paper cards that rise over the picture's foot. */
-export const drawer = style({
+/** The apps drawer and the limits: small paper cards over the picture, rising from what opened them. */
+const card = {
   position: "absolute",
   right: vars.space.s8,
-  bottom: `calc(${vars.size.control} + ${vars.space.s9})`,
   width: `min(${vars.size.stageDrawer}, calc(100% - 2 * ${vars.space.s7}))`,
-  maxHeight: `min(${vars.size.stageDrawerMax}, 70%)`,
   display: "flex",
   flexDirection: "column",
   gap: vars.space.s4,
@@ -143,10 +219,33 @@ export const drawer = style({
   boxShadow: vars.elevation.e3.shadow,
   overflow: "auto",
   zIndex: Z.float,
-  selectors: { [compact]: { left: vars.space.s3, right: vars.space.s3, width: "auto" } },
+  outline: "none",
+} as const;
+/** Apps: above the foot, from the Apps button (bottom right). */
+export const drawer = style({
+  ...card,
+  bottom: `calc(${vars.space.s7} + ${vars.size.control} + ${vars.space.s4})`,
+  maxHeight: `min(${vars.size.stageDrawerMax}, calc(100% - 2 * (${vars.size.control} + ${vars.space.s7})))`,
+  transformOrigin: "bottom right",
+  selectors: {
+    [compact]: { left: vars.space.s3, right: vars.space.s3, width: "auto", bottom: `calc(${vars.space.s5} + ${vars.size.control} + ${vars.space.s3})` },
+  },
 });
+/** The limits: under the bar, from More (top right). */
+export const limits = style({
+  ...card,
+  top: `calc(${vars.space.s5} + ${vars.size.control} + ${vars.space.s4})`,
+  maxHeight: `min(${vars.size.stageDrawerMax}, calc(100% - 2 * (${vars.size.control} + ${vars.space.s7})))`,
+  transformOrigin: "top right",
+  selectors: {
+    [compact]: { left: vars.space.s3, right: vars.space.s3, width: "auto", top: `calc(${vars.space.s3} + ${vars.size.control} + ${vars.space.s3})` },
+  },
+});
+/** Segments a finger can hit on a phone. */
+globalStyle(`${shell}[data-size='compact'] ${limits} [role='radio']`, { minHeight: vars.size.control });
 export const drawerTitle = style({ margin: 0, color: vars.color.fg, fontFamily: vars.font.serif, fontSize: vars.type.title.size, lineHeight: vars.type.title.line });
 export const drawerLede = style({ margin: 0, color: vars.color.mut, fontSize: vars.type.small.size, lineHeight: vars.type.small.line });
+export const drawerProblem = style({ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: vars.space.s3 });
 export const appList = style({ margin: 0, padding: 0, listStyle: "none", display: "flex", flexDirection: "column", gap: vars.space.s1 });
 export const app = style({
   display: "flex",
@@ -175,21 +274,34 @@ export const fieldset = style({ margin: 0, padding: 0, border: "none", display: 
 export const choice = style({ display: "flex", flexDirection: "column", gap: vars.space.s2 });
 export const choiceName = style({ margin: 0, color: vars.color.text, fontSize: vars.type.small.size, fontWeight: vars.weight.medium });
 
-/** The peek on the bot's panel: the thumbnail on the glass, its state, and Open. */
+/** The peek on the bot's panel: the thumbnail on the glass (the desktop's shape), its state, and Open. */
 export const peek = style({
   position: "relative",
   margin: 0,
   width: "100%",
   maxWidth: vars.size.computerThumb,
-  aspectRatio: "16 / 10",
+  aspectRatio: ratio,
+  flexShrink: 0,
   borderRadius: vars.radius.card,
   overflow: "hidden",
   background: vars.color.term,
   border: `${vars.size.hairline} solid ${vars.color.line}`,
+  transition: `box-shadow ${vars.duration.tap} ${vars.curve.out}, transform ${vars.duration.tap} ${vars.curve.out}`,
   selectors: {
     '&[data-state="working"]': { borderColor: vars.color.blueDim },
+    // Hover lifts a card (MOTION §4).
+    "&:hover": { boxShadow: vars.elevation.e2.shadow },
   },
 });
+/** An empty screen's outline (asleep, or before the first frame): a window and a taskbar. */
+export const peekEmpty = style({ position: "absolute", inset: 0, opacity: vars.opacity.track });
+export const peekEmptyWindow = style({
+  position: "absolute",
+  inset: `${vars.space.s5} ${vars.space.s7} calc(${vars.space.s7} + ${vars.space.s5})`,
+  borderRadius: vars.radius.r2,
+  border: `${vars.size.hairline} solid ${vars.color.termDim}`,
+});
+export const peekEmptyBar = style({ position: "absolute", left: 0, right: 0, bottom: 0, height: vars.space.s5, background: vars.color.termDim });
 export const peekSlot = style({ position: "absolute", inset: 0 });
 globalStyle(`${peekSlot} canvas`, { width: "100%", height: "100%", objectFit: "cover" });
 export const peekOpen = style({
@@ -199,11 +311,11 @@ export const peekOpen = style({
   flexDirection: "column",
   justifyContent: "flex-end",
   alignItems: "flex-start",
-  gap: vars.space.s1,
   padding: vars.space.s5,
   border: "none",
   borderRadius: "inherit",
-  background: `linear-gradient(to top, ${vars.color.term}, transparent 60%)`,
+  // Solid glass under the words, so they read over a bright window.
+  background: `linear-gradient(to top, ${vars.color.term}, ${vars.color.term} 30%, transparent 70%)`,
   color: vars.color.termFg,
   textAlign: "left",
   font: "inherit",
@@ -211,11 +323,25 @@ export const peekOpen = style({
   cursor: "pointer",
   selectors: {
     "&:focus-visible": { ...focusRing, outlineOffset: `calc(-1 * ${vars.size.focus})` },
-    "&:hover": { background: `linear-gradient(to top, ${vars.color.term}, transparent 80%)` },
   },
 });
+export const peekWords = style({ display: "flex", flexDirection: "column", gap: vars.space.s1 });
 export const peekState = style({ margin: 0, fontWeight: vars.weight.semibold, color: vars.color.termFg });
 export const peekHint = style({ margin: 0, color: vars.color.termDim });
+const reveal = keyframes({ from: { opacity: 0 }, to: { opacity: 1 } });
+/** The "opens big" mark: shown on hover or focus, always on touch. */
+export const peekGlyph = style({
+  position: "absolute",
+  top: vars.space.s4,
+  right: vars.space.s4,
+  color: vars.color.termFg,
+  opacity: 0,
+  selectors: {
+    [`${peekOpen}:hover &, ${peekOpen}:focus-visible &`]: { opacity: 1, animation: `${reveal} ${vars.duration.fade} ${vars.curve.ease}` },
+  },
+  "@media": { "(hover: none)": { opacity: 1 } },
+});
+
 
 // ── L02 tabs: Computer · Code · Browser ──────────────────────────────────────────────
 
@@ -374,6 +500,20 @@ export const tellBox = style({
 // ── L02 Browser ───────────────────────────────────────────────────────────────────────
 
 export const browser = style({ ...fill, gridTemplateRows: "auto auto 1fr auto", gap: vars.space.s3 });
+/** The browser's page on the same dark glass as the computer's well; it fills its row (a page has no fixed shape). */
+export const browserWell = style({
+  position: "relative",
+  minHeight: 0,
+  minWidth: 0,
+  borderRadius: vars.radius.card,
+  background: vars.color.term,
+  border: `${vars.size.hairline} solid ${vars.color.line}`,
+  boxShadow: vars.elevation.e2.shadow,
+  overflow: "hidden",
+  selectors: {
+    '&[data-driving="true"]': { borderColor: vars.color.blue, boxShadow: `0 0 0 ${vars.size.hairline} ${vars.color.blue}, ${vars.elevation.e3.shadow}` },
+  },
+});
 export const browserTabs = style({ display: "flex", alignItems: "center", gap: vars.space.s2, minWidth: 0 });
 export const tabStrip = style({ display: "flex", gap: vars.space.s1, overflowX: "auto", minWidth: 0 });
 export const browserTab = style({

@@ -177,7 +177,8 @@ describe("the head and tabs", () => {
     open();
     const p = await panel();
     expect(within(p).getByText("Fixes builds")).toBeInTheDocument();
-    expect(within(p).getByRole("img", { name: /^Forge, / })).toBeInTheDocument();
+    // The face (the peek's canvas, "Forge's screen", is an image too).
+    expect(within(p).getByRole("img", { name: /^Forge,/ })).toBeInTheDocument();
   });
 
   it("Pin pins the bot at once (ui.prefs pins)", async () => {

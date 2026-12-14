@@ -145,7 +145,7 @@ function Session({ job }: { job: Job }) {
       {offline && <p className={s.statusWait} role="status">{t.offline}</p>}
       <m.div className={s.termWell} layoutId={`tail:${job.id}`} transition={reduced(motion.big, reducedMotion)}>
         {steps === undefined ? (
-          <p className={s.veil}>{t.loading}</p>
+          <div className={s.veil}><p className={s.veilWords}>{t.loading}</p></div>
         ) : (
           <TermBoundary fallback={plain}>
             <Suspense fallback={plain}>
@@ -153,7 +153,7 @@ function Session({ job }: { job: Job }) {
             </Suspense>
           </TermBoundary>
         )}
-        {steps !== undefined && rows.length === 0 && <p className={s.veil}>{t.noOutput}</p>}
+        {steps !== undefined && rows.length === 0 && <div className={s.veil}><p className={s.veilWords}>{t.noOutput}</p></div>}
       </m.div>
       {permission && <Ask key={str(permission.summary)} id={job.id} agent={agent} summary={oneLine(str(permission.summary))} />}
       {active ? (

@@ -233,7 +233,7 @@ export function useScout(machine: string): { start: () => void; state: ScoutStat
   const running = !last || last.state === "running";
   const q = useCoreQuery(qk.scout(machine), async (link) => outpostAnswer(await link.call("proxmox.scout_status", { machine })).scout, {
     when: started,
-    refetchInterval: started && running ? SCOUT_EVERY_MS : undefined,
+    ...(started && running ? { refetchInterval: SCOUT_EVERY_MS } : {}),
   });
   const start = useCallback(() => {
     void call.run("proxmox.scout", { machine }).then((r) => {

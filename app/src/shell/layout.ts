@@ -26,6 +26,11 @@ export interface Layout {
   columns: Column[];
   /** The centre's readable content width. */
   contentMax: number;
+  /**
+   * Compact only: the bottom bar and the floating ask show. A task (the Stage) is full screen, so
+   * they make room for it (the strip with STOP stays).
+   */
+  bottomNav: boolean;
 }
 
 export const BREAKPOINTS = { medium: 600, expanded: 1024, large: 1440 } as const;
@@ -59,7 +64,8 @@ export function layout(width: number, opts: { screen: Screen; sideOpen?: boolean
   const { screen, sideOpen = true } = opts;
   const bar = screen === "setup" ? "none" : cls === "compact" ? "bottom" : "top";
   const barHeight = bar === "none" ? 0 : bar === "top" ? SIZES.topBar : SIZES.bottomBar;
-  const base = { cls, bar, barHeight, contentMax: tokens.size.page } as const;
+  const bottomNav = bar === "bottom" && screen !== "task";
+  const base = { cls, bar, barHeight, contentMax: tokens.size.page, bottomNav } as const;
   const whole: Column[] = [{ name: "center", width }];
 
   if (!HAS_SIDE.has(screen)) return { ...base, side: "none", columns: whole };

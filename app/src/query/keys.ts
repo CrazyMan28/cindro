@@ -133,6 +133,9 @@ export const qk = {
   stage: () => ["stage"] as const,
   stageInfo: (botId: string) => ["stage", "info", botId] as const,
   takeover: (botId: string) => ["stage", "takeover", botId] as const,
+  /** Every bot's: what desktop.changed reads again (not the apps or the limits). */
+  stageInfos: () => ["stage", "info"] as const,
+  takeovers: () => ["stage", "takeover"] as const,
   desktopApps: (botId: string) => ["stage", "apps", botId] as const,
   desktopBudget: () => ["stage", "budget"] as const,
   /** L02 a bot's chat's jobs (`jobs.list {session_id}`), and its browser's tabs. */

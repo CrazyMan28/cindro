@@ -3,11 +3,13 @@
  * /team/$botId/task/$kind. A quiet bar (Close, the bot's face and name, where its computer runs,
  * the Computer · Code · Browser tabs, More with the computer's limits) over the view. The Stage
  * holds the controls, so they stay yours while you switch tabs and are handed back when it closes.
- * Esc closes it unless you hold the controls on the Computer tab (then Esc goes to the computer);
- * Esc in a box with words in it only leaves the box (the words stay), so a second Esc closes.
+ * Close (or Esc) goes back where you came from, or to the bot's page when the Stage was opened from
+ * a link. Esc closes More first, even while you drive; Esc on the Computer tab while you hold the
+ * controls goes to the computer; Esc in a box with words in it only leaves the box (the words
+ * stay), so a second Esc closes.
  */
-import { useNavigate } from "@tanstack/react-router";
-import { motion as m } from "motion/react";
+import { useNavigate, useRouter } from "@tanstack/react-router";
+import { AnimatePresence, motion as m } from "motion/react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { stageWords as t } from "../../copy/strings";
 import { motion, reduced } from "../../design/motion";
@@ -27,30 +29,42 @@ import * as s from "./stage.css";
 export type StageKind = "computer" | "code" | "browser";
 const KINDS: readonly StageKind[] = ["computer", "code", "browser"];
 
-export function Stage({ botId, kind }: { botId: string; kind: StageKind }) {
+export function Stage({ botId, kind = "computer" }: { botId: string; kind?: StageKind }) {
   const navigate = useNavigate();
+  const router = useRouter();
   const row = useBotsById().get(botId);
   const name = useBotName()(botId);
-  const info = useDeskInfo(botId).data;
   const role = useLinkRole();
-  const takeover = useTakeover(botId, role).data;
+  const info = useDeskInfo(botId, role).data;
+  const takeoverQuery = useTakeover(botId, role);
+  const takeover = takeoverQuery.data;
   const held = takeover?.held_by_you === true;
   const controls = useControls(botId, held);
   const waiting = useCodeWaiting(botId);
   const [more, setMore] = useState(false);
+  const [apps, setApps] = useState(false);
   const reducedMotion = useReducedMotion();
   const box = useRef<HTMLElement>(null);
+  const moreButton = useRef<HTMLButtonElement>(null);
+  const handBack = useRef<HTMLButtonElement | null>(null);
   useViewingLease(botId, kind === "computer");
   useEffect(() => {
-    box.current?.focus();
+    // The Stage takes the focus for its keys, unless the picture already has it (you drive).
+    const el = box.current;
+    if (el && !el.contains(document.activeElement)) el.focus();
   }, []);
   const close = () => {
-    void navigate({ to: "/team/$botId", params: { botId } });
+    if (router.history.canGoBack()) router.history.back();
+    else void navigate({ to: "/team/$botId", params: { botId } });
+  };
+  const closeMore = (focus: boolean) => {
+    setMore(false);
+    if (focus) moreButton.current?.focus();
   };
   const show = (k: StageKind) => {
     if (k === kind) return;
     setMore(false);
-    void navigate({ to: "/team/$botId/task/$kind", params: { botId, kind: k } });
+    void navigate({ to: "/team/$botId/task/$kind", params: { botId, kind: k }, replace: true });
   };
   const onTabKey = (e: KeyboardEvent<HTMLButtonElement>) => {
     const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
@@ -72,15 +86,20 @@ export function Stage({ botId, kind }: { botId: string; kind: StageKind }) {
       animate={{ opacity: 1 }}
       transition={reduced(motion.fade, reducedMotion)}
       onKeyDown={(e) => {
-        if (e.key !== "Escape" || (held && kind === "computer") || e.defaultPrevented) return;
+        if (e.key !== "Escape" || e.defaultPrevented) return;
+        if (more) {
+          e.preventDefault();
+          closeMore(true);
+          return;
+        }
+        if (held && kind === "computer") return;
         e.preventDefault();
         const field = e.target;
         if ((field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) && field.value !== "") {
           box.current?.focus();
           return;
         }
-        if (more) setMore(false);
-        else close();
+        close();
       }}
     >
       <header className={s.bar}>
@@ -117,7 +136,7 @@ export function Stage({ botId, kind }: { botId: string; kind: StageKind }) {
         </div>
         {kind === "computer" && (
           <div className={s.barButtons}>
-            <button type="button" className={s.more} aria-expanded={more} onClick={() => { setMore((o) => !o); }}>
+            <button ref={moreButton} type="button" className={s.toggle} aria-expanded={more} onClick={() => { setMore((o) => !o); }}>
               {t.more}
             </button>
           </div>
@@ -129,10 +148,23 @@ export function Stage({ botId, kind }: { botId: string; kind: StageKind }) {
           </div>
         )}
       </header>
-      {kind === "computer" && <ComputerView botId={botId} name={name} info={info} takeover={takeover} role={role} controls={controls} />}
+      {kind === "computer" && (
+        <ComputerView
+          botId={botId}
+          name={name}
+          info={info}
+          takeover={takeover}
+          takeoverError={takeoverQuery.error}
+          role={role}
+          apps={apps}
+          onApps={setApps}
+          handBackRef={handBack}
+          ctl={controls}
+        />
+      )}
       {kind === "code" && <CodeView botId={botId} name={name} />}
       {kind === "browser" && <BrowserView botId={botId} name={name} takeover={takeover} controls={controls} />}
-      {more && kind === "computer" && <ComputerLimits />}
+      <AnimatePresence>{more && kind === "computer" && <ComputerLimits key="limits" opener={moreButton} onClose={() => { closeMore(false); }} />}</AnimatePresence>
     </m.section>
   );
 }

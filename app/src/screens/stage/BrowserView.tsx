@@ -150,15 +150,15 @@ export function BrowserView({ botId, name, takeover, controls }: { botId: string
             go();
           }}
         />
-        <button type="button" className={s.more} aria-expanded={pageOpen} aria-disabled={!held} onClick={act(() => { setPageOpen((o) => !o); })}>
+        <button type="button" className={s.toggle} aria-expanded={pageOpen} aria-disabled={!held} onClick={act(() => { setPageOpen((o) => !o); })}>
           {t.page}
         </button>
       </div>
-      <m.div ref={well} layoutId={`browser:${botId}`} className={s.well} data-driving={held} transition={reduced(motion.card, reducedMotion)}>
+      <m.div ref={well} layoutId={`browser:${botId}`} className={s.browserWell} data-driving={held} transition={reduced(motion.card, reducedMotion)}>
         {data?.src ? (
           <img className={s.browserPicture} src={data.src} alt={t.picture(name)} draggable={false} />
         ) : (
-          !problem && <p className={s.veil}>{t.loading(name)}</p>
+          !problem && <div className={s.veil}><p className={s.veilWords}>{t.loading(name)}</p></div>
         )}
         {pageOpen && held && (
           <PageDrawer

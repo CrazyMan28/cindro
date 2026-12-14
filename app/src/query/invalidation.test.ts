@@ -22,6 +22,8 @@ describe("event → query keys", () => {
     ["workspace.roots.changed", [qk.workspace()]],
     ["ui.manifest.changed", [qk.manifest(), qk.commands()]],
     ["tui.layout.changed", [qk.tuiLayout()]],
+    // L01: where a computer runs and who holds its controls; never its apps or the limits.
+    ["desktop.changed", [qk.desktop(), qk.stageInfos(), qk.takeovers()]],
   ] as const)("%s", (event, keys) => {
     expect(invalidationFor(event)).toEqual(keys);
   });
