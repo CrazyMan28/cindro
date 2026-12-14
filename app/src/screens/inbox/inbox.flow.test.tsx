@@ -705,6 +705,84 @@ describe("threads reply to who wrote, show who said what, and the team's own thr
   });
 });
 
+describe("Captures say what happened to each file (S09 fixes)", () => {
+  const pickCaptures = async () => {
+    fireEvent.click(within(await within(main()).findByRole("group", { name: "Filter" })).getByRole("button", { name: "Captures" }));
+    return within(main()).findByRole("region", { name: "Captures" });
+  };
+  const addFile = (drop: HTMLElement, f: File) => { fireEvent.change(within(drop).getByLabelText("Add a capture"), { target: { files: [f] } }); };
+
+  it("a send Core refuses says so with Core's words, Retry and Discard, never Waiting", async () => {
+    const c = core();
+    c.handle("session.send", () => ({ error: { code: "bad_request", message: "That message is too large." } }));
+    const { link } = await open("/inbox/messages", c);
+    const drop = await pickCaptures();
+    addFile(drop, new File(["hello"], "refused.txt", { type: "text/plain" }));
+    fireEvent.click(await within(drop).findByRole("button", { name: "Send to Forge" }));
+    const row = (await within(drop).findByText("refused.txt")).closest("li") as HTMLElement;
+    expect(await within(row).findByText("Didn't send: That message is too large.")).toBeInTheDocument();
+    expect(within(row).queryByText("Waiting")).toBeNull();
+    expect(await screen.findByText("That message is too large.")).toBeInTheDocument();
+    const retry = vi.spyOn(link, "retrySend");
+    fireEvent.click(within(row).getByRole("button", { name: "Retry" }));
+    await waitFor(() => { expect(retry).toHaveBeenCalledTimes(1); });
+    fireEvent.click(await within(row).findByRole("button", { name: "Discard" }));
+    await waitFor(() => { expect(within(row).queryByText(/Didn't send/)).toBeNull(); });
+    expect(within(row).getByRole("button", { name: "Send to Forge" })).toBeInTheDocument();
+  });
+
+  it("a file of a kind it can't send says so in its own words", async () => {
+    await open("/inbox/messages");
+    const drop = await pickCaptures();
+    addFile(drop, new File(["%PDF"], "report.pdf", { type: "application/pdf" }));
+    expect(await screen.findByText("Only pictures and text files can be sent from here for now.")).toBeInTheDocument();
+  });
+
+  it("Archive has Undo, which brings the capture back with its bytes", async () => {
+    await open("/inbox/messages");
+    const drop = await pickCaptures();
+    addFile(drop, new File(["hello"], "keep.txt", { type: "text/plain" }));
+    const row = (await within(drop).findByText("keep.txt")).closest("li") as HTMLElement;
+    fireEvent.click(within(row).getByRole("button", { name: "Archive" }));
+    await waitFor(() => { expect(within(main()).queryByText("keep.txt")).toBeNull(); });
+    fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+    const back = (await within(main()).findByText("keep.txt")).closest("li") as HTMLElement;
+    expect(within(back).getByRole("button", { name: "Send to Forge" })).toBeInTheDocument();
+  });
+
+  it("captures show under All too, with how they came in", async () => {
+    await open("/inbox/messages");
+    const drop = await pickCaptures();
+    addFile(drop, new File(["hello"], "everywhere.txt", { type: "text/plain" }));
+    await within(drop).findByText("everywhere.txt");
+    fireEvent.click(within(within(main()).getByRole("group", { name: "Filter" })).getByRole("button", { name: "All" }));
+    const row = (await within(main()).findByText("everywhere.txt")).closest("li") as HTMLElement;
+    expect(row).toHaveTextContent("You · Capture · Added");
+  });
+
+  it("a sent capture shows what its chat is doing about it", async () => {
+    const c = core();
+    c.handle("session.send", () => ({ accepted: true, seq: 1 }));
+    await open("/inbox/messages", c);
+    const drop = await pickCaptures();
+    addFile(drop, new File(["hello"], "receipt2.txt", { type: "text/plain" }));
+    fireEvent.click(await within(drop).findByRole("button", { name: "Send to Forge" }));
+    const row = (await within(drop).findByText("receipt2.txt")).closest("li") as HTMLElement;
+    act(() => { c.emit("job.changed", { id: "j1", session_id: "s_forge", state: "running", title: "Filing the receipt" }); });
+    expect(await within(row).findByText("Working on it: Filing the receipt")).toBeInTheDocument();
+  });
+
+  it("a file dropped anywhere on the Inbox becomes a capture", async () => {
+    const { history } = await open("/inbox/updates");
+    await within(main()).findByRole("heading", { name: "Nothing new" });
+    const page = within(main()).getByRole("navigation", { name: "Inbox" }).parentElement as HTMLElement;
+    fireEvent.drop(page, { dataTransfer: { files: [new File(["hello"], "dropped.txt", { type: "text/plain" })] } });
+    await waitFor(() => { expect(history.location.pathname).toBe("/inbox/messages"); });
+    const row = (await within(main()).findByText("dropped.txt")).closest("li") as HTMLElement;
+    expect(row).toHaveTextContent("You · Capture · Dropped");
+  });
+});
+
 describe("deep link (#10)", () => {
   it("a question's card in its chat is marked when the chat opens with ?row=", async () => {
     await open("/team/scout?row=question:q_1", core({ questions: [QUESTION] }));
