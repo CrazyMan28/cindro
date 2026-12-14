@@ -790,7 +790,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Live test: e2e `@live`: change Detail on client A → client B updates; create and rename a voice clone (when a voice provider is configured; otherwise assert the honest "Set up voice" card).
 - DoD: every row has its chat card counterpart.
 - Build notes (2026-12-14). Sources: `daemon/src/ControlServerUi.cpp` (ui.prefs), `ControlServerModes.cpp` and `core/src/Modes.cpp` (mode.*), `ControlServer.cpp` (`voice.*`, `settings.get/set`), and `ControlServerOnboarding.cpp` (card kinds). BRIEF §3 puts in You: name, voice, theme, quiet hours, notifications.
-  - **The You panel** (`screens/settings/you/YouPanel.tsx`) replaces S12's ask rows for the rows P01 owns. Each section carries `data-row`, so a search hit still focuses it. The rows other units own stay ask rows: Brain (P05), Team (P02), memories (P03), briefing and Routines (P08).
+  - **The You panel** (`screens/settings/you/YouPanel.tsx`) replaces S12's ask rows for the rows P01 owns. Each section carries `data-row`, so a search hit still focuses it. Brain, Team, Morning briefing and Routines belong to P02: they open Cindro's How it works tab on that part (Team opens the team page). Things to remember and Look over memories stay ask rows until P08's memory library.
   - **Names** (card `identity`): "Your name" (`user_name`) and "My name" (`assistant_name`), saved with `settings.set {patch}` on Enter or blur. Each shows "Saved", or Core's words when Core says no.
   - **Look** (no card: Core has no look card, and only a person may call `ui.prefs.set`): Theme (Dark · Light · System), Detail (Simple · Detailed) and Motion (Full · Reduced). Each is a segmented radio group on `ui.prefs.set`, applied optimistically and rolled back on error.
     - `shell/PrefsSync.tsx` applies Core's `theme` and `motion` to `<html>` (`data-theme`, `data-motion`).
@@ -859,22 +859,32 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
     - Contract: 16 files, 66 passed.
     - Live: 21 passed, 1 failed. The failure is the known S05 `chat.live` "queued, then delivered". `you.live` (2) and `settings.live` pass.
 
-**P02 Settings › Bots**
-- Features: P.bot-studio, P.per-bot-models, A.models-signin (profiles), A.schedules-checkins, M.workflows, A.proactive (Chief of staff), A.jobs-workers (Queue board), A.bots-team (Teammates, custom agents, architecture, stage), C.tasks-queue-schedules, C.team-proactive-modes-connectors, C.models-auth-usage (profiles).
-- Files: `src/screens/settings/bots/*`.
+**P02 Bot panel › How it works**
+- Features: P.bot-studio (look and voice), P.per-bot-models (Chat/Work/Phone, Use default, Test; fallback shown, not edited), A.models-signin (profiles), A.schedules-checkins (Routines), M.workflows (schedule rows, report thread, Copy secret), A.proactive (Chief of staff), A.bots-team (identity, voice, stage, architecture, archive), C.tasks-queue-schedules (schedules), C.team-proactive-modes-connectors (bots and proactive), C.models-auth-usage (profiles).
+- Files: `src/screens/panel/howitworks/*`, `src/services/howitworks.ts`, `src/protocol/contractA/methods/howitworks.ts`; shared: `src/shell/Toaster.tsx`, `src/ui/Segmented.tsx`, the S12 rows (`src/screens/settings/{registry.ts,PanelFrame.tsx}`, `useOpenRow` in `src/services/settings.ts`) and `PanelTabs` (`src/screens/panel/BotPanel.tsx`).
 - Deps: S12 F03.
+- **Not in P02, with owners** (each is in that unit's Features and Tests first):
+  - the Queue board (`task.*`, `queue.*`, `fleet.route`; A.jobs-workers, C.tasks-queue-schedules) → L02;
+  - Teammates (`team.links.set/list`; A.bots-team) → P06;
+  - custom agents (`agents.list/get/create/remove`; A.bots-team, C.memory-skills-agents-notes) → P08;
+  - check-ins: create, edit, remove (`checkin.*`; A.schedules-checkins) → A03, where check-ins arrive as routed notifications;
+  - objectives with progress (handed to P02 by S08; card kinds `objective`, `progress`) → L04;
+  - editing a Brain's fallback chain (P.per-bot-models; P02 shows it and keeps it on every save) → P07;
+  - the bot's laptop folder (`workspace.folder.get/set`; P.bot-studio) → P05;
+  - a link routine's link (`/workflows/webhook/<id>`): Core does not report the engine's address, a Core gap in FEATURES; until then making and sharing a link stays a chat ask (`workflow_create`).
 - Tests first: Bot Studio live preview of every state; Chat/Work/Phone tabs with "Use default"; `profile.test` result event; Routines (cron or natural language, time zones, enable, run now, webhook URL shown once on host); the Chief of staff panel (rules, quiet hours, VIPs, open loops, standing orders approved with exact text and re-approval on edit); the stage raise needing approval.
 - Live test: e2e `@live`: `profile.set` for the Work role → `profile.changed`; create a Routine → Coming up shows it.
 - DoD: biometric-tier calls go through TierGate on phone builds (FakeLink test with the phone role).
 - Build notes (2026-12-14). Sources: a read of the daemon handlers (`ControlServerIntel.cpp` profile.*, `core/src/Intelligence.cpp`, `ControlServerTeam.cpp` bots.*, `ControlServerJobs.cpp` bots.architecture.*, `ControlServer.cpp` + `core/src/Scheduler.cpp` schedule.*, `ControlServerProactive.cpp` + `ControlServerChief.cpp` + `core/src/ProactiveLedger.cpp` proactive.*, `DeviceServer.cpp` tiers), and the P01 plan review (too many open controls; no More fold; no Undo).
-  - **Where it lives.** BRIEF §2 rule 2: everything about a bot is on its page. P02 is a fourth tab, **How it works**, on S08's bot panel (side slot and sheet), not a list in the Cindro sheet. The S12 rows Brain, Team and Routines point there. About ten things to touch when it opens; the rest sits behind one **More** per section (BRIEF §4, the P01 review's B1).
+  - **Where it lives.** BRIEF §2 rule 2: everything about a bot is on its page. P02 is a fourth tab, **How it works**, on S08's bot panel (side slot and sheet), not a list in the Cindro sheet. The S12 rows Brain, Routines and Morning briefing open Cindro's page on this tab with that part focused (`?row=setup:<part>`); Team opens the team page. About ten things to touch when it opens (Cindro's page with four routines is tested); each part shows one line and one opener, a row has one visible action and a ⋯ menu, and More is a quiet fold at the end, not a card (BRIEF §4, the P01 review's B1).
   - **Look (Bot Studio, card `bot_update`).** Shown: the live face, name and one line. **Change look** unfolds the studio: name (≤ 40), shape (blob · circle · drop · star · flower · cloud · clover, the onboarding set; the RPC itself checks nothing), colour (the face palette swatches), personality (≤ 240), and a **See it** strip that plays the face through every state (idle, listening, thinking, working, talking, happy, surprised, approval, blocked, sleeping) without saving. Save → `bots.identity.set {id, identity}`; a 6 s Undo toast puts the old identity back. Voice: a "Speaks with" select from P01's voice list → `bots.voice.set {id, voice_id}` ("" = Same as Cindro).
-  - **Brain.** Core has one per-bot Brain key, `agent:<id>`; Work (`worker.default`) and Phone (`phone`) are shared by every bot. So: the line shows what this bot thinks with (`bots.panel.voice_brain`: provider, model, source), and **Change** unfolds the tabs **Chat · Work · Phone**. Chat edits `agent:<id>`; Work and Phone edit the shared keys and say "Shared by every bot". Each tab: Service (Core's providers), Model, Effort (only the provider's efforts), Save → `profile.set {profile}`; **Use default** → `profile.remove`; **Test** → `profile.test {provider, model}` → `{state:"testing"}`, then `profile.test.result {ok, detail}` shows Core's words. `unsupported` shows Core's reason with **Use anyway** (`force:true`). A held change (`needs_approval`) shows "Waiting for your OK", never optimistic. Per-bot Work and Phone keys are a Core gap (owner: E1 Per-bot Chat/Work/Phone models), written in FEATURES' Core gaps.
+  - **Brain.** Core has one per-bot Brain key, `agent:<id>`; Work (`worker.default`) and Phone (`phone`) are shared by every bot. So: the line shows what this bot thinks with (`bots.panel.voice_brain`: provider, model, source), and **Change** unfolds the tabs **Chat · Work · Phone**. Chat edits `agent:<id>`; Work and Phone edit the shared keys and say "Shared by every bot". Each tab: Service (Core's providers), Model, Effort (only the provider's efforts), Save → `profile.set {profile}`; **Use default** → `profile.remove`; **Test** → `profile.test {provider, model}` → `{state:"testing"}`, then `profile.test.result {ok, detail}` shows Core's words. `unsupported` shows Core's reason with **Use anyway** (`force:true`). A held change (`needs_approval`) shows "Waiting for your OK", never optimistic. Per-bot Work and Phone keys are a Core gap (FEATURES Core gaps: per-bot `worker.<id>`/`phone.<id>` keys; owner: a Core PR tracked there, which V01 waits on). Save sends the whole kept profile plus the edit, so the fallback chain, limits, sign-in binding and `chat_only` survive; Undo puts the old profile back (or removes the new one). Model offers `model.list`'s models for the service and still takes any words. `profile.list` carries every role, so `profile.get` isn't needed; `profile.propose` is the chat path (S11's `model` card).
   - **On its own (stage).** "What {name} may do alone": Just watch (`observe`) · Ask first (`supervised`) · Same as the team (`inherit`). Lowering applies (`bots.stage.set`, then `bots.changed`); raising returns `{state:"needs_approval", approval_id}` and shows "Waiting for your OK" until `bots.changed`; never optimistic. Core's host-security hold (`needs_approval:true`) reads the same.
   - **Routines (card none; Core has no routine card).** This bot's routines from `schedule.list` (`bot_id` = this bot; Cindro's page also lists rows with no bot), skipping the built-in briefing, recap, prep and check-in rows (Chief of staff owns those times). Each row: name, `next_run_display` ("Not scheduled" at 0), an on/off switch (`schedule.set_enabled`), Run now (`schedule.run_now`; `ok:false` says "Paused by STOP" when Core refuses), and under More: Edit (`schedule.update`), Remove. Remove gives Undo by creating it again; a link routine can't come back the same, so it asks "This will: delete … and its link stops working".
-    - **Add a routine** (Cindro's page only: `schedule.create` can't set `bot_id`, a Core gap, owner Core follow-up; a specialist's page says "Tell {name} in chat"): name, when (Every day at · Weekdays at · Every N minutes · Once at, or under More the exact words Core reads: cron, `every 2h`, `in 30m`), time zone (`Intl` zones, default this device's), what to do. Core's `schedule_error` text shows under the field.
+    - **Add a routine** (Cindro's page only: `schedule.create` can't set `bot_id`, a Core gap in FEATURES, owner a Core PR tracked there; a specialist's page has **Tell {name}**, which puts "Every weekday at 9, do this: " in its chat): name, when (Every day at · Weekdays at · Every N minutes · Once at, or under More the exact words Core reads: cron, `every 2h`, `in 30m`), time zone (`Intl` zones, default this device's), what to do. Core's `schedule_error` text shows under the field.
     - **Link routines** (`cron` "webhook"): "Runs when its link is called". On the host only, **Copy secret** calls `schedule.webhook_token` and writes the token straight to the clipboard; it is never rendered or kept (hidden on client roles; phones get `channel_not_allowed`). The link itself is the engine's (`/workflows/webhook/<id>`); making one stays a chat ask (`workflow_create`).
-    - Core broadcasts no `schedule.*` event, so the app refetches `schedule.list` after its own calls and on focus. Home's Coming up reads the same query.
+    - Core broadcasts no `schedule.*` event (a Core gap in FEATURES), so the app refetches `schedule.list` after its own calls. Home's Coming up reads the same query.
+    - Remove hides the row at once with Undo, and removes it from Core only when the Undo runs out, so Undo keeps it exactly (its bot, brain, model, profile, target, report thread and kind; `schedule.create` can't set the first or last).
   - **Chief of staff** (Cindro's page only, `proactive.*`). Shown: one summary line (briefing time, quiet hours, VIP count, open loops) and **Open**. Inside:
     - Briefing at (HH:MM) · Daily/Weekdays · time zone; Quiet from/to; Who can break the quiet (Nobody · VIPs · Anything urgent); VIPs (add, remove) → `proactive.set` (partial). Undo restores the old values.
     - Open loops (`proactive.loops.list`, add with an optional due date, Done, Drop).
@@ -899,8 +909,39 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
   - **Test edits after red (recorded, none weakened).**
     - `sent()` strips the `request_id` that mutating calls add. One assertion now checks that `schedule.create` carries a string `request_id`, because Core de-duplicates a retried add by it.
     - The Brain tests wait (`findByRole`) for the editor's first field: `profile.list` loads when the editor opens, while the line comes from the bot panel's cached `voice_brain`.
-  - **Core gaps (owners).** `schedule.create` can't set `bot_id`, so Add is on Cindro's page only and a specialist's page says to ask in chat (owner: Core follow-up). Per-bot Work and Phone Brains are owned by E1. Core sends no `schedule.*` event, so the app refetches after its own calls.
-  - **Suites.** See the green commit message for the counts.
+  - **Core gaps (owners).** `schedule.create` can't set `bot_id`, so Add is on Cindro's page only and a specialist's page says to ask in chat. Per-bot Work and Phone Brains need per-bot keys. Core sends no `schedule.*` event, so the app refetches after its own calls. (Review fix: the owners "Core follow-up" and "E1" were not units; each gap is now a row in FEATURES' Core gaps summary, owned by a Core PR tracked there, which V01 waits on.)
+  - **Test edit after green (recorded in review).** `2c29ae05` changed S08's `panel.flow.test.tsx` "has three tabs" to four: P02 adds the fourth tab by plan. Green `2b2a91ab` alone left that S08 test failing; the suite counts (1946 passed) are those of `2c29ae05`. Dependent tests now change in the red commit.
+  - **Suites.** At `2c29ae05`: unit and component 1946 passed.
+- **Review fixes (2026-12-14).** Three reviews (plan, code, UI) of the first build. Commits, each red then green:
+  - `d0b23d7b` red / `8522cb75` green: toasts and Segmented (shared). Red: the new Toaster and Segmented tests failed (6 failed, 1 passed).
+    - `shell/Toaster.tsx`: one always-mounted `aria-live` region, so new toasts are announced; each toast stays `role="status"` named by its text (`aria-labelledby`); the stack sits above the chat composer (`[data-dock='composer']`).
+    - `ui/Segmented.tsx`: `manual` (arrows move, Enter or Space or a click chooses), `disabled`, `pending` (a held choice), 44 px, the chosen segment inked.
+  - `030b571b` red / `57df0402` green: How it works. Red: 66 of 75 flow tests failed, 9 passed; the contract file and the live spec were rewritten in the same commit. Green: 75 of 75.
+    - Code B1/B2: an order edit and its Undo send the whole kept order (every field but the server's) plus the edit; Save brain and its Undo send the whole kept profile, so fallback, limits, sign-in binding and `chat_only` survive.
+    - Code M1–M8: Remove of a routine hides it with Undo and removes it from Core only when the Undo runs out (bot, brain, model, profile, target, report thread and kind kept); the briefing Undo restores `briefing_follow_quiet`; a held VIP, alert, stage or order change shows "Waiting for your OK" with Open and Cancel (`approval.cancel`), never as done; the Brain line refreshes on `profile.changed`; arrow keys in stage and answer-style choices never send; every biometric call carries a plain reason (`schedule.create` "Add the routine …"); Copy secret writes the clipboard inside the click (a `ClipboardItem` holding the pending token), and an empty token is not copied.
+    - UI B1–B5: two-line rows (the switch named by the routine, its next run under it) with one visible action and a real ⋯ menu; Archive goes back to the team with Undo, and a bot that left shows "isn't on your team now" with Back to the team; editors take the focus, give it back to their opener and close on Esc; a held stage says what it waits for; the first view is short (Cindro's page with four routines shows two and "All 4 routines"; Chief of staff is one summary line and one area at a time; More is a quiet fold).
+    - UI majors: 3:1 edges; 44 px targets; the voice is part of the look (saved on Save, put back by Cancel and Undo); See it shows five states with Play every state; Edit routine reuses the When chips and time zone; exact words under "Other words…"; Core's `schedule_error` in plain words with Core's own words under it; one state line per order with its exact words; Chief of staff tabs named, one time format, this device's zone first and once; VIP, loop, rule, brain, stage and answer-style Undo; loops take a due date; sorting rules are added and read in words; `ui/Toggle3` for the routine switch; part-shaped loading outlines; the panel head never shows a raw id (`useBotName`).
+  - `68452a00` red / `7b68ac71` green: the S12 rows (plan M3). Red: 6 failed (5 flow, 1 registry). Brain, Routines and Morning briefing open Cindro's page on How it works with that part focused (`?panel=exec&row=setup:<part>`, `useOpenRow`); Team opens the team page (a choice: the team is a page, not a part of one bot). S12's "a row asks Cindro about itself" moved to Look over memories in the red commit.
+  - `ef17aacd` red / `1adfa48e` green: a routine with a report thread says "Reports in <thread>" on its second line (plan M2). Red: 1 failed. Core's `target` is a routing id and stays hidden.
+  - `95d3909b`: what the live spec (red since `030b571b`) caught on a real jarvisd: the Brain and Chief of staff tabpanels showed through `hidden` (the editor's flex display won; `&[hidden]` now hides them); routine rows ran to four lines in the 276 px side column (the second line now spans the row; menu items and the panel's tabs stay on one line; Chief of staff's areas wrap); a toast rose 16 px into the 10 px gap above the composer (now 8 px). Also "Cindro's choice" and "Claude on cindro-core" (plan minor 5). The two compact Cindro sheet baselines were updated after looking: the You panel's Segmented controls are 44 px with a 3:1 edge.
+  - **Docs.** P02 is renamed "Bot panel › How it works"; its Features line is narrowed and its Files line is real; "Not in P02, with owners" names L02 (Queue board), P06 (Teammates), P08 (custom agents), A03 (check-ins), L04 (objectives with progress), P07 (fallback editing) and P05 (laptop folder), each added to that unit's Features and Tests first; P01's row ownership is fixed; FEATURES' Core gaps summary has the four P02 gaps (per-bot Work/Phone keys, `schedule.create {bot_id, kind}`, `schedule.changed`, the engine's webhook address), marked on their items.
+  - **Test edits after red (none weakened).**
+    - `howitworks.flow`: order Remove → Undo expects no second "Removed" toast: Undo dismisses its own toast, and removing an order that is already gone says "That order was already gone." instead.
+    - `howitworks.flow`: the empty-secret clipboard mock returns a Blob promise (lint `await-thenable`).
+    - `howitworks.flow`: the Tell Forge draft is matched without its trailing space (Testing Library trims text).
+    - `howitworks.contract`: the new routine's id is read from `made.id` (lint); the fallback case first gives the `executive` role a profile, because Core takes a fallback only to a role that has one.
+    - `howitworks.live` (reported by the coordinator): `getByLabel("At", { exact: true })`: "At" matched three fields, a strict-mode violation.
+    - `howitworks.live`: the 44 px check scrolls each target into view first (`elementFromPoint` sees only the viewport); Coming up is read from Home's main region (the activity rail shows the same list, a strict-mode violation).
+    - Outside P02, `cards/approvals.flow` (S06): the PIN lock time was a fixed 11:12 today, so the test failed once the clock passed it; it is now the same time a year ahead. The assertion is unchanged.
+  - **Choices.** Routine Remove is deferred to the end of the Undo (Core can't re-create a routine with its bot or kind). Folds give the focus back by the opener's id (the React compiler forbids reading a ref returned from a hook). Bot names are cached per QueryClient, so a test's App never sees another's.
+  - **Declined, with reasons.**
+    - Plan minor 12 (the phone TierGate built from the real auth-ack capability path in a flow test): the capability path is covered by the contractC and link tests; the flow test proves every P02 biometric method asks with a plain reason and sends nothing on a refusal.
+    - Fallback editing (plan M1, part): shown read-only and kept on every save; editing it is P07's (listed above).
+    - A searchable time-zone list: the native select's type-ahead finds a zone, and this device's zone is first.
+    - Copy link for a link routine (plan M2, part): Core doesn't report the engine's address (a FEATURES Core gap); Copy secret works on the host.
+    - Showing a routine's `target`: it is a routing id, not words.
+  - **Suites (at `95d3909b`; the docs commit changes no code).** lint, `tsc -b --force` and tokens:check clean. Unit and component: 144 files, 1996 passed. Contract (jarvisd): 17 files, 70 passed. e2e: 52 passed; visual: 24 passed. Live (`howitworks`, `settings`, `panel`, `you`): 8 passed.
+  - **After-fix shots.** Dark and light, 1280 and 412, Cindro's and Forge's pages: first view, closed, Look, Brain, a routine's menu and Chief of staff's areas (kept outside the repo).
 
 **P03 Settings › Connections: Accounts and Tool connections**
 - Features: A.connectors, A.mcp-plugins, P.connector-cards (settings), N.github-app-connect, C.team-proactive-modes-connectors (connectors).
@@ -919,34 +960,34 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - DoD: host-only (`extension.pair_start`) is hidden on client roles.
 
 **P05 Settings › Connections: Folders & sync, Remote machines and Proxmox**
-- Features: A.files-workspaces (folders, conflicts), N.bot-folder-sync (UI), P.files-sync, A.remote-machines, P.proxmox-fleet.
+- Features: A.files-workspaces (folders, conflicts), N.bot-folder-sync (UI), P.files-sync, A.remote-machines, P.proxmox-fleet, P.bot-studio (the laptop folder, from P02).
 - Files: `src/screens/settings/connections/{Folders,RemoteMachines,Proxmox}.tsx`.
 - Deps: S12, N06.
-- Tests first: folder map per bot and device; sync status; conflict inspect/resolve; retention; outpost pair/exec/screenshot/revoke with deferred replies (300 s timeout UI); Proxmox panels; hidden on the phone with an explanation (`channel_not_allowed`).
+- Tests first: a bot's laptop folder (`workspace.folder.get/set`); folder map per bot and device; sync status; conflict inspect/resolve; retention; outpost pair/exec/screenshot/revoke with deferred replies (300 s timeout UI); Proxmox panels; hidden on the phone with an explanation (`channel_not_allowed`).
 - Live test: e2e `@live`: `workspace.folder.set` and `workspace.sync_status`; `outpost.list` (empty) renders the Pair action.
 - DoD: a deferred reply shows progress, never a frozen button.
 
 **P06 Settings › Permissions**
-- Features: A.policy-autonomy, A.security-reviewer, A.security-center (panels), C.security-policy, P.security-permissions, C.emergency-stop (Off switches, domains, Restore points), N.lock-gate-security (Off switches).
+- Features: A.policy-autonomy, A.security-reviewer, A.security-center (panels), C.security-policy, P.security-permissions, C.emergency-stop (Off switches, domains, Restore points), N.lock-gate-security (Off switches), A.bots-team (Teammates: who may message whom, from P02).
 - Files: `src/screens/settings/permissions/*`.
 - Deps: S12 S06.
-- Tests first: Overview first with each problem paired with a fix; mode picker per bot with inheritance; rules in plain language; Standing OKs revoke; Safety reviewer set/test/eval/activate; House rules preview/propose/rollback; Off switches set (no fingerprint) and clear (fingerprint tier); Restore points; Activity record list/verify/export (save dialog); incidents; domains.
+- Tests first: Overview first with each problem paired with a fix; Teammates (`team.links.list/set`: which bots may hand work to which); mode picker per bot with inheritance; rules in plain language; Standing OKs revoke; Safety reviewer set/test/eval/activate; House rules preview/propose/rollback; Off switches set (no fingerprint) and clear (fingerprint tier); Restore points; Activity record list/verify/export (save dialog); incidents; domains.
 - Live test: e2e `@live`: `policy.mode.set` loosen → needs_approval path; `audit.verify` ok; `killswitch.set` → `killswitch.list`.
 - DoD: the glossary holds (House rules, Off switch, Restore point, Activity record, Standing OK, Safety reviewer).
 
 **P07 Settings › Vault and Usage & updates**
-- Features: A.vault-browser-profiles, A.models-signin (sign-ins, usage, capacity), A.updates, P.usage-backups, A.settings-prefs (hooks, host-only), N.auto-update (UI), C.models-auth-usage, C.approval-key-enrolment (recovery PIN UI).
+- Features: A.vault-browser-profiles, A.models-signin (sign-ins, usage, capacity), P.per-bot-models (fallback editing, from P02), A.updates, P.usage-backups, A.settings-prefs (hooks, host-only), N.auto-update (UI), C.models-auth-usage, C.approval-key-enrolment (recovery PIN UI).
 - Files: `src/screens/settings/{vault,usage}/*`.
 - Deps: S12 S11.
-- Tests first: keys list (masked, never values); sign-ins status, logout, limits; passwords via Vaultwarden configure/sync and per-site login style; recovery PIN set/status; browser profiles under More; usage by bot and task, reported vs estimated; capacity; backups; `update.check` and `update.apply` (host only); hooks hidden on clients.
+- Tests first: a Brain's fallback chain edited and saved with the rest of the profile kept (`profile.set`); keys list (masked, never values); sign-ins status, logout, limits; passwords via Vaultwarden configure/sync and per-site login style; recovery PIN set/status; browser profiles under More; usage by bot and task, reported vs estimated; capacity; backups; `update.check` and `update.apply` (host only); hooks hidden on clients.
 - Live test: e2e `@live`: `recovery_pin.set` → status shows set; `update.check` renders current vs latest.
 - DoD: no secret value is ever rendered (a test scans the DOM).
 
 **P08 Memory, Skills and Reviews libraries**
-- Features: A.memory, P.memory-ui, A.skills-commands-review, P.skill-studio, C.memory-skills-agents-notes.
+- Features: A.memory, P.memory-ui, A.skills-commands-review, P.skill-studio, C.memory-skills-agents-notes, A.bots-team (custom agents, from P02).
 - Files: `src/screens/settings/bots/{Memory,Skills}/*`, `src/screens/panel/library/*` (shared lists).
 - Deps: S12 S08.
-- Tests first: memory search, edit, supersede, revisions, pin, share, life profile, timeline, compactions, export (save dialog; biometric tier on phone); "Memories used" chip in Detailed; skills Markdown edit with diff and history, pin/archive/unarchive, invoke; custom commands.
+- Tests first: custom agents list, open, create and remove (`agents.list/get/create/remove`; create and remove biometric on phone); memory search, edit, supersede, revisions, pin, share, life profile, timeline, compactions, export (save dialog; biometric tier on phone); "Memories used" chip in Detailed; skills Markdown edit with diff and history, pin/archive/unarchive, invoke; custom commands.
 - Live test: e2e `@live`: `memory.add` → search finds it → edit → revisions shows 2.
 - DoD: the default memory view stays clean (Simple hides graph and ids).
 
@@ -969,10 +1010,10 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - DoD: a stream that stops is re-watched automatically after 6 s with a visible "Reconnecting video" state.
 
 **L02 Code and Browser stages**
-- Features: P.coding-workers (ST.Code), N.in-app-browser, A.jobs-workers (`jobs.message`).
-- Files: `src/screens/stage/{CodeView,BrowserView}.tsx`.
+- Features: P.coding-workers (ST.Code), N.in-app-browser, A.jobs-workers (`jobs.message`; the Queue board, from P02), C.tasks-queue-schedules (`task.*`, `queue.*`, from P02).
+- Files: `src/screens/stage/{CodeView,BrowserView}.tsx`, the Queue board (`src/screens/stage/QueueView.tsx`).
 - Deps: L01 S07.
-- Tests first: the job tail → xterm shared element; "Tell Claude Code something…" → `jobs.message`; Allow/Deny; session tabs; browser operations each mapped to `desktop.browser`; base64 PNG render.
+- Tests first: the Queue board: create, route, hold, resume, retry, reassign, cancel, priority, dependencies, checkpoints, events and audit (`task.*`, `queue.*`, `fleet.route`); the job tail → xterm shared element; "Tell Claude Code something…" → `jobs.message`; Allow/Deny; session tabs; browser operations each mapped to `desktop.browser`; base64 PNG render.
 - Live test: e2e `@live`: a coding job via `coding-workers` smoke conditions (self-hosted) or a mock job stream → message round trip.
 - DoD: xterm loads lazily and stays outside the main bundle.
 
@@ -985,10 +1026,10 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - DoD: red team confirms the iframe cannot reach IPC.
 
 **L04 Replay, Todo and Plan cards, plan mode**
-- Features: M.session-replay, M.live-todo-plan-card, A.plan-mode (cards).
+- Features: M.session-replay, M.live-todo-plan-card, A.plan-mode (cards), objectives with progress (card kinds `objective` and `progress`, handed from S08 to P02 and on to L04).
 - Files: `src/screens/stage/ReplayView.tsx`, `src/cards/{TodoCard,PlanCard}.tsx`.
 - Deps: S04 S06.
-- Tests first: the scrubber over history with per-event `ts` and 0.5–4× speed; cards from the same registry; todo state from `todo_*` tool events; present_plan → Approve & build (`plan.approve`) or Request changes (deny note).
+- Tests first: an objective card with its progress, updated by `progress` cards; the scrubber over history with per-event `ts` and 0.5–4× speed; cards from the same registry; todo state from `todo_*` tool events; present_plan → Approve & build (`plan.approve`) or Request changes (deny note).
 - Live test: e2e `@live`: `plan.enter` → mock `present_plan` → approve → `plan.status` unrestricted.
 - DoD: Replay of a 1,000-event session scrubs at 60 fps.
 
@@ -1110,10 +1151,10 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - DoD: the red team signs off. The proof is never built in JS.
 
 **A03 Connection service, notifications, FCM, deep links**
-- Features: C.bg-connection-service, C.fcm-push, C.routed-notifications, C.lockscreen-approval (notification), C.deep-links, C.emergency-stop (Stop all), P.notifications.
+- Features: C.bg-connection-service, C.fcm-push, C.routed-notifications, C.lockscreen-approval (notification), C.deep-links, C.emergency-stop (Stop all), P.notifications, A.schedules-checkins (check-ins, from P02).
 - Files: `plugins/tauri-plugin-cindro-{service,push}/*`.
 - Deps: A01.
-- Tests first: channel set; routing by `kind`; seen-set dedupe across live, FCM and replay; Later / Not important receivers; Stop all → `estop.trigger`; deep-link extras and referrer check; the ongoing notification text from `selectActivity`.
+- Tests first: check-ins create, edit and remove (`checkin.create/list/update/remove`), and a check-in arriving as a routed notification; channel set; routing by `kind`; seen-set dedupe across live, FCM and replay; Later / Not important receivers; Stop all → `estop.trigger`; deep-link extras and referrer check; the ongoing notification text from `selectActivity`.
 - Live test: emulator: background the app → jarvisd `notify.send` → notification posted → tap → the right chat. An approval while locked → full-screen heads-up → Deny from the shade.
 - DoD: works with the FCM backend absent (logging stub), through the foreground service.
 
