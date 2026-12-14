@@ -9,3 +9,4 @@ import "./approvals";
 import "./jobs";
 import "./panel";
 import "./inbox";
+import "./search";

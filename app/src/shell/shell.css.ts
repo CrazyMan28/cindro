@@ -353,8 +353,7 @@ export const askDialogBottom = style({
 
 export const askInput = style({
   width: "100%",
-  minHeight: vars.size.askInputMin,
-  resize: "none",
+  minHeight: vars.size.control,
   border: "none",
   outline: "none",
   background: "transparent",
@@ -367,6 +366,93 @@ export const askInput = style({
     "&::placeholder": { color: vars.color.faint, fontFamily: vars.type.ask.family, fontStyle: "italic", fontSize: vars.type.title.size },
   },
 });
+
+/** S10: the coverage line under the input, quiet and honest. */
+export const askCoverage = style({
+  margin: `${vars.space.s2} 0 0`,
+  color: vars.color.mut,
+  fontSize: vars.type.small.size,
+});
+
+/** S10: one scrolling listbox of groups under the input. */
+export const askResults = style({
+  marginTop: vars.space.s4,
+  maxHeight: `min(${vars.size.askResults}, 50vh)`,
+  overflowY: "auto",
+  position: "relative",
+  display: "flex",
+  flexDirection: "column",
+  gap: vars.space.s3,
+});
+
+export const askGroupTitle = style({
+  padding: `0 ${vars.space.s3}`,
+  marginBottom: vars.space.s1,
+  color: vars.color.faint,
+  fontSize: vars.type.label.size,
+  fontWeight: vars.weight.medium,
+  letterSpacing: vars.type.label.tracking,
+});
+
+export const askOption = style({
+  display: "flex",
+  alignItems: "baseline",
+  gap: vars.space.s3,
+  minHeight: vars.size.control,
+  padding: `${vars.space.s2} ${vars.space.s3}`,
+  borderRadius: vars.radius.r1,
+  color: vars.color.fg,
+  cursor: "pointer",
+  transition: `background-color ${vars.duration.tap} ${vars.curve.out}`,
+  selectors: {
+    '&[aria-selected="true"]': { background: vars.color.s2, boxShadow: `inset ${vars.size.focus} 0 0 ${vars.color.terra}` },
+  },
+});
+
+export const askOptionTitle = style({
+  flexShrink: 0,
+  maxWidth: "60%",
+  selectors: { "&:only-child": { flexShrink: 1, maxWidth: "100%" } },
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+});
+
+export const askOptionDetail = style({
+  minWidth: 0,
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+  color: vars.color.mut,
+  fontSize: vars.type.small.size,
+});
+
+/** The last row, always there: hand the words to Cindro. */
+export const askCindro = style([askOption, { fontFamily: vars.type.ask.family, fontStyle: "italic" }]);
+
+export const askHint = style({
+  marginTop: vars.space.s4,
+  color: vars.color.faint,
+  fontSize: vars.type.tiny.size,
+});
+
+/** S10: `?` shows the keys (DESIGN §3.5). */
+export const askKeys = style({
+  marginTop: vars.space.s4,
+  width: "100%",
+  borderCollapse: "collapse",
+  fontSize: vars.type.small.size,
+});
+
+export const askKeyCell = style({
+  padding: `${vars.space.s2} ${vars.space.s3}`,
+  borderTop: `${vars.size.hairline} solid ${vars.color.line}`,
+  textAlign: "left",
+  verticalAlign: "top",
+  color: vars.color.mut,
+});
+
+export const askKeyName = style([askKeyCell, { color: vars.color.fg, whiteSpace: "nowrap", fontFamily: vars.font.mono }]);
 
 export const sheet = style({
   ...paperCard,

@@ -281,7 +281,7 @@ describe("keyboard: G then H, T or I (MOTION §4)", () => {
     act(() => { fireEvent.keyDown(window, { key: "g" }); fireEvent.keyDown(window, { key: "t" }); });
     await waitFor(() => { expect(history.location.pathname).toBe("/team"); });
     act(() => { fireEvent.keyDown(window, { key: "k", ctrlKey: true }); });
-    const box = within(await screen.findByRole("dialog", { name: "Ask" })).getByRole("textbox");
+    const box = within(await screen.findByRole("dialog", { name: "Ask" })).getByRole("combobox", { name: "Ask" });
     fireEvent.keyDown(box, { key: "g" });
     fireEvent.keyDown(box, { key: "h" });
     expect(history.location.pathname).toBe("/team");

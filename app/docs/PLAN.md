@@ -674,6 +674,13 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
   - Picks: a chat opens `/team/<standing bot or exec>/s/<id>`; a bot opens `/team/<id>`; a memory, task or note opens its bot's panel (`?panel=`); a skill or a session command puts `/<name> ` in Cindro's composer; a navigate command or app page goes there; a settings tile opens `?sheet=<tile>`; a manifest page (rendered later by L08) asks Cindro to show it.
   - `?` as the whole query shows the DESIGN §3.5 keys table instead of results.
   - Under two characters only local groups show; nothing remote is called.
+- Outcome (2026-12-14, `claude/app-s10-ask`):
+  - Built: `src/services/searchFanout.ts` (`buildGroups`, `coverageLine`, `useAskSearch`, `useAskPick`), `methods/search.ts` (`session.search`, `memory.search`, `session.list`), `ui.manifest.get` now reads `pages[]`, and the Ask dialog in `shell/AskBar.tsx`: a combobox over one "Results" listbox of groups that ease in with the stagger, the coverage line, the active row with a terra edge, "Ask Cindro" last, and the keys table for `?`. New query roots: `sessions` (saved) and `search` (memory only). Token `timing.searchWait` (120 ms) and `size.askResults` (360).
+  - Picks: going somewhere replaces Ask's own history entry, so Back returns to where Ask was opened. A memory, task or note opens the bot's panel (`?panel=`) on its default tab: the panel's tab is not in the URL yet. A custom manifest page puts "Show me the … page" in Cindro's composer until L08 draws pages. A skill or session command puts `/<name> ` there; navigate commands `home`, `settings` and `chat` go to their place, others go to the composer.
+  - The input is now a one-line field with `role="combobox"`, no longer a textarea. Test edits after red: `Shell.test.tsx` (3 lookups), `shell.layers.spec.ts` and `shell.visual.spec.ts` find it as combobox "Ask" instead of textbox; `motion.test.ts` lists the new `searchWait` timing; the two `shell-*-expanded-ask` baselines were updated for the one-line card.
+  - On a phone (Ask at the bottom) the keyboard hint is hidden. Light-scheme screenshots need the app's own theme pref; the shot script only had the browser scheme.
+  - Suites: lint, tsc, tokens clean; unit and component 1808; e2e 52; visual 20; contract 61; live 18.
+  - Not in S10: inbox and files are not searched (said in the coverage line; `search.*` Core gap); recent searches; opening the panel on a given tab.
 
 **S11 Onboarding (Stage mode) and setup cards**
 - Features: A.onboarding, P.first-chat-setup, P.setup-card-kinds, P.pick-brain-signin, P.secure-key-cards, P.connector-cards (cards), A.models-signin (sign-in), A.vault-browser-profiles (secure card), A.connectors (cards), N.google-oauth-loopback (UI).

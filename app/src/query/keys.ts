@@ -77,6 +77,11 @@ export const qk = {
   inbox: () => ["inbox"] as const,
   inboxThread: (thread: string) => ["inbox", "thread", thread] as const,
   manifest: () => ["manifest"] as const,
+  /** Every chat with its title and standing bot (`session.list`, S10 Ask). */
+  sessions: () => ["sessions"] as const,
+  /** Ask's remote searches (S10), one entry per settled query. */
+  searchChats: (q: string) => ["search", "chats", q] as const,
+  searchMemories: (q: string) => ["search", "memories", q] as const,
   tuiLayout: () => ["tui", "layout"] as const,
 } as const;
 

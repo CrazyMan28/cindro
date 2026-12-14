@@ -64,6 +64,10 @@ const DECIDED: Record<Root, boolean> = {
   review: true,
   inbox: true,
   "fresh-tasks": false,
+  // Ask (S10): chat titles are fine from the last visit; search answers are per query and stale
+  // at once, so they stay in memory.
+  sessions: true,
+  search: false,
 };
 const roots = (keep: boolean) => new Set(Object.entries(DECIDED).filter(([, v]) => v === keep).map(([k]) => k));
 /** The query key roots that are saved. Anything else stays in memory. */

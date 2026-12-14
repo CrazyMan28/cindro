@@ -715,3 +715,64 @@ export const inbox = {
   capturesEmpty: "Nothing captured yet",
   ago: (mins: number) => (mins < 1 ? "now" : mins < 60 ? `${String(mins)} min` : mins < 1440 ? `${String(Math.floor(mins / 60))} h` : `${String(Math.floor(mins / 1440))} d`),
 } as const;
+
+/** The Ask dialog's results (S10, DESIGN §6.9). */
+const SEARCHED = ["chats", "memories", "skills", "tasks", "notes"] as const;
+const listOf = (words: readonly string[], join: string) =>
+  words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} ${join} ${words.at(-1) ?? ""}`;
+
+export const ask = {
+  results: "Results",
+  groups: {
+    chats: "Chats",
+    bots: "Bots",
+    memories: "Memories",
+    skills: "Skills",
+    tasks: "Tasks",
+    notes: "Notes",
+    pages: "Pages",
+    commands: "Commands",
+    settings: "Settings",
+  },
+  askCindro: "Ask Cindro",
+  places: {
+    home: "Home",
+    team: "Team",
+    inbox: "Inbox",
+    needsYou: "Needs you",
+    updates: "Updates",
+    messages: "Messages, calls and captures",
+  },
+  showPage: (title: string) => `Show me the ${title} page`,
+  /** Which sources this search covers, honestly (the `search.*` Core gap). */
+  coverage: (failed: readonly string[]) => {
+    const ok = SEARCHED.filter((k) => !failed.includes(k));
+    const bad = SEARCHED.filter((k) => failed.includes(k));
+    return [
+      ok.length > 0 ? `Searching ${listOf(ok, "and")}.` : "",
+      bad.length > 0 ? `Couldn't search ${listOf(bad, "or")}.` : "",
+      "Not searched yet: inbox and files.",
+    ]
+      .filter(Boolean)
+      .join(" ");
+  },
+  hint: "Arrow keys to move, Enter to open, ? for keys",
+  keysTitle: "Keys",
+  keyHead: "Key",
+  actionHead: "Does",
+  /** DESIGN §3.5. */
+  keys: [
+    ["Ctrl K", "Opens Ask"],
+    ["G then H, T or I", "Home, Team or Inbox (not while typing)"],
+    ["Ctrl N", "A new message to Cindro"],
+    ["Ctrl 1 to 5", "Your pinned bots"],
+    ["Ctrl .", "Stops the current reply"],
+    ["Hold Ctrl Shift .", "STOP everything"],
+    ["Esc", "Closes the top layer. Never stops a turn."],
+    ["Hold Ctrl Shift M", "Push to talk"],
+    ["/", "The slash menu, in a message"],
+    ["Tab", "Opens a suggested card"],
+    ["]", "Folds or opens the side"],
+    ["?", "These keys, in Ask"],
+  ] as const,
+} as const;

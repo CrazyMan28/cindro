@@ -188,6 +188,7 @@ export const tokens = {
   "askDialog": 640,
   "nowPillMax": 360,
   "askInputMin": 96,
+  "askResults": 360,
   "lede": 640,
   "grainTile": 6,
   "grainDot": 1.2,
@@ -435,6 +436,7 @@ export const tokens = {
  },
  "timing": {
   "debounce": 250,
+  "searchWait": 120,
   "nativePush": 1000,
   "clockHidden": 1000,
   "stillWorking": 30000,

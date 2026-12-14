@@ -28,7 +28,7 @@ for (const theme of ["dark", "light"] as const) {
     await page.goto(`/home?theme=${theme}`);
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     await page.keyboard.press("Control+k");
-    await expect(page.getByRole("dialog", { name: "Ask" }).getByRole("textbox")).toBeFocused();
+    await expect(page.getByRole("dialog", { name: "Ask" }).getByRole("combobox", { name: "Ask" })).toBeFocused();
     await page.evaluate(() => document.fonts.ready);
     await expect(page).toHaveScreenshot(`shell-${theme}-expanded-ask.png`);
   });

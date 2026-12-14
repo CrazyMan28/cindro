@@ -14,7 +14,14 @@ export const manifestCommand = z
   .object({ name: z.string(), kind: z.string(), description: z.string().optional(), target: z.string().optional(), alias_of: z.string().optional() })
   .loose();
 
-export const uiManifestGet = defineMethod("ui.manifest.get", none, z.object({ commands: z.array(manifestCommand).default([]) }).loose());
+/** A page Core lets the user add (`tui.layout.*`); listed by Ask (S10), drawn by L08. */
+export const manifestPage = z.object({ id: z.string(), title: z.string().default(""), kind: z.string().optional() }).loose();
+
+export const uiManifestGet = defineMethod(
+  "ui.manifest.get",
+  none,
+  z.object({ commands: z.array(manifestCommand).default([]), pages: z.array(manifestPage).default([]) }).loose(),
+);
 export const commandList = defineMethod("command.list", none, z.object({ commands: z.array(named).default([]) }).loose());
 export const commandInvoke = defineMethod(
   "command.invoke",

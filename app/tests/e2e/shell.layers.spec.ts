@@ -66,7 +66,7 @@ test("412×915: the Ask dialog sits above the bottom bar; its field is what a ta
   await page.getByRole("button", { name: /Ask/ }).click();
   const dialog = page.getByRole("dialog", { name: "Ask" });
   await settled(dialog);
-  await onTop(page, dialog.getByRole("textbox"), "the Ask field");
+  await onTop(page, dialog.getByRole("combobox", { name: "Ask" }), "the Ask field");
 });
 
 const hexToRgb = (hex: string) => {
@@ -83,7 +83,7 @@ for (const [theme, colors] of [["dark", tokens.color], ["light", tokens.light]] 
     await page.keyboard.press("Control+k");
     const dialog = page.getByRole("dialog", { name: "Ask" });
     await settled(dialog);
-    await expect(dialog.getByRole("textbox")).toBeFocused();
+    await expect(dialog.getByRole("combobox", { name: "Ask" })).toBeFocused();
     const shadow = await dialog.evaluate((el) => getComputedStyle(el).boxShadow);
     expect(shadow).toContain(hexToRgb(colors.terra));
     expect(shadow).not.toContain(hexToRgb(colors.focus));
