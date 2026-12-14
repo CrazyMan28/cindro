@@ -315,8 +315,8 @@ Each screen lists its anatomy, data, states and motion. Every empty or error sta
 
 ### 6.4 B Bots
 
-- **Pinned faces row** (56 dp / 44 px in Dock), horizontally scrollable, with drag to reorder (pins sync in `ui.prefs.pins`).
-- **Chat list**: one row per bot (never twice). Each row shows the face (32), name, ActivityLine or last line, time, and an amber dot when it needs you. Subagents nest under their parent with a `✦ n` badge, and finished ones drop out. A **Hire a bot** tile sits at the end (starts the `bots.propose` card in the executive's chat). **Pages** lists custom manifest pages below a divider (Detailed only).
+- **Pinned faces row** (56 dp / 44 px in Dock), horizontally scrollable, with drag to reorder (pins sync in `ui.prefs.pins`). On touch a swipe scrolls the row and a long-press starts the drag.
+- **Chat list**: one row per bot (never twice). Each row shows the face (32), name, ActivityLine or last line, time, and a terracotta dot when it needs you (BRIEF §1: terracotta means needs you); that bot sits right under the executive. Subagents nest under their parent with a `✦ n` badge (Detailed; Simple keeps the badge only), and finished ones drop out. A **Hire a bot** tile sits at the end (starts the `bots.propose` card in the executive's chat). **Pages** lists custom manifest pages below a divider (Detailed only).
 - **Prefetch:** 120 ms hover or pointerdown on a row pre-warms `session.history` and `bots.panel`.
 - **Empty:** "Only your executive so far" with **Hire a bot**.
 
@@ -744,4 +744,7 @@ Suspend and resume use `onboarding.suspend`, `onboarding.retry` and `onboarding.
 | Skeleton delay (60 ms) | **150 ms show, 300 ms minimum** | Avoids flashes and flicker |
 | `modes.*` (docs) vs `mode.*` (Core) | **`mode.*`** | Core is the truth |
 | Desktop opens on a new chat on toggle (legacy) | Linux `--toggle` from hidden opens Dock with the **executive chat focused and an empty composer**; no new chat object is created per toggle | One chat per bot |
+| Team page vs FEATURES' "no Team page" (P.bots-nav-pinning) | **Team is a page**, BRIEF §3's one place for bots: the pinned faces row and one row per bot. Pins also show on the Dock (N01/N02) and through Ctrl 1–5 (S10) | BRIEF wins; there is no Spine any more, so pins need a home (S03) |
+| Helper lists on Team: always (DESIGN §6.4) vs hidden in Simple (FEATURES P.one-chat-per-bot) | **Hidden in Simple**, nested in Detailed; the helpers badge shows in both | Simple stays calm; the badge still says work is happening (S03) |
+| Refused pin: toast plus shake (§7.3) vs a single 2 px nudge (MOTION §3.11) | **Nudge, and the message next to the control** (the faces row or that bot's row) in the error colour, with the reason and Try again | MOTION wins; the message sits where the eye is (S03) |
 | Glass everywhere | Glass only on Summon, Now pill and Driving banner, behind a capability probe | WebKitGTK performance |
