@@ -21,8 +21,8 @@ export const panel = style({ display: "flex", flexDirection: "column", gap: vars
 // The desktop sheet is narrow for tiles; Connected's rows and forms read better wider.
 globalStyle(`${sheet}:has(${panel})`, { width: `min(${vars.size.setupPage}, calc(100vw - ${vars.space.s3} * 2))` });
 
-export const line = style({ margin: 0, color: vars.color.text, fontSize: vars.type.small.size, lineHeight: vars.type.small.line, overflowWrap: "anywhere" });
-export const hint = style({ margin: 0, color: vars.color.mut, fontSize: vars.type.chip.size, lineHeight: vars.type.small.line, overflowWrap: "anywhere" });
+export const line = style({ margin: 0, color: vars.color.text, fontSize: vars.type.body.size, lineHeight: vars.type.body.line, overflowWrap: "break-word" });
+export const hint = style({ margin: 0, color: vars.color.mut, fontSize: vars.type.small.size, lineHeight: vars.type.small.line, overflowWrap: "break-word" });
 export const mono = style({ fontFamily: vars.font.mono });
 export const error = style({ margin: 0, color: vars.color.redText, fontSize: vars.type.small.size, lineHeight: vars.type.small.line, overflowWrap: "anywhere" });
 export const waiting = style({ margin: 0, color: vars.color.terraText, fontSize: vars.type.small.size, lineHeight: vars.type.small.line });
@@ -63,7 +63,7 @@ export const itemNeeds = style([item, { borderColor: vars.color.terra, backgroun
 export const itemHead = style({ display: "grid", gridTemplateColumns: "minmax(0, 1fr) auto", alignItems: "center", gap: vars.space.s3, minHeight: vars.size.control });
 export const itemText = style({ display: "flex", flexDirection: "column", gap: vars.space.s1, minWidth: 0 });
 export const itemName = style({ margin: 0, color: vars.color.fg, fontSize: vars.type.body.size, lineHeight: vars.type.body.line, fontWeight: vars.weight.semibold, overflowWrap: "anywhere" });
-export const itemSub = style({ color: vars.color.mut, fontSize: vars.type.chip.size, lineHeight: vars.type.small.line, overflowWrap: "anywhere" });
+export const itemSub = style({ color: vars.color.mut, fontSize: vars.type.small.size, lineHeight: vars.type.small.line, overflowWrap: "break-word" });
 export const itemSubNeeds = style([itemSub, { color: vars.color.terraText, fontWeight: vars.weight.medium }]);
 /** A one-line sub-line that ends in … (its full text is its title). */
 export const clip = style([itemSub, { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }]);
@@ -74,6 +74,8 @@ export const toolRow = style({ display: "grid", gridTemplateColumns: "minmax(0, 
 export const buttons = style({ display: "flex", flexWrap: "wrap", gap: vars.space.s3, alignItems: "center" });
 export const small = style([ui.button.secondary, { selectors: { ...waits, "&:focus-visible": focus } }]);
 export const quiet = style([ui.button.quiet, { selectors: { ...waits, "&:focus-visible": focus } }]);
+/** A text-only quiet button that starts a column: its word lines up with the column's edge. */
+export const quietStart = style([quiet, { marginInlineStart: `calc(${vars.space.s6} * -1)` }]);
 export const primary = style([ui.button.primary, { selectors: { ...waits, "&:focus-visible": focus } }]);
 export const danger = style([ui.button.danger, { selectors: { ...waits, "&:focus-visible": focus } }]);
 /** ⋯: a 44 px round target. */
@@ -117,17 +119,22 @@ export const editor = style({
   minWidth: 0,
 });
 
+/** A status, not a button: small, outlined in its own colour. */
 export const badge = style({
   display: "inline-flex",
   alignItems: "center",
-  minHeight: vars.size.chip,
-  padding: `0 ${vars.space.s4}`,
+  gap: vars.space.s1,
+  minHeight: vars.size.badge,
+  padding: `${vars.space.s1} ${vars.space.s3}`,
   borderRadius: vars.radius.pill,
-  background: vars.color.s4,
+  border: `${vars.size.hairline} solid currentColor`,
+  background: "transparent",
   color: vars.color.mut,
-  fontSize: vars.type.chip.size,
+  fontSize: vars.type.tag.size,
+  fontWeight: vars.type.tag.weight,
+  lineHeight: vars.type.tag.line,
   width: "fit-content",
 });
 export const badgeGood = style([badge, { background: vars.color.greenDim, color: vars.color.greenText }]);
 export const badgeWarn = style([badge, { background: vars.color.amberDim, color: vars.color.amberText }]);
-export const badgeNeeds = style([badge, { background: vars.color.terraDim, color: vars.color.terraText, fontWeight: vars.weight.medium }]);
+export const badgeNeeds = style([badge, { background: vars.color.terraDim, color: vars.color.terraText }]);

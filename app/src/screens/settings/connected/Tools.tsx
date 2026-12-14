@@ -5,9 +5,11 @@
  * doesn't route them — More: the brains' own tools, tool sharing and the old Google links.
  * Core sends no event for these lists: each change reads its list again.
  */
+import { motion as m } from "motion/react";
 import { useEffect, useId, useRef, useState } from "react";
 import { connected as root } from "../../../copy/strings";
 import type { AddOn, BrainTool, ToolServer } from "../../../protocol/contractA/methods/connected";
+import { growFrom, motion, ms, reduced } from "../../../design/motion";
 import { useDetail } from "../../../services/chat";
 import {
   type ChangedTool,
@@ -23,6 +25,7 @@ import {
   useIsPhone,
   useOldLinks,
   useRefetchConnected,
+  useAskWords,
   useTools,
   useUndoToast,
   useWaitingWords,
@@ -31,6 +34,7 @@ import {
 import { SecureField, type SecureFieldHandle } from "../../../ui/SecureField";
 import { Segmented } from "../../../ui/Segmented";
 import { Skeleton } from "../../../ui/Skeleton";
+import { useReducedMotion } from "../../../shell/useReducedMotion";
 import { Toggle3 } from "../../../ui/Toggle3";
 import { Section } from "../you/Section";
 import * as s from "./connected.css";
@@ -152,6 +156,21 @@ function ToolRow({ server, detailed }: { server: ToolServer; detailed: boolean }
   const [more, setMore] = useState(false);
   const [asking, setAsking] = useState(false);
   const [result, setResult] = useState<{ ok: boolean; count: number; error: string } | undefined>(undefined);
+  const [back, setBack] = useState(false);
+  const removeButton = useRef<HTMLButtonElement>(null);
+  const cancelButton = useRef<HTMLButtonElement>(null);
+  const ask = useAskWords();
+  const still = useReducedMotion();
+  useEffect(() => {
+    if (asking) cancelButton.current?.focus();
+    else if (back) removeButton.current?.focus();
+  }, [asking, back]);
+  // "Works" is a moment, not a state: it goes after a while (MOTION §3.11).
+  useEffect(() => {
+    if (!result?.ok) return;
+    const id = setTimeout(() => { setResult(undefined); }, ms("doneHold"));
+    return () => { clearTimeout(id); };
+  }, [result]);
   const switchable = !server.builtin || detailed;
   const value = flip.waiting ? "pending" : server.enabled ? "on" : "off";
   const setOn = async (on: boolean) => {
@@ -191,14 +210,25 @@ function ToolRow({ server, detailed }: { server: ToolServer; detailed: boolean }
             {test.busy ? t.testing : result ? t.testAgain : t.test}
           </button>
           {!server.builtin && !asking && (
-            <button type="button" className={s.quiet} aria-label={t.removeThing(name)} onClick={() => { if (server.has_token) setAsking(true); else void drop(); }}>
+            <button ref={removeButton} type="button" className={s.quiet} aria-label={t.removeThing(name)} onClick={() => { if (server.has_token) { setBack(false); setAsking(true); } else void drop(); }}>
               {t.remove}
             </button>
           )}
         </div>
-        {result?.ok && <span className={s.badgeGood}>{t.works(result.count)}</span>}
+        {result?.ok && (
+          <m.span className={s.badgeGood} initial={still ? { opacity: 0 } : growFrom} animate={{ opacity: 1, scale: 1 }} transition={reduced(motion.land, still)}>
+            {t.works(result.count)}
+          </m.span>
+        )}
         {result && !result.ok && <p className={s.error}>{t.noAnswer}</p>}
         {result && !result.ok && detailed && result.error && <p className={s.hint}>{plainText(result.error)}</p>}
+        {result && !result.ok && (
+          <div className={s.buttons}>
+            <button type="button" className={s.quiet} aria-label={t.askFixThing(name)} onClick={() => { ask(t.askFixWords(name)); }}>
+              {t.askFix}
+            </button>
+          </div>
+        )}
         <Outcome call={test} />
         {asking && (
           <div className={s.form}>
@@ -207,7 +237,7 @@ function ToolRow({ server, detailed }: { server: ToolServer; detailed: boolean }
               <button type="button" className={s.danger} aria-disabled={remove.busy || undefined} onClick={() => { void drop(); }}>
                 {t.remove}
               </button>
-              <button type="button" className={s.quiet} onClick={() => { setAsking(false); }}>
+              <button ref={cancelButton} type="button" className={s.quiet} onClick={() => { setAsking(false); setBack(true); }}>
                 {root.cancel}
               </button>
             </div>
@@ -465,7 +495,7 @@ function MoreTools() {
   return (
     <div className={s.group}>
       <div className={s.buttons}>
-        <button type="button" className={s.quiet} aria-expanded={open} onClick={() => { setOpen((o) => !o); }}>
+        <button type="button" className={s.quietStart} aria-expanded={open} onClick={() => { setOpen((o) => !o); }}>
           {open ? t.lessSettings : t.moreSettings}
         </button>
       </div>
@@ -533,6 +563,13 @@ function OldLinkRow({ service }: { service: string }) {
   const refetch = useRefetchConnected();
   const call = useHeldCall();
   const [asking, setAsking] = useState(false);
+  const [back, setBack] = useState(false);
+  const opener = useRef<HTMLButtonElement>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (asking) cancel.current?.focus();
+    else if (back) opener.current?.focus();
+  }, [asking, back]);
   const go = async () => {
     if (call.busy) return;
     const r = await call.run("connectors.remove", { service }, { reason: t.removeOld(label) });
@@ -543,7 +580,7 @@ function OldLinkRow({ service }: { service: string }) {
       <div className={s.itemHead}>
         <span className={s.itemName}>{t.oldLink(label)}</span>
         {!asking && (
-          <button type="button" className={s.quiet} aria-label={t.removeOld(label)} onClick={() => { setAsking(true); }}>
+          <button ref={opener} type="button" className={s.quiet} aria-label={t.removeOld(label)} onClick={() => { setBack(false); setAsking(true); }}>
             {t.remove}
           </button>
         )}
@@ -555,7 +592,7 @@ function OldLinkRow({ service }: { service: string }) {
             <button type="button" className={s.danger} aria-disabled={call.busy || undefined} onClick={() => { void go(); }}>
               {t.remove}
             </button>
-            <button type="button" className={s.quiet} onClick={() => { setAsking(false); }}>
+            <button ref={cancel} type="button" className={s.quiet} onClick={() => { setAsking(false); setBack(true); }}>
               {root.cancel}
             </button>
           </div>

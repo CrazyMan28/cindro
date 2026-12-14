@@ -141,7 +141,7 @@ function AccountOpen(p: { service: Service; name: string; conn: Connection; gran
       <WhoCanUse service={p.service} name={p.name} conn={p.conn} grants={p.grants} scopes={p.scopes} />
       {p.service === "google" && <MailLine />}
       <div className={s.buttons}>
-        <button type="button" className={s.quiet} aria-expanded={more} aria-label={more ? copy.lessFor(p.name) : copy.moreFor(p.name)} onClick={() => { setMore((m) => !m); }}>
+        <button type="button" className={s.quietStart} aria-expanded={more} aria-label={more ? copy.lessFor(p.name) : copy.moreFor(p.name)} onClick={() => { setMore((m) => !m); }}>
           {more ? copy.less : copy.more}
         </button>
       </div>
@@ -321,7 +321,7 @@ function Disconnect({ service, name, onDone }: { service: Service; name: string;
   if (!asking) {
     return (
       <div className={s.buttons}>
-        <button ref={opener} type="button" className={s.quiet} onClick={() => { setAsking(true); }}>
+        <button ref={opener} type="button" className={s.quietStart} onClick={() => { setAsking(true); }}>
           {a.disconnect(name)}
         </button>
       </div>
