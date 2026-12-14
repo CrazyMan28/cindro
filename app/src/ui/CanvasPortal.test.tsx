@@ -3,7 +3,7 @@ import { act, render } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CanvasPortalProvider, CanvasSlot } from "./CanvasPortal";
-import { createCanvasPortals, FREE_AFTER_MS } from "./canvasPortal";
+import { createCanvasPortals, FREE_AFTER_MS } from "./canvasPortalStore";
 
 function Mover({ where }: { where: "a" | "b" }) {
   return (
