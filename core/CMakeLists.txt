@@ -84,6 +84,9 @@ add_library(jarvis-core STATIC
     src/PhonePolicyStore.cpp
     # Who may ring the user's phone and when (origin, policy, quiet hours, rate limits).
     src/PhoneCallGate.cpp
+    # What a client may do through Core's phone bridge (phone.ws.send frames,
+    # phone.http paths, phone.mcp refusals).
+    src/PhoneBridgeRules.cpp
     src/AgentStore.cpp
     src/DeviceRegistry.cpp
     src/DeviceProvider.cpp
@@ -559,6 +562,12 @@ add_test(NAME phone_policy_test COMMAND phone_policy_test)
 add_executable(phone_call_gate_test tests/phone_call_gate_test.cpp)
 target_link_libraries(phone_call_gate_test PRIVATE jarvis-core Qt6::Core)
 add_test(NAME phone_call_gate_test COMMAND phone_call_gate_test)
+
+# PhoneBridgeRules: the phone.ws.send frame allow-list, the phone.http path
+# allow-list and phone.mcp refusal mapping. Hermetic.
+add_executable(phone_bridge_rules_test tests/phone_bridge_rules_test.cpp)
+target_link_libraries(phone_bridge_rules_test PRIVATE jarvis-core Qt6::Core)
+add_test(NAME phone_bridge_rules_test COMMAND phone_bridge_rules_test)
 
 # SettingsStore: auth-lock is ON by default (no-brick) on a FRESH config; the
 # default + an explicit user OFF round-trip through saveConfig->load against a

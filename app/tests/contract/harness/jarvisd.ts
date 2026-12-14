@@ -6,7 +6,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, openSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { freePort } from "./ports";
 
 export interface JarvisdOpts {
@@ -16,6 +16,8 @@ export interface JarvisdOpts {
   mockBrain?: { baseUrl: string };
   /** Extra environment for the daemon. */
   env?: Record<string, string>;
+  /** Files written into the throwaway HOME before Core starts (path relative to HOME → contents). */
+  files?: Record<string, string>;
 }
 
 export interface Jarvisd {
@@ -60,6 +62,11 @@ export async function startJarvisd(opts: JarvisdOpts = {}): Promise<Jarvisd> {
   mkdirSync(join(home, "run"), { mode: 0o700 });
   const [controlPort, devicePort] = [await freePort(), await freePort()];
   writeFileSync(join(cfg, "config.toml"), `let_jarvis_use_computer = false\n[ports]\ncontrol = ${String(controlPort)}\ndevice = ${String(devicePort)}\n`);
+  for (const [rel, body] of Object.entries(opts.files ?? {})) {
+    const path = join(home, rel);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, body, { mode: 0o600 });
+  }
   const env: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(process.env)) {
     if (!/^(JARVIS_|XDG_CONFIG_HOME|XDG_DATA_HOME|PYTHONPATH)/.test(k)) env[k] = v;
