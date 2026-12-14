@@ -299,6 +299,13 @@ describe("the frame on compact (Android and the Dock)", () => {
     expect(screen.getByRole("button", { name: "Cindro" })).toBeInTheDocument();
   });
 
+  it("a chat has no floating ask bar: its composer is the one text box", async () => {
+    renderApp("/team/exec", 390);
+    expect(await screen.findByRole("navigation", { name: "Main" })).toHaveAttribute("data-bar", "bottom");
+    expect(screen.queryByRole("button", { name: /Ask/ })).toBeNull();
+    expect(document.querySelector("[data-region='ask']")).toBeNull();
+  });
+
   it("the Now pill sits in the floating ask area, above the bottom bar", async () => {
     const { c } = renderApp("/home", 390);
     await waitFor(() => { expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Connected"); });

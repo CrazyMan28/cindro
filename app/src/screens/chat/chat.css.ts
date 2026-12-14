@@ -618,6 +618,20 @@ export const caught = style([
   },
 ]);
 
+/** "Needs your OK ↓" (S06): a new card arrived below where you are reading. */
+export const newCard = style([
+  caught,
+  {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: vars.space.s2,
+    "::before": { content: '""', width: vars.size.dot, height: vars.size.dot, borderRadius: vars.radius.pill, background: vars.color.needsYouOnInk },
+  },
+]);
+
+/** A transcript card whose ask is over: one quiet line in its place. */
+export const askedLine = style({ margin: 0, color: vars.color.mut, fontSize: vars.type.small.size });
+
 export const threadWrap = style({ position: "relative", flex: 1, minHeight: 0, display: "flex", flexDirection: "column" });
 
 /* ── S05: the pending-send note on a bubble ─────────────────────────── */
@@ -801,6 +815,9 @@ export const send = style([
 ]);
 /** Send's icon and word, cross-faded when it turns into Queue. */
 export const sendFace = style({ gridArea: "1 / 1", display: "inline-flex", alignItems: "center", justifyContent: "center", gap: vars.space.s2 });
+/** A chat card's slot: the card leaving and its receipt arriving share one cell while they cross. */
+export const cardStack = style({ display: "grid" });
+export const cardStage = style({ gridArea: "1 / 1", minWidth: 0 });
 /** The one cell Send's faces share while they cross-fade. */
 export const sendStack = style({ display: "inline-grid", alignItems: "center" });
 

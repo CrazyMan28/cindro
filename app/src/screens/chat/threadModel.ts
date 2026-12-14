@@ -195,7 +195,10 @@ export function allItems(rows: readonly Row[], partials?: Readonly<Record<number
       case "message": {
         const role = str(ev.role) ?? "";
         if (role !== "user" && role !== "assistant") break;
-        const m = message(key, r.seq, role, str(ev.text) ?? "", r.ts, ev.aside === true, false);
+        const full = str(ev.text) ?? "";
+        // A turn with no words (only tools) draws no bubble: an empty one would be a lone Copy (S06).
+        if (!full.trim()) break;
+        const m = message(key, r.seq, role, full, r.ts, ev.aside === true, false);
         items.push(m);
         if (role === "assistant" && ev.via === "send_message") asks.set(m, ev.suggested_replies);
         break;

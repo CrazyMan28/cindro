@@ -22,6 +22,8 @@ export interface AppSearch {
   ask?: string;
   panel?: string;
   card?: string;
+  /** The approval sheet (S06): the approval it is for. */
+  approval?: string;
   unlock?: string;
   voice?: true;
   preview?: string;
@@ -53,6 +55,8 @@ export function parseSearch(raw: Record<string, unknown>): AppSearch {
   if (panel) out.panel = panel;
   const card = token(raw.card);
   if (card) out.card = card;
+  const approval = token(raw.approval);
+  if (approval) out.approval = approval;
   const unlock = token(raw.unlock, CHALLENGE);
   if (unlock) out.unlock = unlock;
   if (raw.voice === "1" || raw.voice === 1 || raw.voice === true) out.voice = true;

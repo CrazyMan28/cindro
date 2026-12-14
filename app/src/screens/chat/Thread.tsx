@@ -5,9 +5,12 @@ import { type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, use
 import { AttachmentCard } from "../../cards/AttachmentCard";
 import { DiffCard } from "../../cards/DiffCard";
 import { FileOfferCard } from "../../cards/FileOfferCard";
-import { pages, ui } from "../../copy/strings";
+import { NoticeCard } from "../../cards/NoticeCard";
+import { cardKind } from "../../cards/registry";
+import { cards as cardWords, pages, ui } from "../../copy/strings";
 import { motion } from "../../design/motion";
 import { tokens } from "../../design/tokens";
+import type { ChatCard } from "../../services/approvals";
 import type { Bubble } from "../../services/composer";
 import { useAttachmentImage } from "../../services/chat";
 import { useVirtualList } from "../../services/virtualList";
@@ -17,6 +20,7 @@ import { CopyButton } from "../../ui/CopyButton";
 import { EmptyState } from "../../ui/EmptyState";
 import { ErrorState } from "../../ui/ErrorState";
 import { Skeleton } from "../../ui/Skeleton";
+import { CardSlot } from "./CardSlot";
 import * as s from "./chat.css";
 import { Message, PendingBubble, StreamingBubble } from "./Message";
 import { ReplyChips } from "./ReplyChips";
@@ -27,6 +31,7 @@ type Entry =
   | { kind: "more"; key: string }
   | { kind: "item"; key: string; item: Item; retry: string | undefined }
   | { kind: "offer"; key: string; offer: FileOffer }
+  | { kind: "card"; key: string; card: ChatCard }
   | { kind: "pending"; key: string; bubble: Bubble }
   | { kind: "streaming"; key: string; text: string }
   | { kind: "stopping"; key: string };
@@ -46,6 +51,10 @@ export interface ThreadProps {
   stopping: boolean;
   streaming: string;
   offers: readonly FileOffer[];
+  /** Approvals, questions, their ghosts and receipts (S06), each where it came in the chat. */
+  cards: readonly ChatCard[];
+  /** The bot's face for a card's header (S06). */
+  face?: ReactNode;
   /** What you sent that Core hasn't echoed yet (S05: from the outbox). */
   pending: readonly Bubble[];
   /** The running turn's start: your rows after it wait for the next turn (thread.ts `heldAfter`). */
@@ -91,20 +100,11 @@ const isLive = (e: Entry, liveFrom: number): boolean => {
  * where it was, to the pixel; a live row while you read further up moves nothing.
  */
 export function Thread(p: ThreadProps) {
-  const entries = useMemo<Entry[]>(() => {
-    const out: Entry[] = [];
-    if (p.hasOlder) out.push({ kind: "more", key: "more" });
-    let lastUser: string | undefined;
-    for (const item of p.items) {
-      if (item.type === "message" && item.role === "user") lastUser = item.full;
-      out.push({ kind: "item", key: item.key, item, retry: item.type === "error" ? lastUser : undefined });
-    }
-    for (const offer of p.offers) out.push({ kind: "offer", key: `o${offer.file_id}`, offer });
-    for (const b of p.pending) out.push({ kind: "pending", key: `pending:${b.key}`, bubble: b });
-    if (p.streaming) out.push({ kind: "streaming", key: "streaming", text: p.streaming });
-    else if (p.stopping) out.push({ kind: "stopping", key: "stopping" });
-    return out;
-  }, [p.hasOlder, p.items, p.offers, p.pending, p.streaming, p.stopping]);
+  const { hasOlder, items, offers, cards, pending, streaming, stopping } = p;
+  const entries = useMemo(
+    () => threadEntries({ hasOlder, items, offers, cards, pending, streaming, stopping }),
+    [hasOlder, items, offers, cards, pending, streaming, stopping],
+  );
   const indexOf = useMemo(() => new Map(entries.map((e, i) => [e.key, i])), [entries]);
 
   const scroller = useRef<HTMLDivElement>(null);
@@ -147,10 +147,28 @@ export function Thread(p: ThreadProps) {
     }
   };
 
+  // A new live card (or its ghost) while you read further up: point at it (UI review M9).
+  const [pointer, setPointer] = useState<string | undefined>(undefined);
+  const liveKeys = p.cards.filter((c) => LIVE.has(c.kind)).map((c) => c.key).join("\n");
+  const seenLive = useRef<ReadonlySet<string> | null>(null);
+  useEffect(() => {
+    const keys = liveKeys ? liveKeys.split("\n") : [];
+    const prev = seenLive.current;
+    seenLive.current = new Set(keys);
+    const fresh = prev ? keys.find((k) => !prev.has(k)) : undefined;
+    if (fresh !== undefined && !atEnd.current) setPointer(fresh);
+  }, [liveKeys]);
+  const pointerAt = pointer === undefined ? -1 : entries.findIndex((e) => e.key === pointer);
+  const toPointer = () => {
+    if (pointerAt >= 0) v.scrollToIndex(pointerAt, { align: "center" });
+    setPointer(undefined);
+  };
+
   const onScroll = () => {
     const el = scroller.current;
     if (!el) return;
     atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight <= NEAR_END;
+    if (atEnd.current) setPointer(undefined);
     capture();
   };
 
@@ -238,6 +256,8 @@ export function Thread(p: ThreadProps) {
         );
       case "offer":
         return <FileOfferCard name={e.offer.name} size={e.offer.size} onSave={() => { p.onSave(e.offer); }} />;
+      case "card":
+        return <CardSlot card={e.card} botName={p.botName} detail={p.detail} face={p.face} />;
       case "pending":
         return <PendingBubble bubble={e.bubble} />;
       case "streaming":
@@ -249,15 +269,17 @@ export function Thread(p: ThreadProps) {
     }
   };
 
+  // Cards sit among the chat's rows (S06), so until the first page is in they wait with it.
+  const hasItems = entries.some((e) => e.kind !== "more" && e.kind !== "card");
   const hasRows = entries.some((e) => e.kind !== "more");
   let body: ReactNode;
-  if (!hasRows && !p.loaded && p.offline) {
+  if (!hasItems && !p.loaded && p.offline) {
     body = (
       <div className={s.state}>
         <ErrorState what={pages.chat.offline.title} why={pages.chat.offline.body} action={{ label: ui.retry, onClick: p.onReconnect }} />
       </div>
     );
-  } else if (!hasRows && !p.loaded) {
+  } else if (!hasItems && !p.loaded) {
     body = (
       <div className={s.ghosts}>
         <Skeleton loading lines={GHOSTS} onRetry={p.onReload}>
@@ -298,7 +320,20 @@ export function Thread(p: ThreadProps) {
         <div className={s.endSpace} aria-hidden="true" />
       </div>
       <AnimatePresence>
-        {p.caughtUp.count > 0 && (
+        {pointerAt >= 0 ? (
+          <m.button
+            key="new-card"
+            type="button"
+            className={s.newCard}
+            initial={{ opacity: 0, y: tokens.motion.nudge * 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: tokens.motion.nudge * 4 }}
+            transition={motion.card}
+            onClick={toPointer}
+          >
+            {cardWords.newCard}
+          </m.button>
+        ) : p.caughtUp.count > 0 && (
           <m.button
             key="caught"
             type="button"
@@ -318,7 +353,7 @@ export function Thread(p: ThreadProps) {
   );
 }
 
-function ItemView({ item, retry, botName, sessionId, working, streaming, pending, onReply, onAsk, heldNote }: ThreadProps & { item: Item; retry: string | undefined; heldNote: number | undefined }) {
+function ItemView({ item, retry, botName, sessionId, working, streaming, pending, onReply, onAsk, heldNote, detail }: ThreadProps & { item: Item; retry: string | undefined; heldNote: number | undefined }) {
   switch (item.type) {
     case "message":
       return (
@@ -332,12 +367,7 @@ function ItemView({ item, retry, botName, sessionId, working, streaming, pending
     case "tool":
       return <ToolRow item={item} />;
     case "card":
-      return (
-        <div className={s.meta}>
-          <span>{pages.chat.card}</span>
-          <span className={s.mono}>{item.title || item.cardType}</span>
-        </div>
-      );
+      return <TranscriptCard item={item} botName={botName} detail={detail} />;
     case "attachment":
       return <AttachmentView item={item} sessionId={sessionId} />;
     case "diff":
@@ -362,6 +392,73 @@ function ItemView({ item, retry, botName, sessionId, working, streaming, pending
       );
     case "stopped":
       return <p className={s.stopped}>{pages.chat.stopped}</p>;
+  }
+}
+
+/** Cards that wait on you: a new one off screen gets the pointer. */
+const LIVE: ReadonlySet<ChatCard["kind"]> = new Set(["approval", "ghost-approval", "question", "ghost-question"]);
+
+/** The live card a transcript card stands for (its id is the approval or question id). */
+const liveKey = (item: Item & { type: "card" }): string | undefined => {
+  const kind = cardKind(item.cardType);
+  return kind === "approval" ? `ap:${item.cardId}` : kind === "question" ? `q:${item.cardId}` : undefined;
+};
+
+/**
+ * The thread's rows in order. Load earlier first; a card sits where it came: after the row that
+ * was last when this app first saw it (`afterSeq`), so later messages go after it (S06). A
+ * transcript card whose ask is live is drawn as that card, in the transcript's place, once. An
+ * error row offers your last message again (S04).
+ */
+function threadEntries(p: Pick<ThreadProps, "hasOlder" | "items" | "offers" | "cards" | "pending" | "streaming" | "stopping">): Entry[] {
+  const byKey = new Map(p.cards.map((c) => [c.key, c]));
+  const inPlace = new Set<string>();
+  for (const item of p.items) {
+    const k = item.type === "card" ? liveKey(item) : undefined;
+    if (k !== undefined && byKey.has(k)) inPlace.add(k);
+  }
+  const timed = p.cards.filter((c) => c.afterSeq !== undefined && !inPlace.has(c.key)).sort((a, b) => (a.afterSeq ?? 0) - (b.afterSeq ?? 0));
+  const out: Entry[] = [];
+  if (p.hasOlder) out.push({ kind: "more", key: "more" });
+  const drawn = new Set<string>();
+  let next = 0;
+  const flushBefore = (seq: number) => {
+    while (next < timed.length) {
+      const c = timed[next];
+      if (!c || (c.afterSeq ?? 0) >= seq) return;
+      out.push({ kind: "card", key: c.key, card: c });
+      next += 1;
+    }
+  };
+  let lastUser: string | undefined;
+  for (const item of p.items) {
+    flushBefore(item.seq);
+    if (item.type === "message" && item.role === "user") lastUser = item.full;
+    const k = item.type === "card" ? liveKey(item) : undefined;
+    const live = k === undefined ? undefined : byKey.get(k);
+    if (k !== undefined && drawn.has(k)) continue;
+    if (k !== undefined) drawn.add(k);
+    if (live) out.push({ kind: "card", key: live.key, card: live });
+    else out.push({ kind: "item", key: item.key, item, retry: item.type === "error" ? lastUser : undefined });
+  }
+  flushBefore(Infinity);
+  for (const offer of p.offers) out.push({ kind: "offer", key: `o${offer.file_id}`, offer });
+  for (const card of p.cards) if (card.afterSeq === undefined && !inPlace.has(card.key)) out.push({ kind: "card", key: card.key, card });
+  for (const b of p.pending) out.push({ kind: "pending", key: `pending:${b.key}`, bubble: b });
+  if (p.streaming) out.push({ kind: "streaming", key: "streaming", text: p.streaming });
+  else if (p.stopping) out.push({ kind: "stopping", key: "stopping" });
+  return out;
+}
+
+/** A transcript card with nothing live behind it, through the registry (S06). */
+function TranscriptCard({ item, botName, detail }: { item: Item & { type: "card" }; botName: string; detail: string }) {
+  switch (cardKind(item.cardType)) {
+    case "approval":
+      return <p className={s.askedLine}>{cardWords.history.asked(botName)}</p>;
+    case "question":
+      return <p className={s.askedLine}>{cardWords.history.question(botName)}</p>;
+    case "notice":
+      return <NoticeCard botName={botName} kind={item.cardType} payload={item.spec} detail={detail === "detailed" ? "detailed" : "simple"} title={item.title} />;
   }
 }
 

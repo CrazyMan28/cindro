@@ -62,12 +62,14 @@ export function needsYouItems(
   const items: { item: NeedsItem; seen: number }[] = [];
   for (const a of Object.values(approvals)) {
     if (!approvalLive(a, now)) continue;
+    // A worker's ask shows in its bot's chat (Core's chat_session_id), not the worker's session (S06).
+    const chat = a.chat_session_id ?? a.session_id;
     const item: NeedsItem = {
       kind: "approval",
       id: a.approval_id,
       text: a.question,
-      sessionId: a.session_id,
-      botId: botFor(a.session_id, sessionBots),
+      sessionId: chat,
+      botId: botFor(chat, sessionBots),
       at: coreTime(a.created_at) ?? a.seenAt,
     };
     if (a.expiresAt !== undefined) item.expiresAt = a.expiresAt;

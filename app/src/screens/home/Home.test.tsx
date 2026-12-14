@@ -100,6 +100,16 @@ describe("Home", () => {
     await waitFor(() => { expect(history.location.pathname).toBe("/team/exec/s/s_exec"); });
   });
 
+  it("opens an ask with no chat (session_id \"\") in the executive's chat, not the inbox", async () => {
+    const c = core();
+    c.handle("bots.list", () => ({ bots: [{ id: "exec", name: "Cindro", kind: "executive", standing_session_id: "s_exec" }, { id: "forge", name: "Forge", standing_session_id: "s_forge" }] }));
+    c.handle("approval.pending", () => ({ approvals: [{ approval_id: "ap_9", session_id: "", question: "Let Cindro work on its own?", created_at: 1, expires_at: Date.now() + HOUR }] }));
+    const { history } = renderApp("/home", c);
+    const needs = await region("Needs you");
+    fireEvent.click(await within(needs).findByRole("button", { name: /Let Cindro work on its own\?/ }));
+    await waitFor(() => { expect(history.location.pathname).toBe("/team/exec"); });
+  });
+
   it("lists the live work with its status", async () => {
     renderApp();
     const now = await region("Happening now");

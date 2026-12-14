@@ -38,7 +38,7 @@ export type SlashAction =
   | { kind: "goal"; args: string }
   | { kind: "command" | "skill" | "agent"; name: string; args: string };
 
-/** Session commands this app runs: one chat per bot (no new/clear), approvals are S06's (no y/n). */
+/** Session commands this app runs: one chat per bot (no new/clear), `/y` and `/n` come from the chat, not the manifest (S06). */
 const SESSION_COMMANDS: ReadonlySet<string> = new Set(["stop", "goal"]);
 /** Manifest navigate targets that are pages in this app. */
 const PLACES: Readonly<Record<string, string>> = { home: "/home", chat: "/team/exec", team: "/team", bots: "/team", inbox: "/inbox" };
@@ -62,12 +62,24 @@ export const slashOptionId = (menuId: string, key: string) => `${menuId}-${key.r
 const has = (s: string, f: string) => s.toLowerCase().includes(f);
 const insert = (name: string): SlashPick => ({ kind: "insert", text: `/${name} ` });
 
+/** `/y` and `/n` (S06): approve or deny the chat's newest live approval. Only when it has one. */
+export function yesNoWord(text: string): "yes" | "no" | undefined {
+  if (text === "/y") return "yes";
+  if (text === "/n") return "no";
+  return undefined;
+}
+
 /** What the Brains group says of each model: the one running now, and whether it sees images. */
 export interface BrainInfo {
   now?: string | undefined;
   sees?: (model: string) => boolean | undefined;
   /** Opened from "can't see images": the models that see images come first. */
   visionFirst?: boolean;
+}
+
+/** What the menu lists besides Core's: the Brains group's notes, and `/y` `/n` while an approval waits (S06). */
+export interface SlashOpts extends BrainInfo {
+  approving?: boolean;
 }
 
 function brainAbout(model: string, info: BrainInfo): string {
@@ -77,11 +89,15 @@ function brainAbout(model: string, info: BrainInfo): string {
   return parts.length > 0 ? parts.join(" · ") : words.useBrain;
 }
 
-export function slashGroups(src: SlashSources, filter: string, info: BrainInfo = {}): SlashGroup[] {
+export function slashGroups(src: SlashSources, filter: string, info: SlashOpts = {}): SlashGroup[] {
   const f = filter.trim().toLowerCase();
   const ok = (name: string) => !f || has(name, f);
   const words = pages.chat.slash;
   const commands: SlashItem[] = [];
+  if (info.approving === true) {
+    if (ok("y")) commands.push({ key: "y", label: "/y", about: words.yes, pick: insert("y") });
+    if (ok("n")) commands.push({ key: "n", label: "/n", about: words.no, pick: insert("n") });
+  }
   for (const c of src.manifest) {
     if (c.alias_of || !ok(c.name)) continue;
     if (c.kind === "session" && SESSION_COMMANDS.has(c.name)) {

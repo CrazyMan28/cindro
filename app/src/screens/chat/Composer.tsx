@@ -9,7 +9,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { AnimatePresence, motion as m } from "motion/react";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from "react";
 import { matchIntent, type Intent } from "../../copy/intents";
-import { pages } from "../../copy/strings";
+import { cards, pages } from "../../copy/strings";
 import { motion, reduced } from "../../design/motion";
 import {
   hasDesktop,
@@ -24,6 +24,7 @@ import {
   useDraft,
   useVision,
 } from "../../services/composer";
+import type { YesNo } from "../../services/approvals";
 import { MAX_IMAGES, prepareImage, type PreparedImage } from "../../services/images";
 import { useConnection, useToasts } from "../../services/services";
 import { useReducedMotion } from "../../shell/useReducedMotion";
@@ -31,7 +32,7 @@ import { useUrlLayer } from "../../shell/urlLayer";
 import { IntentChip } from "../../ui/IntentChip";
 import { AttachmentChips } from "./AttachmentChips";
 import * as s from "./chat.css";
-import { isImeEnter, parseSlash, SLASH_WORD, slashGroups, slashOptionId, type SlashItem, type SlashSource, withPick } from "../../services/slash";
+import { isImeEnter, parseSlash, SLASH_WORD, slashGroups, slashOptionId, type SlashItem, type SlashSource, withPick, yesNoWord } from "../../services/slash";
 import { SlashMenu } from "./SlashMenu";
 
 interface Props {
@@ -49,6 +50,10 @@ interface Props {
   /** Your last message in this chat: Up in an empty field brings it back to edit. */
   lastMine: string | undefined;
   stop: () => void;
+  /** `/y` and `/n` (S06): the newest live approval in this chat, when there is one. */
+  yesNo?: YesNo | undefined;
+  /** A message you typed (S06): a talker's open question closes on it, and reads as your answer. */
+  onTyped?: ((text: string) => void) | undefined;
 }
 
 /** The menu: open on a bare `/word`, or from Commands / Switch; `only` shows one group. */
@@ -57,7 +62,7 @@ interface Menu { only?: "brains"; visionFirst?: boolean }
 /** Whether this webview sizes a field to its content (WebKitGTK builds may not). */
 const sizesItself = () => typeof CSS !== "undefined" && CSS.supports("field-sizing", "content");
 
-export function Composer({ sid, botId, oneChat = false, name, working, stopping, model, lastMine, stop }: Props) {
+export function Composer({ sid, botId, oneChat = false, name, working, stopping, model, lastMine, stop, yesNo, onTyped }: Props) {
   const t = pages.chat.composer;
   const navigate = useNavigate();
   const { show } = useToasts();
@@ -112,9 +117,9 @@ export function Composer({ sid, botId, oneChat = false, name, working, stopping,
   const visionFirst = menu?.visionFirst === true;
   const groups = useMemo(() => {
     if (!open) return [];
-    const all = slashGroups(sources, filter, { now: model, sees: vision, visionFirst });
+    const all = slashGroups(sources, filter, { now: model, sees: vision, visionFirst, approving: yesNo !== undefined });
     return only === "brains" ? all.filter((g) => g.name === pages.chat.slash.brains) : all;
-  }, [open, only, sources, filter, model, vision, visionFirst]);
+  }, [open, only, sources, filter, model, vision, visionFirst, yesNo]);
   useRefreshSlash(open);
   const items = useMemo(() => groups.flatMap((g) => g.items), [groups]);
   const active = items.length > 0 ? items[Math.min(activeIndex, items.length - 1)] : undefined;
@@ -201,8 +206,17 @@ export function Composer({ sid, botId, oneChat = false, name, working, stopping,
       return;
     }
     if (!body && pics.length === 0) return;
+    // A whole `/y` or `/n` answers this chat's approval (S06); it is never a message to the bot.
+    const answer = pics.length === 0 ? yesNoWord(body) : undefined;
+    if (answer) {
+      if (yesNo) yesNo[answer]();
+      else show(cards.nothingWaiting);
+      clear();
+      return;
+    }
     const action = pics.length === 0 ? parseSlash(body, sources, picked) : { kind: "text" as const };
     if (action.kind === "text") {
+      onTyped?.(body);
       sendMessage(body, pics);
       clear();
       return;
@@ -255,6 +269,12 @@ export function Composer({ sid, botId, oneChat = false, name, working, stopping,
       const forWord = text.trim() === "" || text.startsWith("/") || arrowed;
       if (e.key === "Enter" && !e.shiftKey && active && forWord) {
         e.preventDefault();
+        // A whole `/y` or `/n` answers the approval at once (S06); anything else picks from the menu.
+        if (yesNoWord(text.trim()) && !arrowed) {
+          closeMenu();
+          submit();
+          return;
+        }
         // Typed in full, a command that needs nothing after it runs at once.
         if (active.runsAlone && word && active.label === `/${word[1] ?? ""}` && !arrowed) {
           setPicked(active.from);

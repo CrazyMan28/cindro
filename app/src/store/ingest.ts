@@ -106,8 +106,41 @@ export interface Job extends Obj {
   since: number;
 }
 
-export interface Approval extends Obj {
+/** PolicyEngine's card on an approval (S06). Its `title` is machine words, never shown. */
+export interface ApprovalCardInfo {
+  title?: string;
+  why?: string;
+  what?: string;
+  target?: string;
+  risk?: string;
+  rule_ids?: string[];
+  safer?: string[];
+  detail?: { kind?: string; text?: string };
+  choices?: string[];
+  bot_id?: string;
+}
+
+/** A worker's or subagent's ask also belongs to its bot's chat (Core's approvalChatLink). */
+export interface ApprovalLink {
+  /** The bot chat that shows it; `session_id` is then the worker's session. */
+  chat_session_id?: string;
+  job_id?: string;
+  /** The job's title, for "From <bot>'s task: <title>". */
+  job_title?: string;
+}
+
+/** What this app answered and Core took (`approval.respond` answered `{}` or `{warning}`). */
+export interface SentAnswer {
+  decision: string;
+  scope: string;
+}
+
+export interface Approval extends Obj, ApprovalLink {
   approval_id: string;
+  kind?: string;
+  card?: ApprovalCardInfo;
+  /** What may be approved: `once`, `task`, `standing`. */
+  challenge?: { scopes?: string[] };
   /** Empty for asks with no chat (security, installs): those belong to the exec bot, as in Core's face. */
   session_id: string;
   question: string;
@@ -118,6 +151,10 @@ export interface Approval extends Obj {
    * counted from when this app first heard of it. Core erases an expired ask without an event.
    */
   expiresAt?: number;
+  /** Core took this app's answer; it leaves when Core resolves it or stops listing it. */
+  sent?: SentAnswer;
+  /** Its chat's last seq when this app first saw it: the card sits after that row. */
+  afterSeq?: number;
 }
 
 export interface Question extends Obj {
@@ -126,7 +163,66 @@ export interface Question extends Obj {
   question: string;
   options: string[];
   job_id?: string;
+  /** The job's title, for "From <bot>'s task: <title>". */
+  title?: string;
   seenAt: number;
+  /** Its chat's last seq when this app first saw it: the card sits after that row. */
+  afterSeq?: number;
+}
+
+/** A resolved approval, kept so its card collapses into a receipt (S06). */
+export interface Resolved extends ApprovalLink {
+  approval_id: string;
+  session_id: string;
+  question: string;
+  decision: string;
+  /**
+   * Core's `by_device`: `admin`, `device:<id>`, `policy`, `daemon`, or "" (an emergency stop
+   * sends none; approval.status doesn't say).
+   */
+  by: string;
+  at: number;
+  seenAt: number;
+  /** The scope this app's own answer got (`once` when Core couldn't save a wider grant). */
+  scope?: string;
+  /** Core's warning when it approved once instead of the scope asked for. */
+  warning?: string;
+  /** Core approved it but couldn't apply the change (ControlServer `apply_error`). */
+  apply_error?: string;
+  /** Core's note on the resolve (`emergency stop`). */
+  note?: string;
+  /** The bot the card named (PolicyEngine `card.bot_id`). */
+  bot_id?: string;
+  /** Where its card sat in the chat (the approval's `afterSeq`). */
+  afterSeq?: number;
+}
+
+/** A resolved question, kept so its card says how it ended (S06). */
+export interface Answered {
+  question_id: string;
+  session_id: string;
+  question: string;
+  reason: string;
+  at: number;
+  /** When this app first saw the question (its clock); `at` when it never saw it asked. */
+  seenAt: number;
+  job_id?: string;
+  /** Where its card sat in the chat (the question's `afterSeq`). */
+  afterSeq?: number;
+}
+
+/** A managed action (`action.updated`), for the ghost approval (S06). */
+export interface Action extends Obj {
+  action_id: string;
+  approval_id?: string;
+  session_id: string;
+  status: string;
+  label?: string;
+  seenAt: number;
+  /** When this app first heard of the action (its clock): where its ghost sits. */
+  firstSeen: number;
+  /** It waited on an approval at some point (so moving on without one means your rules allowed it). */
+  wasAwaiting: boolean;
 }
 
 export interface Call extends Obj {
@@ -161,10 +257,13 @@ export interface AppState {
   questions: Record<string, Question>;
   calls: Record<string, Call>;
   security: Record<string, SecurityChange>;
+  resolved: Record<string, Resolved>;
+  answered: Record<string, Answered>;
+  actions: Record<string, Action>;
 }
 
 /** How many ended records each slice keeps; the oldest go first. Live ones are never dropped. */
-export const KEEP = { endedCalls: 20, endedJobs: 50, settledSecurity: 20 } as const;
+export const KEEP = { endedCalls: 20, endedJobs: 50, settledSecurity: 20, resolvedApprovals: 50, answeredQuestions: 50, endedActions: 50 } as const;
 
 export type Input =
   | { type: "event"; event: CoreEvent; at: number }
@@ -178,6 +277,9 @@ export const emptyState = (): AppState => ({
   questions: {},
   calls: {},
   security: {},
+  resolved: {},
+  answered: {},
+  actions: {},
 });
 
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -485,6 +587,8 @@ function botsList(st: AppState, result: unknown): AppState {
     const id = str(b.id);
     const sid = str(b.standing_session_id);
     if (id && sid && map[sid] !== id) map = put(map, sid, id);
+    // Asks with no chat (standing orders, security, installs) wait in the executive's chat.
+    if (id && b.kind === "executive" && map[""] !== id) map = put(map, "", id);
   }
   return slice(st, "sessionBots", map);
 }
@@ -519,11 +623,34 @@ function approvalLife(d: Obj): number | undefined {
   return Math.max(0, exp - created);
 }
 
-function toApproval(d: unknown, at: number, prev?: Approval): Approval | undefined {
+const LINK_KEYS = ["chat_session_id", "job_id", "job_title"] as const;
+
+/** The chat link fields Core sent (non-empty strings only). */
+function linkOf(d: Obj | undefined): ApprovalLink {
+  const out: ApprovalLink = {};
+  if (!d) return out;
+  for (const k of LINK_KEYS) {
+    const v = str(d[k]);
+    if (v) out[k] = v;
+  }
+  return out;
+}
+
+/** The chat's last seq right now, or undefined when this app hasn't loaded that chat. */
+function chatSeq(st: AppState, sid: string | undefined): number | undefined {
+  const last = sid ? st.sessions[sid]?.lastSeq : undefined;
+  return last === undefined || last < 0 ? undefined : last;
+}
+
+function toApproval(st: AppState, d: unknown, at: number, prev?: Approval): Approval | undefined {
   if (!isObj(d)) return undefined;
   const id = str(d.approval_id);
   if (!id) return undefined;
   const a: Approval = { ...d, approval_id: id, session_id: str(d.session_id) ?? "", question: str(d.question) ?? "", seenAt: prev?.seenAt ?? at };
+  if (prev?.sent) a.sent = prev.sent;
+  const afterSeq = prev ? prev.afterSeq : chatSeq(st, str(d.chat_session_id) || a.session_id);
+  if (afterSeq === undefined) delete a.afterSeq;
+  else a.afterSeq = afterSeq;
   const life = approvalLife(d);
   const expiresAt = prev?.expiresAt ?? (life === undefined ? undefined : at + life);
   if (expiresAt === undefined) delete a.expiresAt;
@@ -534,11 +661,84 @@ function toApproval(d: unknown, at: number, prev?: Approval): Approval | undefin
 /** Still waiting at `now` (this app's clock)? */
 export const approvalLive = (a: { expiresAt?: number }, now: number): boolean => a.expiresAt === undefined || now <= a.expiresAt;
 
-function toQuestion(d: unknown, at: number, prev?: Question): Question | undefined {
+function toQuestion(st: AppState, d: unknown, at: number, prev?: Question): Question | undefined {
   if (!isObj(d)) return undefined;
   const id = str(d.question_id);
   if (!id) return undefined;
-  return { ...d, question_id: id, session_id: str(d.session_id) ?? "", question: str(d.question) ?? "", options: strs(d.options), seenAt: prev?.seenAt ?? at };
+  const q: Question = { ...d, question_id: id, session_id: str(d.session_id) ?? "", question: str(d.question) ?? "", options: strs(d.options), seenAt: prev?.seenAt ?? at };
+  const afterSeq = prev ? prev.afterSeq : chatSeq(st, q.session_id);
+  if (afterSeq === undefined) delete q.afterSeq;
+  else q.afterSeq = afterSeq;
+  return q;
+}
+
+/**
+ * An approval is over: it leaves the pending slice and is kept as a receipt (S06), with the
+ * question this app saw (or "" when it never saw the ask). A withdrawal is `cancelled` by `policy`.
+ */
+function resolveApproval(st: AppState, id: string, decision: string, by: string, d: Obj | undefined, at: number): AppState {
+  const prev = st.approvals[id];
+  const receipt: Resolved = {
+    approval_id: id,
+    session_id: prev?.session_id ?? str(d?.session_id) ?? "",
+    question: prev?.question ?? "",
+    decision,
+    by,
+    at,
+    seenAt: prev?.seenAt ?? at,
+    ...linkOf(prev),
+    ...linkOf(d),
+  };
+  const sent = prev?.sent;
+  if (sent && sent.decision === decision) receipt.scope = sent.scope;
+  const bot = prev?.card?.bot_id;
+  if (bot) receipt.bot_id = bot;
+  const afterSeq = prev ? prev.afterSeq : chatSeq(st, receipt.chat_session_id ?? receipt.session_id);
+  if (afterSeq !== undefined) receipt.afterSeq = afterSeq;
+  for (const k of ["apply_error", "note", "warning"] as const) {
+    const v = str(d?.[k]);
+    if (v) receipt[k] = v;
+  }
+  const out = slice(st, "resolved", put(st.resolved, id, receipt));
+  return securityResolved(slice(out, "approvals", drop(out.approvals, id)), id, decision, at);
+}
+
+/** A question is over (answered here or elsewhere, replaced, gone): kept so its card can say so. */
+function resolveQuestion(st: AppState, id: string, d: Obj, at: number): AppState {
+  const prev = st.questions[id];
+  const done: Answered = {
+    question_id: id,
+    session_id: prev?.session_id ?? str(d.session_id) ?? "",
+    question: prev?.question ?? "",
+    reason: str(d.reason) ?? "",
+    at,
+    seenAt: prev?.seenAt ?? at,
+  };
+  const job = prev?.job_id ?? str(d.job_id);
+  if (job) done.job_id = job;
+  const afterSeq = prev ? prev.afterSeq : chatSeq(st, done.session_id);
+  if (afterSeq !== undefined) done.afterSeq = afterSeq;
+  const out = slice(st, "answered", put(st.answered, id, done));
+  return slice(out, "questions", drop(out.questions, id));
+}
+
+function toAction(d: Obj, at: number, prev?: Action): Action | undefined {
+  const id = str(d.action_id);
+  const status = str(d.status);
+  if (!id || !status) return undefined;
+  const a: Action = {
+    ...d,
+    action_id: id,
+    session_id: str(d.session_id) ?? "",
+    status,
+    seenAt: at,
+    firstSeen: prev?.firstSeen ?? at,
+    wasAwaiting: prev?.wasAwaiting === true || status === "awaiting_approval",
+  };
+  const ap = str(d.approval_id);
+  if (ap) a.approval_id = ap;
+  else delete a.approval_id;
+  return a;
 }
 
 function toCall(d: unknown, at: number): Call | undefined {
@@ -600,10 +800,16 @@ function jobsList(st: AppState, params: unknown, result: unknown, at: number): A
 function approvalsPending(st: AppState, result: unknown, at: number): AppState {
   const incoming = new Map<string, Approval>();
   for (const x of listOf(result, "approvals")) {
-    const a = toApproval(x, at, isObj(x) ? st.approvals[str(x.approval_id) ?? ""] : undefined);
+    const a = toApproval(st, x, at, isObj(x) ? st.approvals[str(x.approval_id) ?? ""] : undefined);
     if (a) incoming.set(a.approval_id, a);
   }
-  let out = slice(st, "approvals", replaceCovered(st.approvals, incoming, () => true));
+  let out = st;
+  // Core took this app's answer and no longer lists it: it is settled, even for the kinds Core
+  // resolves without an approval.resolved (takeover, inject, proxmox-op, brain tool approvals).
+  for (const a of Object.values(st.approvals)) {
+    if (a.sent && !incoming.has(a.approval_id)) out = resolveApproval(out, a.approval_id, a.sent.decision, "admin", undefined, at);
+  }
+  out = slice(out, "approvals", replaceCovered(out.approvals, incoming, () => true));
   for (const a of incoming.values()) out = securityExpiry(out, a);
   return out;
 }
@@ -612,7 +818,7 @@ function questionList(st: AppState, params: unknown, result: unknown, at: number
   const sid = paramStr(params, "session_id");
   const incoming = new Map<string, Question>();
   for (const x of listOf(result, "questions")) {
-    const q = toQuestion(x, at, isObj(x) ? st.questions[str(x.question_id) ?? ""] : undefined);
+    const q = toQuestion(st, x, at, isObj(x) ? st.questions[str(x.question_id) ?? ""] : undefined);
     if (q) incoming.set(q.question_id, q);
   }
   return slice(st, "questions", replaceCovered(st.questions, incoming, (q) => sid === undefined || q.session_id === sid));
@@ -625,6 +831,31 @@ function callsList(st: AppState, result: unknown, at: number): AppState {
     if (c) incoming.set(c.call_id, c);
   }
   return slice(st, "calls", replaceCovered(st.calls, incoming, (c) => c.state !== "ended"));
+}
+
+/** approval.status states that end an approval, as the decision they record. */
+const FINAL_STATES: Readonly<Record<string, string | undefined>> = { allow: "allow", always: "allow", deny: "deny", cancelled: "cancelled", expired: "expired" };
+
+/**
+ * Core took this app's answer (`{}` or `{warning}`). The approval is not resolved here (nothing
+ * optimistic): Core's approval.resolved does that, and it usually comes first. This records the
+ * scope the answer got, on the receipt or on the approval until it resolves.
+ */
+function answerTaken(st: AppState, params: unknown, result: unknown): AppState {
+  const id = paramStr(params, "approval_id");
+  const decision = paramStr(params, "decision");
+  if (!id || !decision) return st;
+  const warning = isObj(result) ? str(result.warning) : undefined;
+  const scope = decision === "allow" && !warning ? (paramStr(params, "scope") ?? "once") : "once";
+  const done = st.resolved[id];
+  if (done) {
+    if (done.decision !== decision) return st;
+    const next: Resolved = { ...done, scope };
+    if (warning) next.warning = warning;
+    return slice(st, "resolved", put(st.resolved, id, next));
+  }
+  const live = st.approvals[id];
+  return live ? slice(st, "approvals", put(st.approvals, id, { ...live, sent: { decision, scope } })) : st;
 }
 
 // ── security (X5) ────────────────────────────────────────────────────────────
@@ -683,20 +914,24 @@ function onEvent(st: AppState, e: CoreEvent, at: number): AppState {
       return job ? slice(st, "jobs", put(st.jobs, job.id, job)) : st;
     }
     case "approval.requested": {
-      const a = toApproval(d, at, st.approvals[str(d.approval_id) ?? ""]);
+      const a = toApproval(st, d, at, st.approvals[str(d.approval_id) ?? ""]);
       return a ? securityExpiry(slice(st, "approvals", put(st.approvals, a.approval_id, a)), a) : st;
     }
     case "approval.resolved": {
       const id = str(d.approval_id);
-      return id ? securityResolved(slice(st, "approvals", drop(st.approvals, id)), id, str(d.decision), at) : st;
+      return id ? resolveApproval(st, id, str(d.decision) ?? "", str(d.by_device) ?? "", d, at) : st;
     }
     case "question.asked": {
-      const q = toQuestion(d, at);
+      const q = toQuestion(st, d, at, st.questions[str(d.question_id) ?? ""]);
       return q ? slice(st, "questions", put(st.questions, q.question_id, q)) : st;
     }
     case "question.resolved": {
       const id = str(d.question_id);
-      return id ? slice(st, "questions", drop(st.questions, id)) : st;
+      return id ? resolveQuestion(st, id, d, at) : st;
+    }
+    case "action.updated": {
+      const a = toAction(d, at, st.actions[str(d.action_id) ?? ""]);
+      return a ? slice(st, "actions", put(st.actions, a.action_id, a)) : st;
     }
     case "phone.call.changed": {
       const c = toCall(d, at);
@@ -732,13 +967,23 @@ function onResult(st: AppState, method: string, params: unknown, result: unknown
       // Merge only: Core's approval.list covers ask/plan/install, not every kind.
       let rec = st.approvals;
       for (const x of listOf(result, "approvals")) {
-        const a = toApproval(x, at, isObj(x) ? rec[str(x.approval_id) ?? ""] : undefined);
+        const a = toApproval(st, x, at, isObj(x) ? rec[str(x.approval_id) ?? ""] : undefined);
         if (a) rec = put(rec, a.approval_id, a);
       }
       return slice(st, "approvals", rec);
     }
     case "question.list":
       return questionList(st, params, result, at);
+    case "approval.status": {
+      // Read after a `stale` (S06): Core says how it ended. `pending` changes nothing, and so
+      // does `unknown`: Core says that for a live kind it doesn't track (handleApprovalStatus).
+      const r = isObj(result) ? result : undefined;
+      const id = str(r?.approval_id);
+      const decision = FINAL_STATES[str(r?.state) ?? ""];
+      return id && decision ? resolveApproval(st, id, decision, "", r, at) : st;
+    }
+    case "approval.respond":
+      return answerTaken(st, params, result);
     case "phone.calls.list":
       return callsList(st, result, at);
     default: {
@@ -747,6 +992,9 @@ function onResult(st: AppState, method: string, params: unknown, result: unknown
     }
   }
 }
+
+/** Managed action states that are over (ControlServerActions). */
+const ACTION_ENDED: ReadonlySet<string> = new Set(["completed", "failed", "denied", "canceled", "cancelled", "expired", "uncertain"]);
 
 /** Drop the oldest ended records past `max`; returns `rec` itself when under the cap. */
 function capEnded<T>(rec: Record<string, T>, ended: (v: T) => boolean, time: (v: T) => number, max: number): Record<string, T> {
@@ -762,6 +1010,9 @@ function capped(prev: AppState, next: AppState): AppState {
   if (next.jobs !== prev.jobs) out = slice(out, "jobs", capEnded(next.jobs, (j) => !j.active, (j) => j.seenAt, KEEP.endedJobs));
   if (next.calls !== prev.calls) out = slice(out, "calls", capEnded(next.calls, (c) => c.state === "ended", (c) => c.seenAt, KEEP.endedCalls));
   if (next.security !== prev.security) out = slice(out, "security", capEnded(next.security, (c) => c.state !== "awaiting", (c) => c.settledAt ?? 0, KEEP.settledSecurity));
+  if (next.resolved !== prev.resolved) out = slice(out, "resolved", capEnded(next.resolved, () => true, (r) => r.at, KEEP.resolvedApprovals));
+  if (next.answered !== prev.answered) out = slice(out, "answered", capEnded(next.answered, () => true, (q) => q.at, KEEP.answeredQuestions));
+  if (next.actions !== prev.actions) out = slice(out, "actions", capEnded(next.actions, (a) => ACTION_ENDED.has(a.status), (a) => a.seenAt, KEEP.endedActions));
   return out;
 }
 

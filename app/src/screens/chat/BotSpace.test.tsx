@@ -502,6 +502,8 @@ describe("Chat thread (S04)", () => {
   it("shows outlines while the first page loads, never 'Nothing here yet', then the empty state with an action", async () => {
     const c = core();
     c.handle("session.history", () => c.defer());
+    // S06: a waiting ask is a card in the chat, so a chat with one isn't empty. None here.
+    c.handle("approval.pending", () => ({ approvals: [] }));
     const { history } = open("/team/forge", c);
     const log = await thread("Forge");
     expect(await within(log).findByRole("status", { name: "Loading" })).toBeInTheDocument();
