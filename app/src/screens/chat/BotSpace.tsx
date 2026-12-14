@@ -81,7 +81,7 @@ function Space({ botId, sessionId }: { botId: string; sessionId: string | undefi
     <div className={s.space}>
       <header className={s.head}>
         {side.kind === "sheet" ? (
-          <button type="button" className={s.faceOpen} aria-label={panelWords.open(name)} onClick={() => { panelSheet.open(botId); }}>
+          <button type="button" className={s.faceOpen} aria-label={panelWords.open(name)} title={panelWords.open(name)} onClick={() => { panelSheet.open(botId); }}>
             {face}
           </button>
         ) : face}

@@ -22,14 +22,20 @@ import { useConnection, useServices, useToasts } from "./services";
 const drafts = new Map<string, string>();
 const draftListeners = new Set<() => void>();
 
-/**
- * Puts text in a chat's composer from elsewhere (S08: the panel's "Tell Forge something"), and
- * focuses that composer if it is on screen.
- */
+/** Sets a chat's draft (the composer's own typing). Empty text clears it. */
 export function setDraft(sid: string, text: string): void {
   if (text) drafts.set(sid, text);
   else drafts.delete(sid);
   for (const l of draftListeners) l();
+}
+
+/**
+ * Starts a chat's draft from elsewhere (S08: the panel's "Tell Forge something"): the words go in
+ * front of whatever is already typed there, which is never thrown away.
+ */
+export function prefillDraft(sid: string, text: string): void {
+  const had = drafts.get(sid) ?? "";
+  setDraft(sid, had.startsWith(text) ? had : `${text}${had}`);
 }
 
 /** This chat's draft, kept in memory while the app runs (leaving and coming back keeps it). */

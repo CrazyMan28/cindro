@@ -199,7 +199,6 @@ export const tokens = {
   "wakeGlow": 320,
   "facePin": 56,
   "facePanel": 80,
-  "computerThumb": 320,
   "facePinDock": 44,
   "faceRow": 32,
   "faceSub": 20,

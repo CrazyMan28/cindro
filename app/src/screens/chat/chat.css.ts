@@ -2,6 +2,7 @@
 import { keyframes, style } from "@vanilla-extract/css";
 import { vars } from "../../design/theme.css";
 import { Z } from "../../shell/layout";
+import { app } from "../../shell/shell.css";
 
 const focus = { outline: `${vars.size.focus} solid ${vars.color.focus}`, outlineOffset: vars.size.focusGap };
 const press = { transition: `background-color ${vars.duration.tap} ${vars.curve.out}, transform ${vars.duration.tap} ${vars.curve.out}` };
@@ -31,11 +32,19 @@ export const head = style({
   gap: vars.space.s4,
   paddingBottom: vars.space.s3,
   borderBottom: `${vars.size.hairline} solid ${vars.color.line}`,
+  selectors: {
+    // Compact: the header's face and tools sit off the screen's edges, not flush on them.
+    [`${app}[data-size='compact'] &`]: { paddingInline: vars.space.s5 },
+  },
 });
 
 /** On medium and compact the header face opens the bot's panel (S08). */
 export const faceOpen = style({
   flex: "none",
+  display: "grid",
+  placeItems: "center",
+  minWidth: vars.size.control,
+  minHeight: vars.size.control,
   padding: 0,
   border: "none",
   background: "transparent",

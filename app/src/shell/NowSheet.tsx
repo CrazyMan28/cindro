@@ -3,7 +3,7 @@
  * pill opens its parts (each bot's line, the live work, Coming up, Devices) as a sheet. It lives
  * in `?now` so Back closes it; on wider windows the column is there and the sheet steps away.
  */
-import { AnimatePresence, motion as m } from "motion/react";
+import { AnimatePresence, motion as m, useReducedMotion } from "motion/react";
 import { useEffect, useId, useRef } from "react";
 import { shell } from "../copy/strings";
 import { growFrom as GROW, motion } from "../design/motion";
@@ -18,6 +18,9 @@ function Sheet({ compact, onClose }: { compact: boolean; onClose: () => void }) 
   const ref = useRef<HTMLDivElement>(null);
   const from = useRef<HTMLElement>(null);
   const onKeyDown = useDialog({ ref, from, onClose, initial: () => ref.current?.querySelector<HTMLElement>("button") ?? null });
+  // Reduced motion: a fade only, never a scale jump on the way out.
+  const reduced = useReducedMotion();
+  const away = reduced ? { opacity: 0 } : GROW;
   return (
     <>
       <m.div className={s.scrim} onClick={onClose} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={motion.card} />
@@ -27,10 +30,10 @@ function Sheet({ compact, onClose }: { compact: boolean; onClose: () => void }) 
         aria-modal="true"
         aria-labelledby={id}
         className={compact ? s.sheetBottom : s.sheet}
-        initial={GROW}
-        animate={{ opacity: 1, scale: 1 }}
-        exit={GROW}
-        transition={motion.card}
+        initial={away}
+        animate={reduced ? { opacity: 1 } : { opacity: 1, scale: 1 }}
+        exit={away}
+        transition={reduced ? motion.fade : motion.card}
         onKeyDown={onKeyDown}
       >
         <div className={s.sheetHead}>

@@ -24,6 +24,7 @@ import type { YesNo } from "../../services/approvals";
 import { haptic } from "../../services/haptics";
 import { MAX_IMAGES, prepareImage, type PreparedImage } from "../../services/images";
 import { useToasts } from "../../services/services";
+import { useToastLift } from "../../services/toastLift";
 import { IntentChip } from "../../ui/IntentChip";
 import { AttachmentChips } from "./AttachmentChips";
 import * as s from "./chat.css";
@@ -61,6 +62,8 @@ export function Composer({ sid, botId, name, working, model, lastSeq, stop, yesN
   const [activeIndex, setActiveIndex] = useState(0);
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const dockRef = useRef<HTMLDivElement>(null);
+  useToastLift(dockRef);
   const menuId = useId();
 
   const sources = useSlashSources();
@@ -233,7 +236,7 @@ export function Composer({ sid, botId, name, working, model, lastSeq, stop, yesN
   const blind = images.length > 0 && sees === false;
   const busyLabel = working ? t.queue : t.send;
   return (
-    <div className={s.dock}>
+    <div className={s.dock} ref={dockRef}>
       {menu && <SlashMenu id={menuId} groups={groups} active={active?.key} filter={filter} onPick={pick} />}
       {intent && <IntentChip label={intent.label} onOpen={() => { openIntent(intent); }} />}
       <div className={s.composer}>

@@ -4,7 +4,7 @@
  * paper pill for "you are here", serif display titles, a floating ask bar with a serif italic
  * prompt. Layout numbers come from layout.ts; colours, type, sizes and motion from tokens.
  */
-import { keyframes, style, styleVariants } from "@vanilla-extract/css";
+import { createVar, fallbackVar, keyframes, style, styleVariants } from "@vanilla-extract/css";
 import { vars } from "../design/theme.css";
 import { SIZES, Z } from "./layout";
 
@@ -329,7 +329,7 @@ const paperCard = {
 export const askDialog = style({
   ...paperCard,
   position: "fixed",
-  top: "12vh",
+  top: vars.viewport.dialogTop,
   left: 0,
   right: 0,
   marginInline: "auto",
@@ -391,7 +391,7 @@ export const sheetBottom = style({
   left: 0,
   right: 0,
   bottom: 0,
-  maxHeight: "88dvh",
+  maxHeight: vars.viewport.sheetMax,
   overflow: "auto",
   borderTop: `${vars.size.hairline} solid ${vars.color.line}`,
   borderRadius: `${vars.radius.sheet} ${vars.radius.sheet} 0 0`,
@@ -421,8 +421,8 @@ export const iconButton = style({
   flex: "none",
   display: "inline-grid",
   placeItems: "center",
-  width: vars.size.chip,
-  height: vars.size.chip,
+  width: vars.size.control,
+  height: vars.size.control,
   borderRadius: vars.radius.pill,
   border: "none",
   background: vars.color.s4,
@@ -502,11 +502,17 @@ export const pillAction = style({
   selectors: { "&:hover": { background: vars.color.s4Hover }, "&:focus-visible": focusRing, "&:active": { transform: `scale(${vars.pressScale})` } },
 });
 
+/**
+ * How far the bot page's composer reaches up from the window's bottom edge. The composer sets it
+ * on the root while it is on screen, so toasts rise from above it instead of landing on Send.
+ */
+export const composerLift = createVar();
+
 export const toaster = style({
   position: "fixed",
   left: 0,
   right: 0,
-  bottom: vars.space.s8,
+  bottom: `calc(${vars.space.s8} + ${fallbackVar(composerLift, "0rem")})`,
   display: "flex",
   flexDirection: "column",
   alignItems: "center",
@@ -514,8 +520,8 @@ export const toaster = style({
   zIndex: Z.toast,
   pointerEvents: "none",
   selectors: {
-    // Above the bottom bar and the floating ask bar.
-    [at("compact")]: { bottom: `calc(${px(SIZES.bottomBar)} + ${vars.size.control} + ${vars.space.s5} * 3 + env(safe-area-inset-bottom))` },
+    // Above the bottom bar and the floating ask bar (or the composer, when one is up).
+    [at("compact")]: { bottom: `calc(${px(SIZES.bottomBar)} + ${vars.size.control} + ${vars.space.s5} * 3 + env(safe-area-inset-bottom) + ${fallbackVar(composerLift, "0rem")})` },
   },
 });
 
@@ -537,14 +543,20 @@ export const toast = style({
 export const toastAction = style({
   border: "none",
   background: "transparent",
-  padding: 0,
+  minHeight: vars.size.control,
+  padding: `0 ${vars.space.s3}`,
+  // The 44 hit box overhangs the pill instead of fattening it.
+  marginBlock: `calc(${vars.space.s4} * -1)`,
+  borderRadius: vars.radius.pill,
   color: "inherit",
   font: "inherit",
   fontWeight: vars.weight.semibold,
   textDecoration: "underline",
   textUnderlineOffset: vars.size.underline,
   cursor: "pointer",
-  selectors: { "&:focus-visible": focusRing },
+  transition: `background-color ${vars.duration.tap} ${vars.curve.out}`,
+  // A tint of the toast's own ink, so it reads on the inverse pill in both themes.
+  selectors: { "&:hover": { background: "color-mix(in srgb, currentColor 16%, transparent)" }, "&:focus-visible": focusRing },
 });
 
 export const section = style({

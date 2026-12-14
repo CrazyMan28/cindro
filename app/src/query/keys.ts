@@ -39,19 +39,21 @@ export const qk = {
   checkins: () => ["proactive", "checkins"] as const,
   briefings: () => ["proactive", "briefings"] as const,
   workspace: () => ["workspace"] as const,
-  /** A bot's folders and their files on the desktop (S08); under `workspace`, so `workspace.changed` reads them again. */
-  workspaceRoots: (bot: string) => ["workspace", bot, "roots"] as const,
-  workspaceManifest: (bot: string) => ["workspace", bot, "manifest"] as const,
-  /** The phone's folders and one folder's pages (S08). */
-  mobileRoots: () => ["workspace", "mobile", "roots"] as const,
-  mobileEntries: (root: string, dir: string) => ["workspace", "mobile", root, dir] as const,
+  /**
+   * File listings (S08): a bot's folders and their whole tree on the desktop, the phone's folders
+   * and one folder's pages. Their own root, never saved (a manifest is up to 5000 rows); the
+   * `workspace.*` events read them again.
+   */
+  files: () => ["files"] as const,
+  workspaceRoots: (bot: string) => ["files", bot, "roots"] as const,
+  workspaceManifest: (bot: string) => ["files", bot, "manifest"] as const,
+  mobileRoots: () => ["files", "mobile", "roots"] as const,
+  mobileEntries: (root: string, dir: string) => ["files", "mobile", root, dir] as const,
   /** A chat's action history (`action.list`, S08); `action.updated` reads it again. */
   actions: () => ["actions"] as const,
   actionList: (sid: string) => ["actions", sid] as const,
   /** The task fabric (`task.list`, S08); Core sends no event, so it is read again while shown. */
   tasks: () => ["tasks"] as const,
-  /** Tasks given here that Core's list has not shown yet (S08): kept beside it, never fetched. */
-  freshTasks: () => ["fresh-tasks"] as const,
   /** A bot's holds (`ledger.list`, S08). */
   holds: (bot: string) => ["bots", bot, "holds"] as const,
   /** A bot's own memories (`memory.list {owner}`, S08); under `memory`. */

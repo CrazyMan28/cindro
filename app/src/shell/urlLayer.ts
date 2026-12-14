@@ -7,6 +7,7 @@
  * in place.
  */
 import { useNavigate, useRouter, useRouterState, useSearch } from "@tanstack/react-router";
+import { useCallback, useEffect, useRef } from "react";
 import type { AppSearch } from "../routes/search";
 
 declare module "@tanstack/history" {
@@ -24,6 +25,7 @@ export interface UrlLayer<K extends LayerKey> {
   open: (next: NonNullable<AppSearch[K]>) => void;
   /** Change the open layer's value in place. */
   replace: (next: NonNullable<AppSearch[K]>) => void;
+  /** Stable across renders, and once per open: a second call before the URL changes does nothing. */
   close: () => void;
 }
 
@@ -46,14 +48,27 @@ export function useUrlLayer<K extends LayerKey>(key: K): UrlLayer<K> {
     });
   };
 
+  // `close` reads these when it runs, so it can stay one function for the layer's whole life.
+  const latest = useRef({ value, ownEntry, go });
+  const closing = useRef(false);
+  useEffect(() => {
+    latest.current = { value, ownEntry, go };
+  });
+  useEffect(() => {
+    closing.current = false;
+  }, [value]);
+  const close = useCallback(() => {
+    const { value: open, ownEntry: own, go: move } = latest.current;
+    if (open === undefined || closing.current) return;
+    closing.current = true;
+    if (own) router.history.back();
+    else move(undefined, false);
+  }, [router]);
+
   return {
     value,
     open: (next) => { go(next, value === undefined); },
     replace: (next) => { go(next, false); },
-    close: () => {
-      if (value === undefined) return;
-      if (ownEntry) router.history.back();
-      else go(undefined, false);
-    },
+    close,
   };
 }

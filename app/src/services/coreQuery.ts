@@ -8,6 +8,8 @@ export interface CoreQueryOpts {
   refetchInterval?: number;
   /** False holds the read back (S04: until the chat knows its session). */
   when?: boolean;
+  /** "always": read again on every mount (S08: the phone gets no event for some lists). */
+  refetchOnMount?: boolean | "always";
 }
 
 export function useCoreQuery<T>(key: readonly unknown[], fetch: (link: CoreLink) => Promise<T>, { when = true, ...opts }: CoreQueryOpts = {}) {

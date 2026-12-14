@@ -58,7 +58,8 @@ const DECIDED: Record<Root, boolean> = {
   // what Core says now.
   actions: false,
   tasks: false,
-  "fresh-tasks": false,
+  // File listings (S08): a manifest is up to 5000 rows a bot, which would fill the saved cache.
+  files: false,
 };
 const roots = (keep: boolean) => new Set(Object.entries(DECIDED).filter(([, v]) => v === keep).map(([k]) => k));
 /** The query key roots that are saved. Anything else stays in memory. */
