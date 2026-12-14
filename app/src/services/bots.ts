@@ -110,8 +110,9 @@ export function useBusyBots(): { ids: string[]; needsYou: boolean } {
   // A string, so the store hook compares by value and a second's tick re-renders only on change.
   const key = useAppData((d) => {
     const now = sharedClock().now();
-    const busy = knownBots(d).map((b) => [b, activityOf(d, b, now).kind] as const).filter(([, k]) => k !== "idle");
-    return `${busy.some(([, k]) => k === "needs_ok") ? "!" : ""}${busy.map(([b]) => b).join("\n")}`;
+    // A bot whose line has no words yet (a job with no title or status) is not listed.
+    const busy = knownBots(d).map((b) => [b, activityOf(d, b, now)] as const).filter(([, a]) => a.kind !== "idle" && a.text !== "");
+    return `${busy.some(([, a]) => a.kind === "needs_ok") ? "!" : ""}${busy.map(([b]) => b).join("\n")}`;
   });
   const settling = key !== "" && key !== "!";
   useLiveNow(settling);

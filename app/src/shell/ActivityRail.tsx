@@ -4,13 +4,16 @@
  * online or not). Each part says plainly when it has nothing, but only once Core has spoken (X9):
  * before that the column is empty. The Now sheet (S07) shows the same parts on smaller windows.
  */
+import { Link } from "@tanstack/react-router";
 import { pages, shell as copy } from "../copy/strings";
 import { countdown, happeningItems } from "../screens/home/model";
 import * as h from "../screens/home/home.css";
 import { useActivityLine, useBusyBots } from "../services/bots";
 import { useComingUp, useMinuteNow } from "../services/home";
 import { useAppData, useReadiness } from "../services/services";
-import { EXEC_BOT } from "../store/selectors/activity";
+import { elapsed, EXEC_BOT } from "../store/selectors/activity";
+import { useLiveNow } from "../services/chat";
+import { sharedClock } from "../store/clock";
 import { useDeviceDots } from "../services/status";
 import { ActivityLine } from "../ui/ActivityLine";
 import * as s from "./shell.css";
@@ -28,47 +31,93 @@ export function ActivityRail() {
   );
 }
 
-function BotNow({ id, name }: { id: string; name: string }) {
-  const { activity, line } = useActivityLine(id);
-  if (!line) return null;
+interface Task {
+  id: string;
+  title: string;
+  since: number;
+}
+
+/** A task's own row: its title and how long it has run, a link to its bot's chat. */
+function TaskRow({ task, botId, replace }: { task: Task; botId: string | undefined; replace: boolean }) {
+  const now = useLiveNow(true);
+  const time = elapsed((now || sharedClock().now()) - task.since);
+  const body = (
+    <>
+      <span className={s.railTaskWords}>{task.title}</span>
+      <span className={s.railTime}>{` · ${time}`}</span>
+    </>
+  );
   return (
-    <li className={h.row}>
-      <span className={h.title}>{name}</span>
-      <ActivityLine text={line} needsYou={activity.kind === "needs_ok"} />
+    <li>
+      {botId === undefined ? (
+        <span className={s.railTask}>{body}</span>
+      ) : (
+        <Link to="/team/$botId" params={{ botId }} replace={replace} className={s.railTask}>{body}</Link>
+      )}
     </li>
   );
 }
 
-/** Now, Coming up and Devices: the rail's column, or the Now sheet's body. */
-export function RailParts() {
+/**
+ * One busy bot: a link to its page with its line, then its other tasks (oldest first). The task
+ * its line already names is not listed again.
+ */
+function BotNow({ id, name, tasks, replace }: { id: string; name: string; tasks: readonly Task[]; replace: boolean }) {
+  const { activity, line } = useActivityLine(id);
+  const named = activity.title ?? activity.text;
+  const others = tasks.filter((t) => t.title !== named);
+  return (
+    <li className={s.railItem}>
+      <Link to="/team/$botId" params={{ botId: id }} replace={replace} className={s.railBot}>
+        <span className={h.title}>{name}</span>
+        <ActivityLine text={line} needsYou={activity.kind === "needs_ok"} />
+      </Link>
+      {others.length > 0 && (
+        <ul className={h.list} aria-label={copy.side.tasks(name)}>
+          {others.map((t) => <TaskRow key={t.id} task={t} botId={id} replace={replace} />)}
+        </ul>
+      )}
+    </li>
+  );
+}
+
+/**
+ * Now, Coming up and Devices: the rail's column, or the Now sheet's body. `inSheet`: a link
+ * replaces the sheet's history entry, so Back from the page it opens doesn't reopen the sheet.
+ */
+export function RailParts({ inSheet = false }: { inSheet?: boolean }) {
   const busy = useBusyBots().ids;
   const names = useAppData((d) => d.botNames);
+  const sessionBots = useAppData((d) => d.sessionBots);
   const jobs = useAppData((d) => d.jobs);
   const now = useMinuteNow();
   const coming = useComingUp(now).items.slice(0, RAIL_COMING);
   const devices = useDeviceDots();
-  const work = happeningItems(jobs);
+  // Oldest first, so the list doesn't reshuffle as work moves on.
+  const work = happeningItems(jobs).sort((a, b) => a.since - b.since);
+  const byBot = new Map<string, Task[]>();
+  const other: Task[] = [];
+  for (const w of work) {
+    const bot = sessionBots[w.sessionId];
+    if (bot !== undefined && busy.includes(bot)) byBot.set(bot, [...(byBot.get(bot) ?? []), w]);
+    else other.push(w);
+  }
+  const nameOf = (b: string) => names[b] || (b === EXEC_BOT ? copy.cindro : copy.aBot);
   return (
     <>
       <section className={h.railPart} aria-label={copy.side.title}>
         <h2 className={s.sectionTitle}>{copy.side.title}</h2>
         {busy.length > 0 && (
           <ul className={h.list} aria-label={copy.side.bots}>
-            {busy.map((b) => <BotNow key={b} id={b} name={names[b] ?? (b === EXEC_BOT ? copy.cindro : b)} />)}
+            {busy.map((b) => <BotNow key={b} id={b} name={nameOf(b)} tasks={byBot.get(b) ?? []} replace={inSheet} />)}
           </ul>
         )}
-        {work.length === 0 ? (
-          <p className={h.fresh}>{pages.home.happening.empty}</p>
-        ) : (
-          <ul className={h.list}>
-            {work.map((w) => (
-              <li key={w.id} className={h.row}>
-                <span className={h.title}>{w.title}</span>
-                {w.status && <span className={h.sub}>{w.status}</span>}
-              </li>
-            ))}
+        {other.length > 0 && (
+          <ul className={h.list} aria-label={copy.side.other}>
+            {other.map((w) => <TaskRow key={w.id} task={w} botId={undefined} replace={inSheet} />)}
           </ul>
         )}
+        {work.length === 0 && <p className={h.fresh}>{pages.home.happening.empty}</p>}
       </section>
       <section className={h.railPart} aria-label={pages.home.comingUp.title}>
         <h2 className={s.sectionTitle}>{pages.home.comingUp.title}</h2>

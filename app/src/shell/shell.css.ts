@@ -734,3 +734,26 @@ export const modePopover = style({
   boxShadow: vars.elevation.e2.shadow,
   whiteSpace: "nowrap",
 });
+
+/** S07: the rail's Now. Each busy bot is a link to its page; its other tasks sit under it. */
+export const railItem = style({ display: "flex", flexDirection: "column", gap: vars.space.s1, minWidth: 0 });
+const railLink = {
+  display: "flex",
+  minWidth: 0,
+  borderRadius: vars.radius.r1,
+  color: "inherit",
+  textDecoration: "none",
+  selectors: { "&:hover": { color: vars.color.fg }, "&:focus-visible": { outline: `${vars.size.focus} solid ${vars.color.focus}`, outlineOffset: vars.size.focusGap } },
+} as const;
+export const railBot = style({ ...railLink, flexDirection: "column", gap: vars.space.s1, minHeight: vars.size.control, justifyContent: "center" });
+export const railTask = style({
+  ...railLink,
+  alignItems: "baseline",
+  paddingInlineStart: vars.space.s4,
+  color: vars.color.mut,
+  fontSize: vars.type.small.size,
+  lineHeight: vars.type.small.line,
+});
+/** A long title wraps (a file name never runs past the window); the timer keeps its place. */
+export const railTaskWords = style({ minWidth: 0, overflowWrap: "anywhere" });
+export const railTime = style({ flex: "none", whiteSpace: "pre", fontVariantNumeric: vars.type.timer.numeric });

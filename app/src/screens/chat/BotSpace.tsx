@@ -29,6 +29,7 @@ import { useUrlLayer } from "../../shell/urlLayer";
 import * as s from "./chat.css";
 import { Composer } from "./Composer";
 import { StatusLine } from "./StatusLine";
+import { ActivityLine } from "../../ui/ActivityLine";
 import { useJobBindings, useLiveCards } from "../../services/jobs";
 import { ModelChip } from "./ModelChip";
 import { Thread } from "./Thread";
@@ -82,7 +83,7 @@ function Space({ botId, sessionId }: { botId: string; sessionId: string | undefi
         <Face name={name} {...(row?.body ? { body: row.body } : {})} color={row?.color ?? tokens.color.mut} state={faceState} activity={activity.text} size={tokens.size.faceRow} botId={botId} />
         <div className={s.who}>
           <h1 className={s.name}>{name}</h1>
-          <span className={s.line}>{activity.text || t.lede}</span>
+          <span className={s.line}>{activity.text ? <ActivityLine text={activity.text} needsYou={activity.needsYou} /> : t.lede}</span>
         </div>
         <div className={s.tools}>
           <ModelChip model={model.model} instead={model.instead} />

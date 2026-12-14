@@ -373,15 +373,21 @@ export const secure = style({
   selectors: { "&:focus-visible": focusRing, "&:disabled": { opacity: vars.opacity.disabled } },
 });
 
-/** S07: the bot's one activity line (status line, rail, pill); timers in tabular numerals. */
+/**
+ * S07: the bot's one activity line (status line, header, rail, pill). The words take the ellipsis
+ * and the timer never does; only the timer is in tabular numerals (plain words keep their shape).
+ */
 export const activityLine = style({
+  display: "inline-flex",
+  alignItems: "baseline",
+  gap: vars.space.s1,
   minWidth: 0,
-  overflow: "hidden",
-  textOverflow: "ellipsis",
+  maxWidth: "100%",
   whiteSpace: "nowrap",
   fontSize: vars.type.status.size,
   fontWeight: vars.type.status.weight,
-  fontVariantNumeric: vars.type.timer.numeric,
   color: vars.color.mut,
   selectors: { '&[data-needs="true"]': { color: vars.color.amberText } },
 });
+export const activityWords = style({ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" });
+export const activityTime = style({ flex: "none", fontVariantNumeric: vars.type.timer.numeric });

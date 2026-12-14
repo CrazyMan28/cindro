@@ -41,7 +41,7 @@ export const title = style({ fontSize: vars.type.body.size, lineHeight: vars.typ
 export const meta = style({ fontSize: vars.type.small.size, lineHeight: vars.type.small.line, color: vars.color.mut, whiteSpace: "nowrap" });
 
 /** A row's second line: the status of live work, or what kind of ask it is. */
-export const sub = style({ gridColumn: "1 / -1", fontSize: vars.type.small.size, lineHeight: vars.type.small.line, color: vars.color.mut });
+export const sub = style({ gridColumn: "1 / -1", minWidth: 0, overflowWrap: "anywhere", fontSize: vars.type.small.size, lineHeight: vars.type.small.line, color: vars.color.mut });
 
 /** Needs you's kind tag: terracotta, the colour of waiting on you. */
 export const kind = style({ fontSize: vars.type.small.size, color: vars.color.terraText, whiteSpace: "nowrap" });

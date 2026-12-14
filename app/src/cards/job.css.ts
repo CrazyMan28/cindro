@@ -75,7 +75,7 @@ export const status = style({
   color: vars.color.text,
   fontSize: vars.type.status.size,
   fontWeight: vars.type.status.weight,
-  fontVariantNumeric: vars.type.timer.numeric,
+  overflowWrap: "anywhere",
   selectors: { '[aria-busy="true"] &': { color: vars.color.mut, animation: `${shimmer} ${vars.duration.breathe} ${vars.curve.soft} infinite` } },
 });
 

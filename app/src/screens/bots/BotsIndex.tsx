@@ -10,6 +10,7 @@ import { type KeyboardEvent, type ReactNode, useId, useRef, useState } from "rea
 import { pages } from "../../copy/strings";
 import { motion, reduced } from "../../design/motion";
 import { tokens } from "../../design/tokens";
+import { ActivityLine } from "../../ui/ActivityLine";
 import { Face } from "../../face/Face";
 import { Page, Ready } from "../../routes/pages";
 import {
@@ -210,7 +211,7 @@ function ChatRow({ row, pinned, onPin, subs, count }: { row: BotRow; pinned: boo
           <Face name={row.name} body={row.body} color={row.color || tokens.botPalette[0]} state="idle" activity={text} size={tokens.size.faceRow} botId={row.id} />
           <span className={s.who}>
             <span className={s.name}>{row.name}</span>
-            <span className={s.line} data-needs={needsYou ? "true" : undefined}>{said}</span>
+            <span className={s.line} data-needs={needsYou ? "true" : undefined}>{text ? <ActivityLine text={text} needsYou={needsYou} /> : said}</span>
           </span>
           <span className={s.tail}>
             {count !== undefined && count > 0 && <span className={s.badge} title={copy.helpersLabel(count)}>{copy.helpers(count)}</span>}
