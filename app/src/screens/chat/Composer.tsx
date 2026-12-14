@@ -8,7 +8,7 @@
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useId, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
 import { matchIntent, type Intent } from "../../copy/intents";
-import { pages } from "../../copy/strings";
+import { cards, pages } from "../../copy/strings";
 import {
   hasDesktop,
   usePlanMode,
@@ -43,6 +43,8 @@ interface Props {
   stop: () => void;
   /** `/y` and `/n` (S06): the newest live approval in this chat, when there is one. */
   yesNo?: YesNo | undefined;
+  /** A message you typed (S06): a talker's open question closes on it, and reads as your answer. */
+  onTyped?: ((text: string) => void) | undefined;
 }
 
 /** The menu: open on a bare `/word`, or from Commands / Switch; `only` shows one group. */
@@ -50,7 +52,7 @@ interface Menu { only?: "brains" }
 
 const SLASH_WORD = /^\/(\S*)$/;
 
-export function Composer({ sid, botId, name, working, model, lastSeq, stop, yesNo }: Props) {
+export function Composer({ sid, botId, name, working, model, lastSeq, stop, yesNo, onTyped }: Props) {
   const t = pages.chat.composer;
   const navigate = useNavigate();
   const { show } = useToasts();
@@ -144,15 +146,19 @@ export function Composer({ sid, botId, name, working, model, lastSeq, stop, yesN
   const submit = () => {
     const body = text.trim();
     if (!body && images.length === 0) return;
-    const answer = images.length === 0 && yesNo ? yesNoWord(body) : undefined;
-    if (yesNo && answer) {
-      yesNo[answer]();
+    // A whole `/y` or `/n` answers this chat's approval; it is never a message to the bot.
+    const answer = images.length === 0 ? yesNoWord(body) : undefined;
+    if (answer) {
+      if (yesNo) yesNo[answer]();
+      else show(cards.nothingWaiting);
       clear();
       return;
     }
     const action = images.length === 0 ? parseSlash(body, sources) : { kind: "text" as const };
-    if (action.kind === "text") sendMessage(body, images);
-    else runSlash(action);
+    if (action.kind === "text") {
+      onTyped?.(body);
+      sendMessage(body, images);
+    } else runSlash(action);
     clear();
   };
 
@@ -173,7 +179,7 @@ export function Composer({ sid, botId, name, working, model, lastSeq, stop, yesN
       if (e.key === "Enter" && !e.shiftKey && active && !isImeEnter(e.nativeEvent)) {
         e.preventDefault();
         // A whole `/y` or `/n` answers the approval at once; anything else picks from the menu.
-        if (yesNo && yesNoWord(text.trim())) submit();
+        if (yesNoWord(text.trim())) submit();
         else pick(active);
         return;
       }

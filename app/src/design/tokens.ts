@@ -201,6 +201,7 @@ export const tokens = {
   "faceRow": 32,
   "faceSub": 20,
   "approvalSheet": 480,
+  "cardMeasure": 440,
   "threadRow": 88
  },
  "opacity": {

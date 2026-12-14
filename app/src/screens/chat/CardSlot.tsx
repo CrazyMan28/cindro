@@ -1,49 +1,118 @@
 /**
- * One card after a chat's rows (S06): an approval, a question, a ghost waiting for one, or the
- * receipt one collapsed into. It wires the pure cards to services/approvals.ts and opens the
- * approval sheet when Approve needs more than a tap.
+ * One card in a chat (S06): an approval, a question, a ghost waiting for one, or the receipt one
+ * collapsed into. It wires the pure cards to services/approvals.ts, opens the approval sheet when
+ * Approve needs more than a tap, and moves them: a card enters once, a ghost fills in place, and
+ * an answered card folds into its receipt (MOTION §3.4).
  */
+import { AnimatePresence, motion as m } from "motion/react";
+import { type ReactNode, useEffect, useState } from "react";
 import { ApprovalCard } from "../../cards/ApprovalCard";
-import { approvalReceipt } from "../../cards/approvalWords";
+import { approvalReceipt, type RefusalFix } from "../../cards/approvalWords";
+import * as cs from "../../cards/cards.css";
 import { GhostApprovalCard, GhostQuestionCard } from "../../cards/GhostCards";
 import { QuestionCard } from "../../cards/QuestionCard";
 import { cards } from "../../copy/strings";
+import { motion, reduced } from "../../design/motion";
+import { tokens } from "../../design/tokens";
 import { type ChatCard, phoneCanSign, useAnswerQuestion, useApprovalActions, useApprovalFlow, usePinStatus } from "../../services/approvals";
 import { useUrlLayer } from "../../shell/urlLayer";
+import { useReducedMotion } from "../../shell/useReducedMotion";
 import type { Approval, Question } from "../../store/ingest";
 import { ReceiptPill } from "../../ui/ReceiptPill";
 
-export function CardSlot({ card, botName, detail }: { card: ChatCard; botName: string; detail: string }) {
+/** Keys already drawn once: scrolling a card back into view doesn't play its entrance again. */
+const entered = new Set<string>();
+
+type Stage = "ghost" | "live" | "receipt";
+const stageOf = (c: ChatCard): Stage =>
+  c.kind === "ghost-approval" || c.kind === "ghost-question" ? "ghost" : c.kind === "approval" || c.kind === "question" ? "live" : "receipt";
+
+export function CardSlot({ card, botName, detail, face }: { card: ChatCard; botName: string; detail: string; face?: ReactNode }) {
+  const rm = useReducedMotion();
+  const stage = stageOf(card);
+  const [first] = useState(() => !entered.has(card.key));
+  useEffect(() => { entered.add(card.key); }, [card.key]);
+  const denied = card.kind === "approval-receipt" && card.resolved.decision === "deny";
+  const move = reduced(motion.card, rm);
+  return (
+    <AnimatePresence initial={first} mode="popLayout">
+      <m.div
+        key={stage}
+        data-stage={stage}
+        initial={rm ? { opacity: 0 } : stage === "receipt" ? { opacity: 0, scale: tokens.motion.approveSquish } : { opacity: 0, y: tokens.motion.nudge * 4, scale: tokens.motion.approveSquish }}
+        animate={{ opacity: 1, y: 0, x: 0, scale: 1 }}
+        // An answered card folds away: a yes squishes into its pill, a no slides off.
+        exit={rm ? { opacity: 0 } : denied ? { opacity: 0, x: -tokens.motion.nudge * 12 } : { opacity: 0, scale: tokens.motion.approveSquish }}
+        transition={stage === "receipt" ? reduced(motion.land, rm) : move}
+      >
+        <Card card={card} botName={botName} detail={detail} face={face} />
+      </m.div>
+    </AnimatePresence>
+  );
+}
+
+function Card({ card, botName, detail, face }: { card: ChatCard; botName: string; detail: string; face?: ReactNode }) {
   const level = detail === "detailed" ? "detailed" : "simple";
   switch (card.kind) {
     case "approval":
-      return <LiveApproval approval={card.approval} botName={botName} detail={level} />;
+      return <LiveApproval approval={card.approval} botName={botName} detail={level} face={face} />;
     case "ghost-approval":
-      return <GhostApprovalCard botName={botName} label={typeof card.action.label === "string" ? card.action.label : ""} />;
+      return <GhostApprovalCard botName={botName} label={typeof card.action.label === "string" ? card.action.label : ""} face={face} />;
     case "approval-receipt": {
       const r = approvalReceipt(card.resolved, card.mine);
-      return <ReceiptPill tone={r.tone} parts={r.parts} />;
+      return (
+        <div className={cs.receipt}>
+          <ReceiptPill tone={r.tone} parts={r.parts} />
+          {r.error && (
+            <p className={cs.receiptNote}>
+              <span>{r.error}</span> <span>{cards.receipt.applyFix(botName)}</span>
+            </p>
+          )}
+        </div>
+      );
     }
     case "rules-receipt":
       return <ReceiptPill tone="done" parts={[cards.receipt.rules]} />;
     case "question":
-      return <LiveQuestion question={card.question} botName={botName} />;
+      return <LiveQuestion question={card.question} botName={botName} face={face} />;
     case "ghost-question":
-      return <GhostQuestionCard botName={botName} title={card.job.title} />;
+      return <GhostQuestionCard botName={botName} title={card.job.title} face={face} />;
     case "question-receipt":
-      return card.answer !== undefined
-        ? <ReceiptPill tone="done" parts={[cards.receipt.answered(card.answer)]} />
-        : <ReceiptPill tone="done" parts={[cards.receipt.answeredElsewhere]} />;
+      return (
+        <ReceiptPill
+          tone="done"
+          parts={[card.how === "here" && card.answer !== undefined ? cards.receipt.answered(card.answer) : card.how === "elsewhere" ? cards.receipt.answeredElsewhere : cards.receipt.answeredPlain]}
+        />
+      );
   }
 }
 
-function LiveApproval({ approval, botName, detail }: { approval: Approval; botName: string; detail: "simple" | "detailed" }) {
+function LiveApproval({ approval, botName, detail, face }: { approval: Approval; botName: string; detail: "simple" | "detailed"; face: ReactNode }) {
   const flow = useApprovalFlow(approval.approval_id);
   const actions = useApprovalActions(approval);
-  const pin = usePinStatus();
+  const pin = usePinStatus(approval.seenAt);
   const sheet = useUrlLayer("approval");
+  const settings = useUrlLayer("sheet");
   const open = (r: "sheet" | undefined) => {
     if (r === "sheet") sheet.open(approval.approval_id);
+  };
+  const fix = (f: RefusalFix) => {
+    switch (f) {
+      case "retry":
+        void actions.retry().then(open);
+        return;
+      case "once":
+        void actions.approve("once").then(open);
+        return;
+      case "refresh":
+        void actions.refresh();
+        return;
+      case "pair":
+        settings.open("connected");
+        return;
+      case "none":
+        return;
+    }
   };
   return (
     <ApprovalCard
@@ -54,11 +123,13 @@ function LiveApproval({ approval, botName, detail }: { approval: Approval; botNa
       phoneHasKeys={phoneCanSign(pin)}
       onApprove={(scope) => { void actions.approve(scope).then(open); }}
       onDeny={(note) => { void actions.deny(note).then(open); }}
+      onFix={fix}
+      face={face}
     />
   );
 }
 
-function LiveQuestion({ question, botName }: { question: Question; botName: string }) {
+function LiveQuestion({ question, botName, face }: { question: Question; botName: string; face: ReactNode }) {
   const q = useAnswerQuestion(question.question_id);
-  return <QuestionCard question={question} botName={botName} busy={q.busy} failed={q.failed} onAnswer={q.answer} />;
+  return <QuestionCard question={question} botName={botName} busy={q.busy} failed={q.failed} onAnswer={q.answer} face={face} />;
 }

@@ -11,7 +11,7 @@ import { tokens } from "../../design/tokens";
 import { Face } from "../../face/Face";
 import { clientFaceState } from "../../face/faceState";
 import { Ready } from "../../routes/pages";
-import { useChatCards, useYesNo } from "../../services/approvals";
+import { useChatCards, useNoteTyped, useYesNo } from "../../services/approvals";
 import { useBotActivity, useBotRows } from "../../services/bots";
 import {
   sessionRows,
@@ -69,6 +69,9 @@ function Space({ botId, sessionId }: { botId: string; sessionId: string | undefi
   const chatCards = useChatCards({ sid, botId, isExec });
   const approvalSheet = useUrlLayer("approval");
   const yesNo = useYesNo(chatCards, approvalSheet.open);
+  const onTyped = useNoteTyped(chatCards);
+  // A card's header shows who asks: the bot's face, waiting on you (BRIEF §1).
+  const cardFace = <Face name={name} {...(row?.body ? { body: row.body } : {})} color={row?.color ?? tokens.color.mut} state="approval" size={tokens.size.faceRow} botId={botId} />;
   const t = pages.chat;
   return (
     <div className={s.space}>
@@ -76,7 +79,8 @@ function Space({ botId, sessionId }: { botId: string; sessionId: string | undefi
         <Face name={name} {...(row?.body ? { body: row.body } : {})} color={row?.color ?? tokens.color.mut} state={faceState} activity={activity.text} size={tokens.size.faceRow} botId={botId} />
         <div className={s.who}>
           <h1 className={s.name}>{name}</h1>
-          <span className={s.line}>{activity.text || t.lede}</span>
+          {/* While it waits on you the card below says what for; the header just says so. */}
+          <span className={s.line}>{activity.needsYou ? t.waitingOk : activity.text || t.lede}</span>
         </div>
         <div className={s.tools}>
           <ModelChip model={model.model} instead={model.instead} />
@@ -102,6 +106,7 @@ function Space({ botId, sessionId }: { botId: string; sessionId: string | undefi
         streaming={session?.streaming ?? ""}
         offers={session?.offers ?? []}
         cards={chatCards}
+        face={cardFace}
         pending={pending}
         hasOlder={session?.hasOlder === true}
         loadingOlder={feed.loadingOlder}
@@ -110,7 +115,7 @@ function Space({ botId, sessionId }: { botId: string; sessionId: string | undefi
         onSave={(o) => { save(o.file_id, o.name); }}
         caughtUp={caughtUp}
       />
-      <Composer sid={sid} botId={botId} name={name} working={working} model={model.model} lastSeq={lastSeq} stop={stop} yesNo={yesNo} />
+      <Composer sid={sid} botId={botId} name={name} working={working} model={model.model} lastSeq={lastSeq} stop={stop} yesNo={yesNo} onTyped={onTyped} />
     </div>
   );
 }
