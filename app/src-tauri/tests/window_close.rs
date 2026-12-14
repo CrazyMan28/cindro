@@ -18,7 +18,10 @@ fn lib_rs_closes_a_destroyed_windows_share_of_the_link() {
         rest.contains("window_closed"),
         "it calls tauri_cmds::window_closed"
     );
-    let cmds = std::fs::read_to_string(root.join("src/link/tauri_cmds.rs")).unwrap();
+    // A Windows checkout may have CRLF line ends; the search below is for "\n}\n".
+    let cmds = std::fs::read_to_string(root.join("src/link/tauri_cmds.rs"))
+        .unwrap()
+        .replace("\r\n", "\n");
     let f = cmds
         .find("pub async fn window_closed")
         .expect("tauri_cmds::window_closed exists");
