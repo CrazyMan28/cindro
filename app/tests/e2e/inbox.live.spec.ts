@@ -151,7 +151,8 @@ test("@live a whole notification card opens, a filtered-out row fades, and touch
 
   // On a touch screen every Inbox control is at least 48 px tall (DESIGN §4.3).
   if (!d) throw new Error("no jarvisd");
-  const touch = await browser.newContext({ baseURL: test.info().project.use.baseURL, hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+  const base = test.info().project.use.baseURL;
+  const touch = await browser.newContext({ ...(base ? { baseURL: base } : {}), hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
   try {
     const phone = await touch.newPage();
     await phone.goto(`/inbox/updates#${frag(d)}`);
