@@ -16,8 +16,11 @@ import {
   happeningItems,
   homeOrder,
   kindLabel,
+  type NeedsItem,
   needsYouItems,
   problemItems,
+  rowDelay,
+  withHandled,
   reviewItems,
   sectionDelay,
   setupLeft,
@@ -261,5 +264,46 @@ describe("setupProgress (UI 9)", () => {
   it("counts what's done out of all the objectives", () => {
     expect(setupProgress({ done: false, objectives: { a: "addressed", b: "open", c: "skipped", d: "open" } })).toEqual({ done: 2, total: 4 });
     expect(setupProgress(undefined)).toBeNull();
+  });
+});
+
+describe("rows on first appearance (S02 review: UI 10)", () => {
+  it("each row follows its card by one stagger step, at most eight steps", () => {
+    expect(rowDelay(1, 0)).toBeCloseTo(stagger(1) + stagger(0));
+    expect(rowDelay(1, 2)).toBeCloseTo(stagger(1) + stagger(2));
+    expect(rowDelay(0, 20)).toBeCloseTo(stagger(tokens.motion.staggerMax - 1));
+  });
+});
+
+describe("a handled ask settles out (S02 review: UI 1, MOTION §3.8)", () => {
+  const ask = (id: string, extra: Partial<NeedsItem> = {}): NeedsItem => ({ kind: "approval", id, text: id, sessionId: "s", botId: "exec", at: 1, ...extra });
+  const hold = 1200;
+
+  it("keeps a resolved approval or question in its place as handled for the hold, then drops it", () => {
+    const a = ask("a");
+    const b = ask("b", { kind: "question" });
+    const c = ask("c");
+    const first = withHandled([], [a, b, c], 1000, hold);
+    expect(first.map((x) => x.handledUntil)).toEqual([undefined, undefined, undefined]);
+    const after = withHandled(first, [a, c], 2000, hold);
+    expect(after.map((x) => x.item.id)).toEqual(["a", "b", "c"]);
+    expect(after[1]?.handledUntil).toBe(2000 + hold);
+    // Still held a moment later, with its first deadline.
+    expect(withHandled(after, [a, c], 2500, hold)[1]?.handledUntil).toBe(2000 + hold);
+    expect(withHandled(after, [a, c], 2000 + hold, hold).map((x) => x.item.id)).toEqual(["a", "c"]);
+  });
+
+  it("lets an ask that ran out, a fixed problem or a reviewed suggestion simply go", () => {
+    const expired = ask("x", { expiresAt: 1500 });
+    const problem = ask("p", { kind: "problem" });
+    const review = ask("r", { kind: "review" });
+    const shown = withHandled([], [expired, problem, review], 1000, hold);
+    expect(withHandled(shown, [], 2000, hold)).toEqual([]);
+  });
+
+  it("shows an ask that comes back as live again", () => {
+    const a = ask("a");
+    const held = withHandled(withHandled([], [a], 1000, hold), [], 1100, hold);
+    expect(withHandled(held, [a], 1200, hold)).toEqual([{ item: a }]);
   });
 });

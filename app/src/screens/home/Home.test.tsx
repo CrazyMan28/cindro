@@ -8,7 +8,7 @@ import { createMemoryHistory } from "@tanstack/react-router";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../../app";
-import { wait } from "../../design/motion";
+import { ms, wait } from "../../design/motion";
 import { FakeCore, FakeLink } from "../../protocol/link/FakeLink";
 import { memoryStore } from "../../protocol/outbox";
 
@@ -419,6 +419,24 @@ describe("the activity rail adds to the page (S02 review: plan 7; UI 4, 10, 13, 
     const rail = await side();
     await waitFor(() => { expect(within(rail).getAllByRole("region")).toHaveLength(3); });
     expect(within(rail).getAllByRole("region").map((r) => r.dataset.delayStep)).toEqual(["2", "3", "4"]);
+  });
+});
+
+describe("Home's lists move in place (S02 review: UI 1)", () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("keeps an ask handled elsewhere for a moment as Handled, then lets it go", async () => {
+    fakeTime(T0);
+    const { c } = renderApp();
+    const needs = await region("Needs you");
+    await waitFor(() => { expect(needs).toHaveTextContent("Send the invoice to Dana?"); });
+    act(() => { c.emit("approval.resolved", { approval_id: "ap_1", decision: "approve" }); });
+    await waitFor(() => { expect(within(needs).getByText("Handled")).toBeInTheDocument(); });
+    expect(needs).toHaveTextContent("Send the invoice to Dana?");
+    expect(within(needs).queryByRole("button", { name: /Send the invoice to Dana\?/ })).toBeNull();
+    await advance(ms("handledHold") + 100);
+    await waitFor(() => { expect(needs).not.toHaveTextContent("Send the invoice to Dana?"); });
+    expect(needs).toHaveTextContent("Which branch?");
   });
 });
 

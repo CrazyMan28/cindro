@@ -107,6 +107,7 @@
   --size-dot-line: 1.5px;
   --size-measure: 320px;
   --size-page: 760px;
+  --size-page-wide: 880px;
   --size-focus: 2px;
   --size-focus-gap: 2px;
   --size-underline: 3px;
@@ -280,10 +281,12 @@
   --dur-skeleton-min: 300ms;
   --dur-skeleton-slow: 8000ms;
   --dur-done-hold: 6000ms;
+  --dur-handled-hold: 1200ms;
   --dur-undo-hold: 6000ms;
   --dur-copied: 1500ms;
   --dur-shimmer: 1600ms;
   --press-scale: 0.97;
+  --press-scale-wide: 0.99;
   --tint-scrim: 0.55;
   --tint-blur: 14px;
   --e0-bg: var(--bg);
