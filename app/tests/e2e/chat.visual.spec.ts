@@ -52,10 +52,10 @@ function rows(): Row[] {
  */
 const status = (page: Page) => [page.locator('[data-region="top-bar"]')];
 
-/** Connected, with the first ping's latency in. */
+/** Connected, with the first ping's latency in (S01's top bar: "Connected · 8 ms" in one pill). */
 async function connected(page: Page, wide: boolean) {
-  await expect(page.getByText("Connected", { exact: true })).toBeVisible({ timeout: 15_000 });
-  if (wide) await expect(page.getByText(/^\d+ ms$/)).toBeVisible();
+  await expect(page.getByRole("status", { name: "Connection" })).toContainText("Connected", { timeout: 15_000 });
+  if (wide) await expect(page.locator("[data-latency]")).toHaveText(/^(<1|\d+) ms$/);
 }
 
 async function settle(page: Page, wide: boolean) {
