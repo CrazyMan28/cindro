@@ -10,7 +10,7 @@ use std::path::Path;
 use cindro_sidebar_lib::APP_COMMANDS;
 use serde_json::Value;
 
-const COMMANDS: [&str; 16] = [
+const COMMANDS: [&str; 17] = [
     "link_connect",
     "link_call",
     "link_close",
@@ -27,6 +27,7 @@ const COMMANDS: [&str; 16] = [
     "device_close",
     "launch_flags",
     "instance_ready",
+    "popout_open",
 ];
 
 fn text(rel: &str) -> String {
@@ -178,4 +179,53 @@ fn handler_build_manifest_and_capability_list_the_same_commands() {
     ] {
         assert!(handled.iter().any(|h| h == c), "{c} is registered");
     }
+}
+
+/// L03: a pop-out window gets only what a card needs (the shared link, events, closing and
+/// dragging itself); it can't open pop-outs, pair devices or read frames.
+#[test]
+fn a_popout_window_is_granted_only_what_a_card_needs() {
+    let cap = json("capabilities/popout.json");
+    let windows: Vec<&str> = cap["windows"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert_eq!(windows, ["popout-*"]);
+    let mut granted: Vec<&str> = cap["permissions"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    granted.sort_unstable();
+    let mut want = vec![
+        "core:event:allow-listen",
+        "core:event:allow-unlisten",
+        "core:window:allow-close",
+        "core:window:allow-start-dragging",
+        "allow-link-connect",
+        "allow-link-call",
+        "allow-link-close",
+        "allow-link-watch",
+        "allow-link-outbox",
+    ];
+    want.sort_unstable();
+    assert_eq!(granted, want);
+}
+
+/// L03 red team: no capability reaches a remote or framed origin, and every capability names
+/// its windows, so a bot's app frame (an opaque origin) can't call any command.
+#[test]
+fn no_capability_is_open_to_remote_or_framed_pages() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+    let mut seen = 0;
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        seen += 1;
+        let cap: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let name = path.display().to_string();
+        assert!(cap.get("remote").is_none(), "{name} has a remote");
+        assert!(cap.get("webviews").is_none(), "{name} names webviews");
+        let windows = cap["windows"].as_array().unwrap_or_else(|| panic!("{name} names no windows"));
+        assert!(!windows.is_empty(), "{name} names no windows");
+        for w in windows {
+            assert_ne!(w.as_str(), Some("*"), "{name} is open to every window");
+        }
+    }
+    assert_eq!(seen, 2, "main.json and popout.json");
 }
