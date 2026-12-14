@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { CoreError } from "../protocol/contractA/errors";
 import { cliJob, cliSteps } from "../../tests/unit/harness/codeCore";
-import { cleanText, codeRefusal, codingJobs, folderName, jobStateWord, saidArrived, termLines } from "./code";
+import { cleanText, codeRefusal, codingJobs, folderName, jobStateWord, pendingSaid, termLines } from "./code";
 
 describe("cleanText", () => {
   it("strips every control character but newline and tab", () => {
@@ -90,10 +90,28 @@ describe("jobStateWord", () => {
   });
 });
 
-describe("saidArrived", () => {
-  it("what you said has arrived once a user step carries it", () => {
-    expect(saidArrived("try the other fix", cliSteps())).toBe(true);
-    expect(saidArrived("something else", cliSteps())).toBe(false);
+describe("pendingSaid", () => {
+  const said = (key: number, text: string, after: number) => ({ key, text, after, late: false });
+  const user = (seq: number, text: string) => ({ seq, tool: "user", status: text.split("\n")[0], output: text });
+
+  it("what you said has arrived once a newer user step carries it", () => {
+    expect(pendingSaid([said(1, "try the other fix", 2)], cliSteps())).toEqual([]);
+    expect(pendingSaid([said(1, "something else", 2)], cliSteps()).map((s) => s.key)).toEqual([1]);
+  });
+
+  it("a step from before you sent it doesn't count", () => {
+    expect(pendingSaid([said(1, "try the other fix", 3)], cliSteps()).map((s) => s.key)).toEqual([1]);
+  });
+
+  it("each step answers one message: the same words twice need two steps", () => {
+    const two = [said(1, "yes", 3), said(2, "yes", 3)];
+    expect(pendingSaid(two, [...cliSteps(), user(4, "yes")]).map((s) => s.key)).toEqual([2]);
+    expect(pendingSaid(two, [...cliSteps(), user(4, "yes"), user(5, "yes")])).toEqual([]);
+  });
+
+  it("a long message Core cut to 4096 characters still arrives", () => {
+    const long = "x".repeat(5000);
+    expect(pendingSaid([said(1, long, 3)], [...cliSteps(), user(4, `${"x".repeat(4096)}\n… [truncated 904 chars]`)])).toEqual([]);
   });
 });
 

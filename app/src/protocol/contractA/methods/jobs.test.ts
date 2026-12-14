@@ -26,6 +26,15 @@ describe("job methods", () => {
     expect(r.job.steps[0]?.tool).toBe("shell");
   });
 
+  it("jobs.get keeps no host internals (the prompt, device and worker ids, the worktree)", async () => {
+    core.handle("jobs.get", (p) => ({
+      job: { id: p.id, state: "running", repo: "/home/sam/cindro", instructions: "SECRET", device_id: "dev_SECRET", external_session: "cs_SECRET", worker_session_id: "ws_SECRET", worktree: "/home/sam/SECRET-wt", steps: [] },
+    }));
+    const r = await link.call("jobs.get", { id: "j1" });
+    expect(JSON.stringify(r)).not.toContain("SECRET");
+    expect(r.job).toMatchObject({ id: "j1", state: "running", repo: "/home/sam/cindro" });
+  });
+
   it("jobs.get without steps reads as none", async () => {
     core.handle("jobs.get", (p) => ({ job: { id: p.id, state: "done" } }));
     expect((await link.call("jobs.get", { id: "j1" })).job.steps).toEqual([]);

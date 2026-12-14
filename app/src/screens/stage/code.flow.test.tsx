@@ -105,6 +105,52 @@ describe("the Code stage", () => {
     expect(c.seen("jobs.get")).toHaveLength(2);
   });
 
+  it("an ended coding task shows on a direct load (Core's seed lists only active jobs)", async () => {
+    const c = codeCore({ jobs: [cliJob({ state: "done", active: false })] });
+    openStage("/team/forge/task/code", c);
+    const sessions = await within(await code()).findByRole("tablist", { name: "Coding tasks" });
+    expect(within(sessions).getByRole("tab", { name: "Claude Code · Fix CI" })).toBeInTheDocument();
+    expect(c.seen("jobs.list")).toContainEqual({ session_id: "s_forge" });
+  });
+
+  it("a tool's output filled in after its step started shows (Core's step count stays the same)", async () => {
+    const steps = { j1: cliSteps() };
+    steps.j1.push({ job_id: "j1", seq: 4, call_id: "t_4", tool: "Bash", status: "Building", args: {}, output: "", started: 5, ended: 0 });
+    const c = codeCore({ jobs: [cliJob({ step_count: 4 })], steps });
+    openStage("/team/forge/task/code", c);
+    const log = await terminal();
+    await waitFor(() => { expect(log).toHaveTextContent("▸ Building"); });
+    const last = steps.j1[3];
+    if (last) last.output = "built in 3s";
+    act(() => { c.emit("job.changed", cliJob({ step_count: 4, status_at: 3000, tail: ["▸ Building", "  built in 3s"] })); });
+    await waitFor(() => { expect(log).toHaveTextContent("built in 3s"); });
+  });
+
+  it("the same job.changed again reads nothing more", async () => {
+    const c = codeCore();
+    openStage("/team/forge/task/code", c);
+    const log = await terminal();
+    await waitFor(() => { expect(log).toHaveTextContent("› try the other fix"); });
+    act(() => { c.emit("job.changed", cliJob()); });
+    act(() => { c.emit("job.changed", cliJob()); });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(c.seen("jobs.get")).toHaveLength(1);
+  });
+
+  it("a bot whose chat can't be read says so, with Try again (not \"no coding tasks\")", async () => {
+    const c = codeCore();
+    c.handle("bots.list", () => ({ bots: [{ id: "exec", name: "Cindro", kind: "executive" }, { id: "forge", name: "Forge", kind: "specialist" }] }));
+    let fail = true;
+    c.handle("bots.standing", (p) => (fail ? { error: { code: "internal", message: "SECRET" } } : { bot_id: p.id, session_id: `s_${String(p.id)}` }));
+    openStage("/team/forge/task/code", c);
+    const s = await code();
+    expect(await within(s).findByText("Couldn't read Forge's coding tasks.")).toBeInTheDocument();
+    expect(within(s).queryByText("Forge has no coding tasks yet")).toBeNull();
+    fail = false;
+    fireEvent.click(within(s).getByRole("button", { name: "Try again" }));
+    expect(await within(s).findByRole("tab", { name: "Claude Code · Fix CI" })).toBeInTheDocument();
+  });
+
   it("a step's command shows only in Detailed", async () => {
     openStage("/team/forge/task/code", codeCore({ detail: "detailed" }));
     const log = await terminal();
@@ -217,6 +263,23 @@ describe("the Code stage", () => {
     handler?.activate(new MouseEvent("click"), "https://evil.example/");
     expect(open).not.toHaveBeenCalled();
     open.mockRestore();
+  });
+
+  it("saying what an earlier step already said still waits for its own step", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const c = codeCore();
+    openStage("/team/forge/task/code", c);
+    const s = await code();
+    await waitFor(() => { expect(c.seen("jobs.get")).toHaveLength(1); });
+    const log = await terminal();
+    await waitFor(() => { expect(log).toHaveTextContent("› try the other fix"); });
+    const box = await within(s).findByRole("textbox", { name: "Tell Claude Code something…" });
+    fireEvent.change(box, { target: { value: "try the other fix" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => { expect(c.seen("jobs.message")).toHaveLength(1); });
+    expect(await within(log).findAllByText("› try the other fix")).toHaveLength(2);
+    await act(() => vi.advanceTimersByTimeAsync(15_000));
+    expect(await within(s).findByText("Claude Code may not have got that.")).toBeInTheDocument();
   });
 
   it("a refusal is said in words, never Core's", async () => {

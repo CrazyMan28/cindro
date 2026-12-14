@@ -18,7 +18,7 @@ export function cliJob(over: Obj = {}): Obj {
     status: "Running tests",
     status_at: 2000,
     active: true,
-    agent: "claude",
+    agent: "claude_code",
     agent_label: "Claude Code",
     device_id: "dev_SECRET",
     device_name: "Sam's laptop",
@@ -58,7 +58,13 @@ export function codeCore(opts: CodeCoreOpts = {}): FakeCore {
   const jobs = opts.jobs ?? [cliJob()];
   const steps: Record<string, Obj[]> = opts.steps ?? { j1: cliSteps() };
   if (opts.detail) c.handle("ui.prefs.get", () => ({ boot: true, pins: [], rev: 1, detail: opts.detail, motion: "full", theme: "dark", screens: {} }));
-  c.handle("jobs.list", () => ({ jobs }));
+  // As Core: no session → only active jobs (activeJobs()); a session → its latest 50 jobs (or its active ones).
+  c.handle("jobs.list", (p) => {
+    const sid = typeof p.session_id === "string" ? p.session_id : undefined;
+    const activeOnly = p.active_only === true;
+    const mine = jobs.filter((j) => (sid === undefined ? j.active === true : j.session_id === sid && (!activeOnly || j.active === true)));
+    return { jobs: mine.slice(-50) };
+  });
   c.handle("jobs.get", (p) => {
     const id = String(p.id);
     const job = jobs.find((j) => j.id === id);
