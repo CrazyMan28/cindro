@@ -3,7 +3,7 @@
  * pill buttons, serif titles, soft shadows. Terracotta means "needs you", blue "live",
  * green "done". Every value comes from the generated tokens.
  */
-import { keyframes, style, styleVariants } from "@vanilla-extract/css";
+import { globalStyle, keyframes, style, styleVariants } from "@vanilla-extract/css";
 import { vars } from "../design/theme.css";
 
 /** Keyboard focus: a real outline, so it survives forced colours and never paints a halo. */
@@ -24,6 +24,8 @@ const press = {
     "&:focus-visible": focusRing,
     "&:active:not(:disabled)": { transform: `scale(${vars.pressScale})` },
     "&:disabled": { opacity: vars.opacity.disabled, cursor: "not-allowed" },
+    // A button that is busy (Core is working on it) says so without leaving the tab order.
+    "&[aria-disabled='true']": { opacity: vars.opacity.disabled, cursor: "progress" },
   },
 } as const;
 
@@ -166,7 +168,16 @@ export const holdRing = style({
 /** The empty ring: the pill's own ink, faint. */
 export const holdTrack = style({ stroke: "currentColor", opacity: vars.opacity.track, strokeDashoffset: "0" });
 
-export const toggleRow = style({ display: "inline-flex", alignItems: "center", gap: vars.space.s5 });
+/** The whole row is the target: a label round the switch, at least a control tall (DESIGN §4.3). */
+export const toggleRow = style({
+  display: "inline-grid",
+  gridTemplateColumns: "auto minmax(0, 1fr)",
+  alignItems: "center",
+  columnGap: vars.space.s5,
+  minHeight: vars.size.control,
+  cursor: "pointer",
+  selectors: { '&[data-pending="true"]': { cursor: "progress" } },
+});
 
 export const toggle = style({
   position: "relative",
@@ -210,8 +221,23 @@ export const toggle = style({
   },
 });
 
-export const toggleLabel = style({ fontSize: vars.type.body.size, color: vars.color.fg });
-export const pendingText = style({ fontSize: vars.type.small.size, color: vars.color.terraText });
+export const toggleText = style({ display: "flex", flexDirection: "column", gap: vars.space.s1, minWidth: 0 });
+export const toggleLabel = style({ display: "inline-flex", alignItems: "center", gap: vars.space.s2, fontSize: vars.type.body.size, lineHeight: vars.type.body.line, color: vars.color.fg });
+export const toggleIcon = style({ display: "inline-flex", color: vars.color.mut });
+globalStyle(`${toggleIcon} svg`, { width: vars.size.glyph, height: vars.size.glyph });
+export const toggleHint = style({ fontSize: vars.type.small.size, lineHeight: vars.type.small.line, color: vars.color.mut });
+const fadeIn = keyframes({ from: { opacity: 0 }, to: { opacity: 1 } });
+
+/** The waiting words: their own line under the label, fading in. */
+export const pendingText = style({
+  fontSize: vars.type.small.size,
+  lineHeight: vars.type.small.line,
+  color: vars.color.terraText,
+  "@media": {
+    "(prefers-reduced-motion: no-preference)": { animation: `${fadeIn} ${vars.duration.card} ${vars.curve.out}` },
+  },
+  selectors: { ":root[data-motion='reduced'] &": { animation: "none" } },
+});
 
 /** A paper card: the surface for empty and error states. */
 export const state = style({

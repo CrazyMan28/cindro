@@ -87,10 +87,6 @@ export const box = style({ width: vars.size.check, height: vars.size.check, acce
 
 // ── the device code card ───────────────────────────────────────────────────
 export const codeRow = style({ display: "flex", alignItems: "center", gap: vars.space.s5 });
-export const ring = style({ position: "relative", display: "inline-grid", placeItems: "center", flexShrink: 0, width: vars.size.ring, height: vars.size.ring });
-export const ringSvg = style({ position: "absolute", inset: 0, width: "100%", height: "100%", transform: "rotate(-90deg)" });
-export const ringTrack = style({ fill: "none", stroke: vars.color.line, strokeWidth: vars.size.ringStroke });
-export const ringLeft = style({ fill: "none", stroke: vars.color.terra, strokeWidth: vars.size.ringStroke, strokeLinecap: "round" });
 export const code = style({
   margin: 0,
   color: vars.color.fg,

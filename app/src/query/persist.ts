@@ -94,8 +94,16 @@ interface Saved {
   state: DehydratedState;
 }
 
+/**
+ * Parts of a saved root that never leave memory: what bots may use on a device and Sharing are
+ * switches, which must show what Core says now, never a saved guess (P04).
+ */
+const NEVER_PERSIST_PARTS: Readonly<Record<string, ReadonlySet<string>>> = { devices: new Set(["lend", "sharing"]) };
+
 export function shouldPersist(key: readonly unknown[]): boolean {
-  return typeof key[0] === "string" && PERSIST_ROOTS.has(key[0]);
+  if (typeof key[0] !== "string" || !PERSIST_ROOTS.has(key[0])) return false;
+  const part = key[1];
+  return !(typeof part === "string" && NEVER_PERSIST_PARTS[key[0]]?.has(part));
 }
 
 export function memoryPersistStore(initial: string | null = null): PersistStore {

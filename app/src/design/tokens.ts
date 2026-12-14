@@ -215,7 +215,7 @@ export const tokens = {
   "ringStroke": 3,
   "setupPage": 560,
   "brainTile": 180,
-  "qr": 208
+  "qr": 240
  },
  "opacity": {
   "disabled": 0.5,
@@ -451,7 +451,8 @@ export const tokens = {
   "clockHidden": 1000,
   "stillWorking": 30000,
   "prefetchHover": 120,
-  "agentsPoll": 5000
+  "agentsPoll": 5000,
+  "approvalRecheck": 30000
  },
  "tint": {
   "scrim": 0.55,

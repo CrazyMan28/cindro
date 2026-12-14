@@ -3,14 +3,16 @@
  * Connected, Safety and About. The sheet lives in `?sheet=` so Back closes it; it grows from the
  * face (MOTION §3.6), on the right on desktop and from the bottom on compact. Esc closes it.
  */
+import { useSearch } from "@tanstack/react-router";
 import { AnimatePresence, motion as m } from "motion/react";
 import { type KeyboardEvent, type RefObject, useId, useRef, useState } from "react";
 import { shell } from "../copy/strings";
 import { growFrom as GROW, motion } from "../design/motion";
 import { tokens } from "../design/tokens";
 import { Face } from "../face/Face";
-import type { Sheet } from "../routes/search";
+import type { AppSearch, Sheet } from "../routes/search";
 import { PanelFrame } from "../screens/settings/PanelFrame";
+import { SETTINGS_ROWS } from "../screens/settings/registry";
 import { SectionList } from "../screens/settings/SectionList";
 import { SettingsResults, SettingsSearchBox } from "../screens/settings/SettingsSearch";
 import { useDialog } from "./dialog";
@@ -32,10 +34,21 @@ interface SheetProps {
 function CindroSheet({ active, compact, from, onClose, onPick }: SheetProps) {
   const id = useId();
   const ref = useRef<HTMLDivElement>(null);
-  const trap = useDialog({ ref, from, onClose, initial: () => ref.current?.querySelector<HTMLElement>("[aria-current='true']") ?? null });
+  // A place that opened the sheet at a row (a setup card's `row=pair`) starts there, focus included.
+  const search: AppSearch = useSearch({ strict: false });
+  const [focusRow, setFocusRow] = useState<string | undefined>(() => search.row);
+  const startRow = focusRow ? (SETTINGS_ROWS.find((r) => r.id === focusRow)?.in ?? focusRow) : undefined;
+  const trap = useDialog({
+    ref,
+    from,
+    onClose,
+    initial: () =>
+      (startRow ? ref.current?.querySelector<HTMLElement>(`[data-row='${startRow}']`) : null) ??
+      ref.current?.querySelector<HTMLElement>("[aria-current='true']") ??
+      null,
+  });
   const searchRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
-  const [focusRow, setFocusRow] = useState<string | undefined>(undefined);
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
     if (e.key === "/" && !typing) {

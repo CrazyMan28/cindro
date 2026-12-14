@@ -34,7 +34,6 @@ const EVENTS = {
   "device.state": z.looseObject({}),
   "judge.verdict": z.looseObject({}),
   "policy.decision": z.looseObject({}),
-  /** A Brain test's answer (P02): `profile.test` returns `testing`, then this. */
   /** P04: a device paired, left, went on- or offline, or what bots may use on it changed. */
   "devices.changed": z.looseObject({ device_id: z.string().optional() }),
   "coding.changed": z.looseObject({ device_id: z.string().optional() }),
@@ -42,6 +41,7 @@ const EVENTS = {
   "coding.install": z.looseObject({ device_id: z.string(), agent: z.string(), state: z.string(), action: z.string().optional(), message: z.string().optional() }),
   /** A host-security change was applied (or failed) after its OK. */
   "security.configuration_applied": z.looseObject({ approval_id: z.string().optional(), method: z.string().optional(), ok: z.boolean().optional(), error: z.string().optional() }),
+  /** A Brain test's answer (P02): `profile.test` returns `testing`, then this. */
   "profile.test.result": z.looseObject({ provider: z.string(), model: z.string().optional(), ok: z.boolean(), detail: z.string().optional() }),
 } as const;
 

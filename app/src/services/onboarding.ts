@@ -254,7 +254,9 @@ export function useOpenSetupPlace(): (place: string) => void {
   const navigate = useNavigate();
   return useCallback(
     (place: string) => {
-      void navigate({ to: ".", search: (prev: Record<string, unknown>) => ({ ...prev, sheet: PLACE_SHEET[place] ?? "connected" }) });
+      // The phone's place opens Devices ready to add a phone (row=pair), without making a code yet.
+      const row = place === "phone" ? { row: "pair" } : {};
+      void navigate({ to: ".", search: (prev: Record<string, unknown>) => ({ ...prev, sheet: PLACE_SHEET[place] ?? "connected", ...row }) });
     },
     [navigate],
   );

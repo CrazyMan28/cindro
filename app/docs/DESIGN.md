@@ -514,7 +514,7 @@ Per MOTION.md §2. Reduced motion is on when the OS says so (`prefers-reduced-mo
 
 - **Send:** the bubble appears instantly as ◌ "Sending", becomes ✓ on `accepted` (150 ms tick), or shows "Waiting to send" while offline. `request_id` makes retries exactly-once.
 - **Low-risk changes** (pins, reorder, notes, chip taps, simple toggles): applied instantly; on error they shake back with a reason and Try again.
-- **Never optimistic:** approvals, security mutations, `needs_approval` settings. These show "Waiting for your fingerprint…" until `approval.resolved` or `security.configuration_applied`.
+- **Never optimistic:** approvals, security mutations, `needs_approval` settings. These show "Waiting for your OK" (§12) until `approval.resolved` or `security.configuration_applied`.
 - **Stop:** the turn freezes immediately (caret hidden, "Stopping…") and resolves to "Stopped" on `final{cancelled:true}`, never "Done".
 
 ### 8.3 Live status by the face

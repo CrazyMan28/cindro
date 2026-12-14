@@ -50,7 +50,7 @@ export function PanelFrame({ tile, focusRow }: { tile: Sheet; focusRow?: string 
       <h3 id={titleId} className={s.panelTitle}>{title}</h3>
       {tile === "about" && version && <p className={s.note}>{copy.aboutCore(version)}</p>}
       {tile === "you" && <YouPanel />}
-      {tile === "connected" && <ConnectedPanel />}
+      {tile === "connected" && <ConnectedPanel focusRow={focusRow} />}
       {rows.length > 0 && (
         <ul className={s.rows}>
           {rows.map((r) =>

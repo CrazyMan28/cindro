@@ -13,6 +13,7 @@ export const track = style({
 });
 
 export const seg = style({
+  position: "relative",
   minHeight: vars.size.chip,
   minWidth: vars.size.control,
   padding: `0 ${vars.space.s5}`,
@@ -35,6 +36,13 @@ export const seg = style({
     "&:focus-visible": {
       outline: `${vars.size.focus} solid ${vars.color.focus}`,
       outlineOffset: vars.size.focusGap,
+    },
+    // A finger-sized target (DESIGN §4.3: 44 px) round the chip-tall segment, without moving
+    // anything: the hit area reaches past the track's padding above and below.
+    "&::before": {
+      content: "",
+      position: "absolute",
+      inset: `calc((${vars.size.control} - ${vars.size.chip}) / -2) 0`,
     },
   },
 });

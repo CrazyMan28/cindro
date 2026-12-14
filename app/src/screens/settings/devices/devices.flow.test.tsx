@@ -564,7 +564,7 @@ describe("what bots may use (review fixes)", () => {
   it("each switch says what it lets a bot do", async () => {
     const { panel } = await connected(core().c);
     const lend = await laptop(await devices(panel));
-    expect(within(lend).getByRole("switch", { name: "Run commands" })).toHaveAccessibleDescription("Run programs in a terminal");
+    expect(within(lend).getByRole("switch", { name: "Run commands" })).toHaveAccessibleDescription("Run programs and scripts");
     expect(within(lend).getByRole("switch", { name: "Real computer (asks you every time)" })).toHaveAccessibleDescription("Your own mouse, keys and screen.");
   });
 

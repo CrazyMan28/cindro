@@ -9,8 +9,8 @@ const focus = {
 } as const;
 
 export const head = style({ display: "flex", alignItems: "center", justifyContent: "space-between", gap: vars.space.s3, flexWrap: "wrap" });
-export const line = style({ margin: 0, color: vars.color.text, fontSize: vars.type.small.size, lineHeight: vars.type.small.line, overflowWrap: "anywhere" });
-export const hint = style({ margin: 0, color: vars.color.mut, fontSize: vars.type.chip.size, lineHeight: vars.type.small.line });
+export const line = style({ margin: 0, color: vars.color.text, fontSize: vars.type.body.size, lineHeight: vars.type.body.line, overflowWrap: "anywhere" });
+export const hint = style({ margin: 0, color: vars.color.mut, fontSize: vars.type.small.size, lineHeight: vars.type.small.line });
 export const waiting = style({ margin: 0, color: vars.color.terraText, fontSize: vars.type.small.size, fontWeight: vars.weight.medium });
 export const error = style({ margin: 0, color: vars.color.redText, fontSize: vars.type.small.size, lineHeight: vars.type.small.line, overflowWrap: "anywhere" });
 export const good = style({ margin: 0, color: vars.color.greenText, fontSize: vars.type.small.size });
@@ -37,7 +37,7 @@ export const itemName = style({
   lineHeight: vars.type.body.line,
   fontWeight: vars.weight.semibold,
 });
-export const itemSub = style({ color: vars.color.mut, fontSize: vars.type.chip.size, lineHeight: vars.type.small.line });
+export const itemSub = style({ color: vars.color.mut, fontSize: vars.type.small.size, lineHeight: vars.type.small.line });
 
 export const buttons = style({ display: "flex", flexWrap: "wrap", gap: vars.space.s2, alignItems: "center" });
 export const small = style([ui.button.secondary]);
@@ -58,6 +58,8 @@ export const fold = style({
       animation: `${foldIn} ${vars.duration.card} ${vars.curve.out}`,
     },
   },
+  // The app's own Reduced motion setting, not only the OS's.
+  selectors: { ":root[data-motion='reduced'] &": { animation: "none" } },
 });
 
 export const form = style({

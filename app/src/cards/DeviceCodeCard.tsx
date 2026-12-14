@@ -11,11 +11,9 @@ import { tokens } from "../design/tokens";
 import { Face } from "../face/Face";
 import { clock, type DeviceCode } from "../services/onboarding";
 import { useReducedMotion } from "../shell/useReducedMotion";
+import { CountdownRing } from "../ui/CountdownRing";
 import { ReceiptPill } from "../ui/ReceiptPill";
 import * as s from "./SetupCard/setup.css";
-
-const R = 45;
-const ROUND = 2 * Math.PI * R;
 
 export function DeviceCodeCard({ state, leftMs, lifeMs, onCopyOpen, onAgain }: {
   state: DeviceCode;
@@ -45,12 +43,10 @@ export function DeviceCodeCard({ state, leftMs, lifeMs, onCopyOpen, onAgain }: {
         </div>
       </header>
       <div className={s.codeRow}>
-        <span className={s.ring} aria-hidden="true">
-          <svg className={s.ringSvg} viewBox="0 0 100 100">
-            <circle className={s.ringTrack} cx="50" cy="50" r={R} pathLength={ROUND} />
-            <circle className={s.ringLeft} cx="50" cy="50" r={R} strokeDasharray={ROUND} strokeDashoffset={ROUND * (1 - share)} />
-          </svg>
-          <Face name="Cindro" color={tokens.botPalette[0]} state={state.step === "failed" ? "blocked" : "idle"} size={tokens.size.faceRow} />
+        <span aria-hidden="true">
+          <CountdownRing left={share} total={1} tone="needsYou">
+            <Face name="Cindro" color={tokens.botPalette[0]} state={state.step === "failed" ? "blocked" : "idle"} size={tokens.size.faceRow} />
+          </CountdownRing>
         </span>
         <div className={s.titles}>
           {state.step === "asking" && <p className={s.why}>{setup.gettingCode}</p>}

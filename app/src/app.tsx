@@ -42,14 +42,14 @@ export function App({ link, history, wake = false, connectNative, sharingNative 
     <AppProvider link={link}>
       <ConnectNativeContext value={native}>
         <SharingProvider native={sharing}>
-        <LayerProvider>
-          <PrefsSync />
-          <MotionRoot>
-            <WakeGate enabled={wake}>
-              <RouterProvider router={router} />
-            </WakeGate>
-          </MotionRoot>
-        </LayerProvider>
+          <LayerProvider>
+            <PrefsSync />
+            <MotionRoot>
+              <WakeGate enabled={wake}>
+                <RouterProvider router={router} />
+              </WakeGate>
+            </MotionRoot>
+          </LayerProvider>
         </SharingProvider>
       </ConnectNativeContext>
     </AppProvider>
