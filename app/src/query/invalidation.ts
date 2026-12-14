@@ -22,7 +22,7 @@ export const INVALIDATION: Readonly<Record<string, readonly QueryKeyName[]>> = {
   "ui.prefs.changed": ["prefs"],
   "profile.changed": ["profile"],
   "mode.changed": ["mode"],
-  "proactive.changed": ["proactive"],
+  "proactive.changed": ["proactive", "items", "reviews"],
   "workspace.changed": ["workspace"],
   "action.updated": ["actions"],
   "workspace.roots.changed": ["workspace"],

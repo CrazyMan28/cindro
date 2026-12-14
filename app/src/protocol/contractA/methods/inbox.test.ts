@@ -5,6 +5,9 @@ import { methodMeta, methodNames } from "../registry";
 import { proactiveItemsAct } from "./inbox";
 import "./index";
 
+/** A mutating call carries Core's idempotency key (a fresh request_id). */
+const RID: unknown = expect.any(String);
+
 describe("inbox methods", () => {
   let core: FakeCore;
   let link: FakeLink;
@@ -51,7 +54,7 @@ describe("inbox methods", () => {
   it("proactive.items.act sends the chip's action, refuses an unknown one, and is sent once (request_id)", async () => {
     core.handle("proactive.items.act", () => ({ ok: true }));
     await link.call("proactive.items.act", { id: 7, action: "not_important" });
-    expect(core.seen("proactive.items.act")).toEqual([{ id: 7, action: "not_important" }]);
+    expect(core.seen("proactive.items.act")).toEqual([{ id: 7, action: "not_important", request_id: RID }]);
     expect(methodMeta("proactive.items.act")?.mutating).toBe(true);
     expect(() => proactiveItemsAct.params.parse({ id: 7, action: "explode" })).toThrow();
   });

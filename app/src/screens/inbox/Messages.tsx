@@ -63,20 +63,29 @@ function ThreadItem({ row, now, index }: { row: ThreadRow; now: number; index: n
   );
 }
 
+/** "Bot: Hi" is the bot's line, "Caller: Friday?" the other side's; anything else is theirs too. */
+const lineOf = (raw: string): { who: "bot" | "peer"; text: string } => {
+  if (raw.startsWith("Bot: ")) return { who: "bot", text: raw.slice(5) };
+  if (raw.startsWith("Caller: ")) return { who: "peer", text: raw.slice(8) };
+  return { who: "peer", text: raw };
+};
+
 function CallItem({ call, now, index }: { call: RecentCall; now: number; index: number }) {
   const bots = useBotsById();
   const nameOf = useBotName();
   const [open, setOpen] = useState(false);
   const bot = bots.get(call.bot_id);
-  const who = call.bot_id ? nameOf(call.bot_id) : call.peer;
-  const key = call.call_id ?? call.id;
+  const botName = call.bot_id ? nameOf(call.bot_id) : call.bot_name;
+  const peer = call.peer_label || t.caller;
+  const who = botName || peer;
+  const outcome = t.outcomes[call.outcome as keyof typeof t.outcomes] as string | undefined;
   return (
     <Row
-      rowKey={`call:${key}`}
+      rowKey={`call:${call.call_id}`}
       index={index}
       bot={bot}
       fallbackName={who}
-      source={t.source(who, t.call)}
+      source={t.source(who, call.duration_s > 0 ? t.callFor(t.minutes(call.duration_s)) : t.call)}
       time={agoWords(call.started_at, now)}
       after={
         open ? (
@@ -85,17 +94,23 @@ function CallItem({ call, now, index }: { call: RecentCall; now: number; index: 
               <p className={s.hint}>{t.noTranscript}</p>
             ) : (
               <ul className={s.bubbles}>
-                {call.transcript.map((l, i) => (
-                  <li key={i} className={s.bubble} data-mine={(l.who || l.role) === "bot" || (l.who || l.role) === "assistant" ? "true" : "false"}>{l.text}</li>
-                ))}
+                {call.transcript.map((raw, i) => {
+                  const l = lineOf(raw);
+                  return (
+                    <li key={i} className={s.bubble} data-who={l.who}>
+                      <span className={s.speaker}>{l.who === "bot" ? who : peer}</span>
+                      {l.text}
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </section>
         ) : undefined
       }
     >
-      <button type="button" className={s.title} aria-expanded={open} onClick={() => { setOpen((o) => !o); }}>{call.summary || call.peer}</button>
-      {call.duration_s > 0 && <span className={s.source}>{t.minutes(call.duration_s)}</span>}
+      <button type="button" className={s.title} aria-expanded={open} onClick={() => { setOpen((o) => !o); }}>{call.reason || t.callWith(peer)}</button>
+      {outcome && <span className={s.source}>{outcome}</span>}
     </Row>
   );
 }
@@ -215,7 +230,7 @@ export function Messages() {
   type Entry = { at: number; key: string; thread?: ThreadRow; call?: RecentCall };
   const entries: Entry[] = [
     ...(pick === "calls" ? [] : threads.rows.map((r) => ({ at: r.last.created, key: `thread:${r.thread}`, thread: r }))),
-    ...(pick === "messages" ? [] : calls.recent.map((c) => ({ at: c.started_at, key: `call:${c.call_id ?? c.id}`, call: c }))),
+    ...(pick === "messages" ? [] : calls.recent.map((c) => ({ at: c.started_at, key: `call:${c.call_id}`, call: c }))),
   ].sort((a, b) => b.at - a.at);
   if (entries.length === 0) {
     return (

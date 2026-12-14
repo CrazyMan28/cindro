@@ -142,8 +142,14 @@ export const bubble = style({
   whiteSpace: "pre-wrap",
   overflowWrap: "anywhere",
   alignSelf: "flex-start",
-  selectors: { '&[data-mine="true"]': { alignSelf: "flex-end", background: vars.color.fg, color: vars.color.inkFg } },
+  selectors: {
+    '&[data-mine="true"]': { alignSelf: "flex-end", background: vars.color.fg, color: vars.color.inkFg },
+    // A call: the bot on the left on paper, the other side on the right; the ink bubble is only ever you.
+    '&[data-who="bot"]': { alignSelf: "flex-start", background: vars.color.s2 },
+    '&[data-who="peer"]': { alignSelf: "flex-end", background: vars.color.s3 },
+  },
 });
+export const speaker = style({ display: "block", color: vars.color.mut, fontSize: vars.type.chip.size, fontWeight: vars.type.chip.weight });
 export const replyForm = style({ display: "flex", gap: vars.space.s2, alignItems: "flex-end" });
 export const field = style({
   flex: 1,

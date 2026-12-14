@@ -65,16 +65,21 @@ export const qk = {
   onboarding: () => ["onboarding"] as const,
   auth: () => ["auth"] as const,
   phoneSettings: () => ["phone", "settings"] as const,
-  /** Recent calls (`phone.calls.list`, S09); `phone.call.changed` reads them again. */
-  calls: () => ["phone", "calls"] as const,
-  /** Briefs and alerts (`notify.list`, S09); `notify.event` reads them again. */
+  /**
+   * The Inbox (S09). Each is its own root and is never saved: transcripts, email snippets,
+   * message bodies and proposals are content, not lists of names.
+   */
+  /** Recent calls (`phone.calls.list`); `phone.call.changed` reads them again. */
+  calls: () => ["calls"] as const,
+  /** Briefs and alerts (`notify.list`); `notify.event` reads them again. */
   notify: () => ["notify"] as const,
-  /** What Cindro told you about (`proactive.items.list`, S09); under `proactive`. */
-  items: () => ["proactive", "items"] as const,
-  /** What bots want to keep (`review.list`, S09); Core sends no event, so it is read again while shown. */
+  /** What Cindro told you about (`proactive.items.list`); `proactive.changed` reads them again. */
+  items: () => ["items"] as const,
+  /** What bots want to keep (`review.list`); read again on `proactive.changed`, on open and while shown. */
   reviews: () => ["review"] as const,
-  /** Bots' messages to you (`inbox.list`, S09) and one thread; `inbox.message` reads them again. */
+  /** Bots' messages to you (`inbox.list`), the team's threads and one thread; `inbox.message` and `inbox.delivered` read them again. */
   inbox: () => ["inbox"] as const,
+  inboxThreads: (agent: string) => ["inbox", "threads", agent] as const,
   inboxThread: (thread: string) => ["inbox", "thread", thread] as const,
   manifest: () => ["manifest"] as const,
   tuiLayout: () => ["tui", "layout"] as const,

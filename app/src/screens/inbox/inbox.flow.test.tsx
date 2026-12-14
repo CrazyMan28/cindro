@@ -10,6 +10,9 @@ import { App } from "../../app";
 import { FakeCore, FakeLink } from "../../protocol/link/FakeLink";
 import { memoryStore } from "../../protocol/outbox";
 
+/** A mutating call carries Core's idempotency key (a fresh request_id). */
+const RID: unknown = expect.any(String);
+
 type Obj = Record<string, unknown>;
 
 const BOTS: Obj[] = [
@@ -200,14 +203,14 @@ describe("Updates", () => {
     }
     fireEvent.click(within(row).getByRole("button", { name: "Not important" }));
     expect(within(rows).queryByText("Lunch on Friday?")).toBeNull();
-    await waitFor(() => { expect(c.seen("proactive.items.act")).toEqual([{ id: 7, action: "not_important" }]); });
+    await waitFor(() => { expect(c.seen("proactive.items.act")).toEqual([{ id: 7, action: "not_important", request_id: RID }]); });
   });
 
   it("Always tell me keeps the item and says so", async () => {
     const { c } = await open("/inbox/updates", core({ items: [ITEM] }));
     const rows = await list("Updates");
     fireEvent.click(within(rows).getByRole("button", { name: "Always tell me" }));
-    await waitFor(() => { expect(c.seen("proactive.items.act")).toEqual([{ id: 7, action: "important_sender" }]); });
+    await waitFor(() => { expect(c.seen("proactive.items.act")).toEqual([{ id: 7, action: "important_sender", request_id: RID }]); });
     expect(within(rows).getByText("Lunch on Friday?")).toBeInTheDocument();
     expect(await screen.findByText(/always tell you about Dana/i)).toBeInTheDocument();
   });
@@ -228,10 +231,10 @@ describe("Updates", () => {
     const first = within(rows).getByText("Likes oat milk").closest("li") as HTMLElement;
     fireEvent.click(within(first).getByRole("button", { name: "Approve" }));
     expect(within(rows).queryByText("Likes oat milk")).toBeNull();
-    await waitFor(() => { expect(c.seen("review.approve")).toEqual([{ id: 3 }]); });
+    await waitFor(() => { expect(c.seen("review.approve")).toEqual([{ id: 3, request_id: RID }]); });
     const second = within(rows).getByText("Works at night").closest("li") as HTMLElement;
     fireEvent.click(within(second).getByRole("button", { name: "Reject" }));
-    await waitFor(() => { expect(c.seen("review.reject")).toEqual([{ id: 4 }]); });
+    await waitFor(() => { expect(c.seen("review.reject")).toEqual([{ id: 4, request_id: RID }]); });
   });
 
   it("notify.event and proactive.changed read the lists again", async () => {
@@ -274,7 +277,7 @@ describe("Messages & calls", () => {
     await waitFor(() => { expect(c.seen("inbox.ack")).toEqual([{ id: 11 }]); });
     fireEvent.change(within(t).getByRole("textbox", { name: "Reply to Forge" }), { target: { value: "Thanks!" } });
     fireEvent.click(within(t).getByRole("button", { name: "Send" }));
-    await waitFor(() => { expect(c.seen("inbox.send")).toEqual([{ to: "forge", body: "Thanks!", thread: "t1" }]); });
+    await waitFor(() => { expect(c.seen("inbox.send")).toEqual([{ to: "forge", body: "Thanks!", thread: "t1", request_id: RID }]); });
     expect(await within(t).findByText("Thanks!")).toBeInTheDocument();
   });
 

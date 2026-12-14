@@ -16,6 +16,12 @@ import type { qk } from "./keys";
 const VERSION = 1;
 export const PERSIST_MAX_AGE_MS = 7 * 24 * 3_600_000;
 export const PERSIST_THROTTLE_MS = 1000;
+/**
+ * The most one save may hold (characters). Over it, the biggest roots are left out of that save
+ * and the rest is written, so one large list can't make every save fail (localStorage's quota is
+ * shared with the rest of the app).
+ */
+export const PERSIST_BUDGET_CHARS = 1_000_000;
 
 type Root = ReturnType<(typeof qk)[keyof typeof qk]>[0];
 /** Every query key root, decided: true is saved, false never leaves memory. A new root must be added here. */
@@ -58,11 +64,13 @@ const DECIDED: Record<Root, boolean> = {
   // what Core says now.
   actions: false,
   tasks: false,
-  // The Inbox (S09): fine to show from the last visit while Core answers; an act or a reply
-  // always goes to Core, which refuses what no longer applies.
-  notify: true,
-  review: true,
-  inbox: true,
+  // The Inbox (S09): call transcripts, email snippets, message bodies, notifications and
+  // proposals are content (a verification code, a dictated card number), never written.
+  calls: false,
+  items: false,
+  notify: false,
+  review: false,
+  inbox: false,
   "fresh-tasks": false,
 };
 const roots = (keep: boolean) => new Set(Object.entries(DECIDED).filter(([, v]) => v === keep).map(([k]) => k));
@@ -173,6 +181,26 @@ export interface PersistOpts {
 const browserLeave = (): EventTarget | null => (typeof window === "undefined" ? null : window);
 const browserHidden = () => typeof document !== "undefined" && document.visibilityState === "hidden";
 
+/** The save as JSON, with the biggest roots left out until it fits PERSIST_BUDGET_CHARS. */
+function withinBudget(saved: Saved): string {
+  let raw = JSON.stringify(saved);
+  if (raw.length <= PERSIST_BUDGET_CHARS) return raw;
+  const size = new Map<string, number>();
+  for (const q of saved.state.queries) {
+    const root = String(q.queryKey[0]);
+    size.set(root, (size.get(root) ?? 0) + JSON.stringify(q).length);
+  }
+  const biggest = [...size.entries()].sort((a, b) => b[1] - a[1]).map(([root]) => root);
+  const dropped = new Set<string>();
+  for (const root of biggest) {
+    dropped.add(root);
+    const queries = saved.state.queries.filter((q) => !dropped.has(String(q.queryKey[0])));
+    raw = JSON.stringify({ ...saved, state: { ...saved.state, queries } });
+    if (raw.length <= PERSIST_BUDGET_CHARS) break;
+  }
+  return raw;
+}
+
 export function persistQueryCache(client: QueryClient, store: PersistStore, opts: PersistOpts = {}): () => void {
   const throttleMs = opts.throttleMs ?? PERSIST_THROTTLE_MS;
   const now = opts.now ?? Date.now;
@@ -187,7 +215,7 @@ export function persistQueryCache(client: QueryClient, store: PersistStore, opts
       shouldDehydrateMutation: () => false,
     });
     try {
-      store.save(JSON.stringify({ v: VERSION, savedAt: now(), state } satisfies Saved));
+      store.save(withinBudget({ v: VERSION, savedAt: now(), state }));
     } catch {
       // A full or refused store keeps the last save; the app still works from memory.
     }
