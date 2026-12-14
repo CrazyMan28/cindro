@@ -122,7 +122,7 @@ export function stageCore(): FakeCore {
   });
   c.handle("desktop.unwatch", () => ({ removed: true }));
   c.handle("widget.viewing", () => ({ ok: true }));
-  c.handle("desktop.takeover.status", () => takeoverStatus({ user_control: held, held_by_you: held, input_ready: held, state: held ? "user_control" : "ready" }));
+  c.handle("desktop.takeover.status", () => takeoverStatus({ user_control: held, held_by_you: held, controller_connected: held, input_ready: held, state: held ? "user_control" : "ready" }));
   c.handle("desktop.takeover.begin", () => {
     held = true;
     return { ok: true, held: true };
@@ -163,8 +163,21 @@ export function fakePixels() {
   vi.spyOn(HTMLCanvasElement.prototype, "getBoundingClientRect").mockReturnValue({ x: 0, y: 0, left: 0, top: 0, width: 800, height: 600, right: 800, bottom: 600, toJSON: () => ({}) });
 }
 
+/**
+ * Core's phone tiers for the Stage's methods (daemon/src/DeviceServer.cpp's capability map):
+ * the mirror's start and stop and the limits' set ask for a fingerprint.
+ */
+export const CORE_TIERS: Record<string, "read" | "action" | "biometric"> = {
+  "mirror.start": "biometric",
+  "mirror.stop": "biometric",
+  "desktop.budget.set": "biometric",
+  "desktop.budget.get": "read",
+  "agent_desktop.info": "read",
+  "widget.viewing": "action",
+};
+
 /** A paired device of the given role, with the given tiers and a fingerprint prompt to watch. */
-export function deviceLink(c: FakeCore, role: "client" | "phone", tiers: Record<string, "read" | "action" | "biometric"> = {}, confirm = vi.fn(() => Promise.resolve(true))) {
+export function deviceLink(c: FakeCore, role: "client" | "phone", tiers: Record<string, "read" | "action" | "biometric"> = {}, confirm = vi.fn<(reason: string) => Promise<boolean>>(() => Promise.resolve(true))) {
   const caps = new Map(Object.entries(tiers)) as unknown as Capabilities;
   class DeviceLink extends FakeLink {
     private readonly tier = new TierGate(caps, { role, confirm });
