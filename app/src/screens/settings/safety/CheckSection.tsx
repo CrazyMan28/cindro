@@ -98,7 +98,8 @@ function Issue({ issue, lead = false, goTo }: { issue: SecurityIssue; lead?: boo
           </button>
         )}
       </div>
-      <Said outcome={askFirst.outcome} onAgain={askFirst.again} />
+      {/* The step ladder just below says a held change's wait (the wait is shared); this says the rest. */}
+      {askFirst.outcome.kind !== "waiting" && <Said outcome={askFirst.outcome} onAgain={askFirst.again} />}
     </>
   );
 }
