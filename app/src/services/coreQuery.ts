@@ -1,27 +1,39 @@
 /** One Core read as a query, fetched while connected (S02 Home, S03 Team). */
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import type { CoreLink } from "../protocol/link/CoreLink";
 import { useConnection, useServices } from "./services";
 
+/** Extra say over when it fetches: polling where Core sends no event, or off once nothing can change. */
 export interface CoreQueryOpts {
-  /** Re-read every so often while shown (for lists Core sends no event about). */
+  /** Refetch this often (ms) while connected; for data Core changes without an event. */
   refetchInterval?: number;
-  /** False holds the read back (S04: until the chat knows its session). */
+  /** False holds the read back, still showing what it has (S04: until the chat knows its session; S02: once onboarding is done). */
   when?: boolean;
-  /** "always" reads Core again on every mount (S12: Core sends no event when settings change). */
+  /** "always": read again on every mount (S08: the phone gets no event for some lists; S09 reviews and S12: Core sends no event when settings change). */
   refetchOnMount?: boolean | "always";
+  /** How long an answer counts as fresh (default: until an event says otherwise). S10: 0 for searches; S11: a finished setup is asked about again only on its event. */
+  staleTime?: number | ((query: { state: { data: unknown } }) => number);
+  /** How long an unwatched answer is kept. */
+  gcTime?: number;
+  /** Show the last key's answer while a new key loads (S10: the last search answer). */
+  keepPrevious?: boolean;
 }
 
-export function useCoreQuery<T>(key: readonly unknown[], fetch: (link: CoreLink) => Promise<T>, { when = true, ...opts }: CoreQueryOpts = {}) {
+export function useCoreQuery<T>(key: readonly unknown[], fetch: (link: CoreLink) => Promise<T>, { when = true, keepPrevious = false, ...opts }: CoreQueryOpts = {}) {
   const { link } = useServices();
   const { state } = useConnection();
+  const live = !!link && state === "connected";
   return useQuery({
     queryKey: key,
     queryFn: () => {
       if (!link) throw new Error("no link");
       return fetch(link);
     },
-    enabled: when && !!link && state === "connected",
-    ...opts,
+    enabled: when && live,
+    refetchInterval: live && opts.refetchInterval !== undefined ? opts.refetchInterval : false,
+    ...(opts.refetchOnMount !== undefined ? { refetchOnMount: opts.refetchOnMount } : {}),
+    ...(opts.staleTime !== undefined ? { staleTime: opts.staleTime } : {}),
+    ...(opts.gcTime !== undefined ? { gcTime: opts.gcTime } : {}),
+    ...(keepPrevious ? { placeholderData: keepPreviousData } : {}),
   });
 }

@@ -491,6 +491,11 @@ a tool with results) need Core units: tasks V1, V2, V5 and V18 in the todo list.
 - Whether found sign-ins are used automatically or only after "Use them".
 - What is required and what is optional (today only a brain is required).
 - A playful or a calm tone.
+- The vault card's key suffix ("Saved to the vault · OpenAI …a3f"). S11 shows no suffix: the app
+  would have to keep part of the key to show one, so it needs Core to report it (for example
+  `settings.get api_keys_set{openai: "…a3f"}`). Until the user decides or Core reports it, the
+  card says "Saved to the vault · {brain}". Brain keys never reach the model, so the "What I was
+  told" note does not apply to them.
 
 ## 10. Standing rule
 

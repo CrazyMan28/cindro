@@ -3,8 +3,13 @@ import { describe, expect, it } from "vitest";
 import { brainName } from "./onboarding";
 
 describe("brainName", () => {
-  it("keeps Core's own label for a CLI brain", () => {
-    expect(brainName({ id: "codex", label: "Codex" })).toBe("Codex");
+  it("names the Codex brain ChatGPT, the account it signs in with, whichever id Core gives it", () => {
+    expect(brainName({ id: "chatgpt", label: "Codex" })).toBe("ChatGPT");
+    expect(brainName({ id: "codex", label: "Codex" })).toBe("ChatGPT");
+  });
+
+  it("keeps Core's own label for a CLI brain it has no name for", () => {
+    expect(brainName({ id: "gemini_cli", label: "Gemini CLI" })).toBe("Gemini CLI");
   });
 
   it("names an API brain by its vendor, even when Core labels it with the bare word", () => {

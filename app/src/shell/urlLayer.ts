@@ -1,12 +1,14 @@
 /**
  * Overlays that live in the URL (ARCHITECTURE 5.3): `?sheet=` (the Cindro sheet), `?ask=` and
- * `?approval=` (S06), `?now=1` (S07), `?panel=` (S08: a bot's panel as a sheet).
+ * `?approval=` (S06), `?now=` (S07, the Now sheet; any value opens it), `?panel=` (S08: a bot's
+ * panel as a sheet).
  * Opening one pushes a history entry marked as that layer's, so closing it goes back and Back
  * afterwards never reopens it. Changing what an open layer shows (a sheet tile) replaces the
  * entry. A layer that arrived with the URL (a link, a reload) has no entry of its own and closes
  * in place.
  */
 import { useNavigate, useRouter, useRouterState, useSearch } from "@tanstack/react-router";
+import { useCallback, useEffect, useRef } from "react";
 import type { AppSearch } from "../routes/search";
 
 declare module "@tanstack/history" {
@@ -26,6 +28,7 @@ export interface UrlLayer<K extends LayerKey> {
   open: (next: NonNullable<AppSearch[K]>) => void;
   /** Change the open layer's value in place. */
   replace: (next: NonNullable<AppSearch[K]>) => void;
+  /** Stable across renders, and once per open: a second call before the URL changes does nothing. */
   close: () => void;
 }
 
@@ -49,14 +52,27 @@ export function useUrlLayer<K extends LayerKey>(key: K): UrlLayer<K> {
     });
   };
 
+  // `close` reads these when it runs, so it can stay one function for the layer's whole life.
+  const latest = useRef({ value, ownEntry, go });
+  const closing = useRef(false);
+  useEffect(() => {
+    latest.current = { value, ownEntry, go };
+  });
+  useEffect(() => {
+    closing.current = false;
+  }, [value]);
+  const close = useCallback(() => {
+    const { value: open, ownEntry: own, go: move } = latest.current;
+    if (open === undefined || closing.current) return;
+    closing.current = true;
+    if (own) router.history.back();
+    else move(undefined, false);
+  }, [router]);
+
   return {
     value,
     open: (next) => { go(next, value === undefined); },
     replace: (next) => { go(next, false); },
-    close: () => {
-      if (value === undefined) return;
-      if (ownEntry) router.history.back();
-      else go(undefined, false);
-    },
+    close,
   };
 }

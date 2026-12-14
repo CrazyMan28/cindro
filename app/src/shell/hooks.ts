@@ -1,6 +1,6 @@
 /** Small frame hooks: the window width and which place the route is. */
 import { useNavigate, useRouterState } from "@tanstack/react-router";
-import { useCallback, useEffect, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import { useAppData } from "../services/services";
 import { sharedClock } from "../store/clock";
 import { type Approval, approvalLive } from "../store/ingest";
@@ -84,6 +84,26 @@ export function useGoKeys(): void {
     window.addEventListener("keydown", onKey);
     return () => { window.removeEventListener("keydown", onKey); };
   }, [navigate]);
+}
+
+/**
+ * ] folds or unfolds the side column on wide windows and opens the Now sheet on smaller ones
+ * (DESIGN 3.5); never while typing, and not where there is no side slot.
+ */
+export function useSideKey(kind: "column" | "sheet" | "none", toggle: () => void, openSheet: () => void): void {
+  const acts = useRef({ toggle, openSheet });
+  useEffect(() => { acts.current = { toggle, openSheet }; });
+  useEffect(() => {
+    if (kind === "none") return undefined;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "]" || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented || typing(e.target)) return;
+      e.preventDefault();
+      if (kind === "column") acts.current.toggle();
+      else acts.current.openSheet();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => { window.removeEventListener("keydown", onKey); };
+  }, [kind]);
 }
 
 /** Tasks running or queued (the Now pill, Home's Happening now). */

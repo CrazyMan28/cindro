@@ -1,10 +1,11 @@
 //! The Tauri commands for the Contract C device link (a remote desktop client pairing with and
-//! connecting to Cindro Core): `device_pair`, `device_connect`, `device_call`, `device_close`.
-//! Rust holds the device key (OS keychain) and the socket; the webview gets results, events
-//! (`device://event`) and typed states (`device://state`, see [`DeviceState`]) only.
-//! The S01 UI comes later; these stay small.
+//! connecting to Cindro Core): `device_pair`, `device_connect`, `device_call`, `device_close`,
+//! and for S01's Connect and the app's start `device_saved` (which server is paired: its address,
+//! never its key or fp) and `device_forget` ("Use this PC").
+//! Rust holds the device key (OS keychain), the pin and the socket; the webview gets results,
+//! events (`device://event`) and typed states (`device://state`, see [`DeviceState`]) only.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -23,11 +24,13 @@ use crate::identity::{self, Identity};
 pub const STATE: &str = "device://state";
 pub const EVENT: &str = "device://event";
 /// The commands build.rs declares and capabilities/main.json grants.
-pub const COMMANDS: [&str; 4] = [
+pub const COMMANDS: [&str; 6] = [
     "device_pair",
     "device_connect",
     "device_call",
     "device_close",
+    "device_saved",
+    "device_forget",
 ];
 
 /// The paired server, kept in the app's config dir (its key and fp are public).
@@ -107,7 +110,7 @@ fn saved_path<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, LinkErr> {
 }
 
 /// Writes atomically: a temp file renamed over the old one.
-fn save(path: &PathBuf, link: &SavedLink) -> Result<(), LinkErr> {
+pub fn save_link(path: &Path, link: &SavedLink) -> Result<(), LinkErr> {
     let io = |e: std::io::Error| err("io", e.to_string());
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(io)?;
@@ -116,6 +119,54 @@ fn save(path: &PathBuf, link: &SavedLink) -> Result<(), LinkErr> {
     let text = serde_json::to_string_pretty(link).map_err(|e| err("io", e.to_string()))?;
     std::fs::write(&tmp, text).map_err(io)?;
     std::fs::rename(&tmp, path).map_err(io)
+}
+
+/// The saved pairing, or `None` when there is none or it can't be read (the app then starts on
+/// this computer's Core, never blank).
+pub fn read_saved(path: &Path) -> Option<SavedLink> {
+    let text = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// Drops the saved pairing; nothing saved is fine.
+pub fn forget_saved(path: &Path) -> Result<(), LinkErr> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(err("io", e.to_string())),
+    }
+}
+
+/// `host:port` from the saved `ws://host:port/device/ws`.
+pub fn host_of(url: &str) -> Option<String> {
+    let rest = url
+        .strip_prefix("ws://")
+        .or_else(|| url.strip_prefix("wss://"))?;
+    let host = rest.split('/').next()?;
+    (!host.is_empty()).then(|| host.to_string())
+}
+
+/// Whether a new pairing reached the Core this app was paired with before (same fp): the app
+/// keeps what it saved from that Core, and clears it for a new one.
+pub fn same_core(previous: Option<&SavedLink>, fp: &str) -> bool {
+    previous.is_some_and(|p| p.fp == fp)
+}
+
+/// What the webview may know about the paired server: where it is, and this device's id.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedServer {
+    pub host: String,
+    pub device_id: String,
+    pub name: String,
+}
+
+pub fn saved_server(link: &SavedLink) -> SavedServer {
+    SavedServer {
+        host: host_of(&link.url).unwrap_or_default(),
+        device_id: link.device_id.clone(),
+        name: link.name.clone(),
+    }
 }
 
 /// Sends DeviceConn's states and events to the webviews.
@@ -143,6 +194,8 @@ pub struct PairReply {
     pub fp: String,
     /// A phone paired although the ack disagreed with the QR fp.
     pub fp_warning: bool,
+    /// The pairing reached the same Core as the saved one (S01: keep or clear the app's cache).
+    pub same_core: bool,
     pub capabilities: Value,
 }
 
@@ -158,8 +211,10 @@ pub async fn device_pair<R: Runtime>(
     let id = load_identity().await?;
     let url = format!("ws://{host}/device/ws");
     let paired = device::pair(&url, &id, &info(name.clone()), &code, fp.as_deref(), role()).await?;
-    save(
-        &saved_path(&app)?,
+    let path = saved_path(&app)?;
+    let same = same_core(read_saved(&path).as_ref(), &paired.pin.fp);
+    save_link(
+        &path,
         &SavedLink {
             url,
             fp: paired.pin.fp.clone(),
@@ -172,6 +227,7 @@ pub async fn device_pair<R: Runtime>(
         device_id: paired.device_id,
         fp: paired.pin.fp,
         fp_warning: paired.fp_warning.is_some(),
+        same_core: same,
         capabilities: paired.capabilities,
     })
 }
@@ -227,4 +283,22 @@ pub async fn device_close(link: State<'_, Arc<DeviceLink>>) -> Result<(), LinkEr
         c.close().await;
     }
     Ok(())
+}
+
+/// The paired server, if any (address and this device's id; the pin stays here).
+#[tauri::command]
+pub async fn device_saved<R: Runtime>(app: AppHandle<R>) -> Result<Option<SavedServer>, LinkErr> {
+    Ok(read_saved(&saved_path(&app)?).as_ref().map(saved_server))
+}
+
+/// Forgets the paired server and stops its link: the app goes back to this computer's Core.
+#[tauri::command]
+pub async fn device_forget<R: Runtime>(
+    app: AppHandle<R>,
+    link: State<'_, Arc<DeviceLink>>,
+) -> Result<(), LinkErr> {
+    if let Some(c) = link.conn.lock().await.take() {
+        c.close().await;
+    }
+    forget_saved(&saved_path(&app)?)
 }

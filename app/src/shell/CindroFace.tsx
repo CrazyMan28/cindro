@@ -18,6 +18,7 @@ import { searchRows, type SettingsRow } from "../screens/settings/registry";
 import { SectionList } from "../screens/settings/SectionList";
 import { SettingsResults, SettingsSearchBox } from "../screens/settings/SettingsSearch";
 import { useServices } from "../services/services";
+import { useWakeLanding } from "../services/wake";
 import { useDialog } from "./dialog";
 import { typing } from "./hooks";
 import { LayerPortal } from "./LayerPortal";
@@ -145,33 +146,58 @@ function CindroSheet({ active, compact, from, row, onClose, onPick }: SheetProps
             }}
           />
         )}
-        <AnimatePresence mode="popLayout" initial={false}>
-          {query.trim() ? (
-            <SettingsResults key="results" query={query} hits={hits} onPick={pick} onTop={() => { searchRef.current?.focus(); }} />
-          ) : (
-            <PanelFrame key={active} tile={active} takeFocus={takeFocus} />
-          )}
-        </AnimatePresence>
+        {/* The panel and the results cross in one grid cell (shell.css sheetStage: the strict style-src). */}
+        <div className={s.sheetStage}>
+          <AnimatePresence initial={false}>
+            {query.trim() ? (
+              <SettingsResults key="results" query={query} hits={hits} onPick={pick} onTop={() => { searchRef.current?.focus(); }} />
+            ) : (
+              <PanelFrame key={active} tile={active} takeFocus={takeFocus} />
+            )}
+          </AnimatePresence>
+        </div>
       </m.div>
     </>
   );
 }
 
-export function CindroFace({ compact }: { compact: boolean }) {
+/**
+ * The Cindro sheet's layer, wherever `?sheet=` is set. The bars host it beside the face; a page
+ * with no bars (setup, S11) has Shell host it, so a setup card's place still opens.
+ */
+export function CindroSheetLayer({ compact, from }: { compact: boolean; from: RefObject<HTMLElement | null> }) {
   const sheet = useUrlLayer("sheet");
   const row = useRouterState({ select: (st) => st.location.state.row });
+  return (
+    <LayerPortal>
+      <AnimatePresence>
+        {sheet.value && <CindroSheet key="sheet" active={sheet.value} compact={compact} from={from} row={row} onClose={sheet.close} onPick={sheet.replace} />}
+      </AnimatePresence>
+    </LayerPortal>
+  );
+}
+
+export function CindroFace({ compact }: { compact: boolean }) {
+  const sheet = useUrlLayer("sheet");
   const opener = useRef<HTMLButtonElement>(null);
+  const landing = useWakeLanding();
 
   return (
     <>
       <button ref={opener} type="button" className={s.faceButton} aria-label={shell.cindro} aria-haspopup="dialog" onClick={() => { sheet.open("you"); }}>
-        <Face name={shell.cindro} color={CINDRO_COLOR} state="idle" size={32} />
+        {/* The wake's landing spot (S01): hidden while the wake's face flies onto it, then shown. */}
+        <m.span
+          className={s.faceLanding}
+          data-wake-target=""
+          data-landing={String(landing)}
+          initial={false}
+          animate={{ opacity: landing ? 0 : 1 }}
+          transition={motion.fade}
+        >
+          <Face name={shell.cindro} color={CINDRO_COLOR} state="idle" size={32} />
+        </m.span>
       </button>
-      <LayerPortal>
-        <AnimatePresence>
-          {sheet.value && <CindroSheet key="sheet" active={sheet.value} compact={compact} from={opener} row={row} onClose={sheet.close} onPick={sheet.replace} />}
-        </AnimatePresence>
-      </LayerPortal>
+      <CindroSheetLayer compact={compact} from={opener} />
     </>
   );
 }

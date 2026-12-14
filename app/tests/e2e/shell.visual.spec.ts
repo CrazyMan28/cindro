@@ -7,6 +7,12 @@ import { walkSettings } from "./settingsWalk";
 // at the desktop size MOTION §6.4 names (412×915, 1280×800), medium (800) and large (1440). No
 // link, so the pill reads "Not connected" and the page says cindro-core isn't reachable with
 // Connect (X9: no sample data); reduced motion so nothing is mid-animation.
+
+// Home's greeting line shows the date and time (S02): one fixed morning, so every run matches.
+test.beforeEach(async ({ page }) => {
+  await page.clock.setFixedTime(new Date("2026-12-14T09:41:00"));
+});
+
 for (const theme of ["dark", "light"] as const) {
   for (const [size, width, height] of [["compact", 412, 915], ["medium", 800, 900], ["expanded", 1280, 800], ["large", 1440, 900]] as const) {
     test(`shell ${theme} ${size}`, async ({ page }) => {
@@ -22,8 +28,8 @@ for (const theme of ["dark", "light"] as const) {
   }
 }
 
-// The layers over the frame: the Ask card with its terra ring (desktop) and the Cindro sheet
-// above the floating ask and the bottom bar (phone), dark and light.
+// The layers over the frame: the Ask card (desktop) and the Cindro sheet above the floating ask
+// and the bottom bar (phone), dark and light.
 for (const theme of ["dark", "light"] as const) {
   test(`shell ${theme} expanded, Ask open`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
@@ -98,4 +104,37 @@ for (const theme of ["dark", "light"] as const) {
       expect(daemon.mismatches()).toEqual([]);
     });
   }
+}
+
+// S10: Ask's results, its keys and the phone card (input at the bottom, results above it). No
+// link, so only the app's own places and the Cindro sheet's tiles are found, and the footer says
+// the rest wasn't searched; the first row is the active one.
+for (const theme of ["dark", "light"] as const) {
+  for (const [size, width, height] of [["expanded", 1280, 800], ["compact", 412, 915]] as const) {
+    test(`shell ${theme} ${size}, Ask results`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await page.goto(`/home?theme=${theme}`);
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await page.getByRole("button", { name: /Ask/ }).click();
+      const dialog = page.getByRole("dialog", { name: "Ask" });
+      await dialog.getByRole("combobox", { name: "Ask" }).fill("in");
+      await expect(dialog.getByRole("option", { name: "Inbox", exact: true })).toHaveAttribute("aria-selected", "true");
+      await page.evaluate(() => document.fonts.ready);
+      await expect(page).toHaveScreenshot(`shell-${theme}-${size}-ask-results.png`);
+    });
+  }
+
+  test(`shell ${theme} expanded, Ask keys`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.goto(`/home?theme=${theme}`);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await page.getByRole("button", { name: /Ask/ }).click();
+    const dialog = page.getByRole("dialog", { name: "Ask" });
+    await dialog.getByRole("combobox", { name: "Ask" }).fill("?");
+    await expect(dialog.getByRole("region", { name: "Keys" })).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    await expect(page).toHaveScreenshot(`shell-${theme}-expanded-ask-keys.png`);
+  });
 }

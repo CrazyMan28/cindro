@@ -53,7 +53,7 @@ const OFFLINE: Summary = { text: copy.notConnected, tone: "off" };
 
 /** Each tile's summary from what Core said; undefined while it hasn't said; "Not connected" offline. */
 export function useTileSummaries(): Record<Sheet, Summary | undefined> {
-  const name = useBotRows()?.find((r) => r.id === EXEC)?.name;
+  const name = useBotRows().rows?.find((r) => r.id === EXEC)?.name;
   const onboarding = useOnboarding();
   const computer = useComputerToggle().value;
   const version = useCoreVersion().version;
@@ -120,7 +120,7 @@ export function useCoreVersion(): CoreVersion {
  */
 export function useAskCindro(): (text: string) => void {
   const navigate = useNavigate();
-  const sid = useChatSession(EXEC, undefined);
+  const sid = useChatSession(EXEC, undefined).sid;
   return useCallback(
     (text: string) => {
       // Before the session is known, the words wait under the chat's early key (S11 adoptDraft).
