@@ -72,6 +72,19 @@ export const qk = {
   /** The phone's folders and one folder's pages (S08). */
   mobileRoots: () => ["workspace", "mobile", "roots"] as const,
   mobileEntries: (root: string, dir: string) => ["workspace", "mobile", root, dir] as const,
+  /** Settings › Folders (P05): every root, and one root's sync, conflicts and removed files; under `workspace`. */
+  folders: () => ["workspace", "folders"] as const,
+  folderSync: (root: string) => ["workspace", "folders", root, "sync"] as const,
+  folderConflicts: (root: string) => ["workspace", "folders", root, "conflicts"] as const,
+  folderRemoved: (root: string) => ["workspace", "folders", root, "removed"] as const,
+  /** Remote machines (P05, outpost.*) and a machine's Virtual machines (proxmox.*). Core sends no event: each change reads again. */
+  machines: () => ["machines"] as const,
+  vms: (machine: string) => ["machines", machine, "vms"] as const,
+  vmQuestions: (machine: string) => ["machines", machine, "questions"] as const,
+  pinged: (machine: string) => ["machines", machine, "pinged"] as const,
+  scout: (machine: string) => ["machines", machine, "scout"] as const,
+  /** Whether a new machine has paired yet (`outpost.pair_status`, polled while the code shows). */
+  pairStatus: (bootstrap: string) => ["machines", "pair", bootstrap] as const,
   /** A chat's action history (`action.list`, S08); `action.updated` reads it again. */
   actions: () => ["actions"] as const,
   actionList: (sid: string) => ["actions", sid] as const,

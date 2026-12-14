@@ -15,3 +15,5 @@ import "./you";
 import "./howitworks";
 import "./connected";
 import "./devices";
+import "./folders";
+import "./machines";

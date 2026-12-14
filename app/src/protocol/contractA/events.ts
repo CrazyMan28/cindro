@@ -42,6 +42,11 @@ const EVENTS = {
   "coding.install": z.looseObject({ device_id: z.string(), agent: z.string(), state: z.string(), action: z.string().optional(), message: z.string().optional() }),
   /** A host-security change was applied (or failed) after its OK. */
   "security.configuration_applied": z.looseObject({ approval_id: z.string().optional(), method: z.string().optional(), ok: z.boolean().optional(), error: z.string().optional() }),
+  /** P05: a folder's files, where it lives on a computer, its roots (after your OK), a new conflict. */
+  "workspace.changed": z.looseObject({ bot: z.string().optional(), path: z.string().optional() }),
+  "workspace.folders.changed": z.looseObject({ bot: z.string().optional() }),
+  "workspace.roots.changed": z.looseObject({ root_id: z.string().optional(), approval_id: z.string().optional(), applied: z.boolean().optional(), error: z.string().optional() }),
+  "workspace.conflict.detected": z.looseObject({ root_id: z.string().optional() }),
   "profile.test.result": z.looseObject({ provider: z.string(), model: z.string().optional(), ok: z.boolean(), detail: z.string().optional() }),
 } as const;
 

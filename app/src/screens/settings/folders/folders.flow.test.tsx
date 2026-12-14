@@ -51,7 +51,7 @@ function core(opts: Opts = {}) {
       : { conflicts: [], history: [], can_save_merge: true, truncated: false, folders: [] },
   );
   c.handle("workspace.conflict.inspect", () => INSPECT);
-  c.handle("workspace.resolve_conflict", (p) => (opts.resolve ? opts.resolve(p) : { resolved: true, saved_path: String(p.path ?? "") }));
+  c.handle("workspace.resolve_conflict", (p) => (opts.resolve ? opts.resolve(p) : { resolved: true, saved_path: typeof p.path === "string" ? p.path : "" }));
   c.handle("workspace.retention.list", (p) =>
     p.root_id === "r_notes"
       ? { entries: [{ path: "old/draft.md", sha256: "aa", object: "o1", size: 5, permissions: 420, modified_ms: 1, retained_ms: Date.now(), batch_id: "b1" }], retention_days: 30 }

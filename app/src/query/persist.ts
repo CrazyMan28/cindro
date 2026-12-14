@@ -58,6 +58,8 @@ const DECIDED: Record<Root, boolean> = {
   plan: false,
   // One job (S07): its state and steps must be what Core says now.
   job: false,
+  // Remote machines (P05): whether a machine is online must be what outpost-mcp says now.
+  machines: false,
   // The bot panel (S08): an action's or a task's state, and whether it can be cancelled, must be
   // what Core says now.
   actions: false,

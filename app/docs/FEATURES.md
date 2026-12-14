@@ -136,7 +136,7 @@ Totals: A 31 · C 35 · N 51 · P 48 · M 13 = **178 items**.
   - RPC: `vault.list/add/update/remove/login`, `vault.recovery.export/restore`, `vault.vaultwarden.configure/sync`, `browser.profile.list/create/share/remove/acquire/release`.
 - [ ] **A.updates: updates** · W L · Units P07 N09 · Surface SET › Usage & updates › Updates
   - RPC: `update.check`, `update.apply` (host-only). The app shell has its own updater.
-- [ ] **A.remote-machines: Remote machines (Outpost) and Proxmox** · W L A · Units P05 · Surface SET › Connections › Remote machines
+- [ ] **A.remote-machines: Remote machines (Outpost) and Proxmox** · W L A · Units P05 · Surface SET › Connections › Remote machines · P05 built list, pair, run, screen, forget and Virtual machines; `install_*` and `proxmoxop.*` are P05b. **Core gap:** outpost-mcp refusals arrive as success results (`{error}`); `outpost.exec` waits up to 600 s, past the family's 300 s.
   - RPC: `outpost.list/pair_start/pair_status/exec/screenshot/revoke/install_workload/install_dashboard`, `proxmox.status/inventory/report/restart_vm/set_blocklist/send_directive/scout/scout_status/vm_profile/questions/answer/ask_agent/agent_reply/pinged_list/pinged_add/pinged_remove`, `proxmoxop.policy_get/policy_set/pending_list/layout_get/layout_set/tasks_list/tasks_create/tasks_update/tool` · Events: `proxmoxop.approval`, `proxmoxop.layout`.
   - Responses may be deferred up to about 300 s. On a phone these methods return `channel_not_allowed`, so the section is hidden there with an explanation.
 
@@ -306,7 +306,7 @@ Totals: A 31 · C 35 · N 51 · P 48 · M 13 = **178 items**.
 - [ ] **P.phone-tools** · A · Units A08 · Torch, battery, volume, timers, apps, location, share, dial, notifications, files, screen capture, each off/ask/on, with OS permission state. `devices.lend.set`. `phone.capabilities` is a **Core gap**; the lend map is used until it lands.
 - [ ] **P.usage-backups** · W L A · Units P07 · Usage, limits and resets (reported vs estimated), budgets and fallbacks, last backup, restore tests, release, updates. `auth.chatgpt.limits`, `proactive.usage`, `usage.*`, `audit.verify/export`.
 - [ ] **P.design-tokens** · W L A · Units F02 · The B+ "Paper plus" look (ui/BRIEF.md, motion per ui/MOTION.md), generated from the app's own `app/design/tokens.json` by `app/design/gen_tokens.ts` (`bun run tokens:check` in CI). Inter, Instrument Serif and JetBrains Mono, bundled (OFL). Never from the repo-root `design/` (Rule 0).
-- [ ] **P.proxmox-fleet** · W L · Units P05 · Reports, VM questions (option pills plus free text), Pinged rules, scout progress, VM profiles. Questions go to the Inbox.
+- [ ] **P.proxmox-fleet** · W L · Units P05 · Reports, VM questions (option pills plus free text), Pinged rules, scout progress, VM profiles. Questions go to the Inbox. **Core gap (P05):** questions are not Inbox items and Core sends no event for them (the app reads `proxmox.questions` while a machine is open); scout progress and pairing are polled (no events). Reports, VM profiles and ask-the-agent → P05b.
 
 ## M · Missed features (catalog addendum)
 

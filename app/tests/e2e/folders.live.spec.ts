@@ -26,5 +26,5 @@ test("@live Folders and Remote machines on a fresh Core", async ({ page }) => {
   await expect(list.getByRole("heading", { name: "Cindro" })).toBeVisible();
   await expect(list.getByText("Synced by the Cindro app on each computer")).toBeVisible({ timeout: 15_000 });
   const machines = panel.getByRole("region", { name: "Remote machines" });
-  await expect(machines.getByText("Remote machines aren't running on cindro-core.")).toBeVisible({ timeout: 40_000 });
+  await expect(machines.getByText(/^Remote machines aren't running on .+\.$/)).toBeVisible({ timeout: 40_000 });
 });

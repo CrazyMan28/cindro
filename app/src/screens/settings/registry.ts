@@ -44,7 +44,9 @@ export const SETTINGS_ROWS: readonly SettingsRow[] = [
   { id: "extension", tile: "connected", card: "device", section: true, in: "devices", hostOnly: true },
   { id: "coding", tile: "connected", card: null, section: true },
   { id: "calls", tile: "connected", card: "calls" },
-  { id: "folders", tile: "connected", card: "workspace" },
+  { id: "folders", tile: "connected", card: "workspace", section: true },
+  { id: "machines", tile: "connected", card: null, section: true },
+  { id: "vms", tile: "connected", card: null, section: true, in: "machines" },
   { id: "computer", tile: "safety", card: "permissions", toggle: "computer" },
   { id: "botPermissions", tile: "safety", card: "bot_permission" },
   { id: "accountAccess", tile: "safety", card: "connector_access" },
@@ -61,6 +63,8 @@ export const NO_CARD: Readonly<Record<string, string>> = {
   lock: "auth_lock_enabled is a security key: turning it off needs a second OK, never a card.",
   tools: "Core has no setup card for tool connections or add-ons (P03): adding one is a host-security change made here.",
   coding: "Core has no setup card for coding agents (P04): installing and signing in are coding.install/coding.login, made here.",
+  machines: "Core has no setup card for remote machines (P05): pairing one runs an install command on that machine, made here.",
+  vms: "Core has no setup card for virtual machines (P05): they live inside a remote machine that runs Proxmox, set here.",
 };
 
 /** Card kinds about one item, which no Settings row stands for. */
