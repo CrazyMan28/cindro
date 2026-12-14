@@ -5,7 +5,7 @@
  * from the address bar at once so the key never lands in history. Any fragment with a key is
  * wiped, read or refused, at start and on every later hashchange.
  */
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { CoreLink } from "../protocol/link/CoreLink";
 import { TauriLink, type TauriIpc } from "../protocol/link/TauriLink";
@@ -48,6 +48,11 @@ export interface LinkEnv {
 const tauriIpc: TauriIpc = {
   invoke: (cmd, args) => invoke(cmd, args),
   listen: (event, fn) => listen(event, fn),
+  channel: (onMessage) => {
+    const c = new Channel<ArrayBuffer>();
+    c.onmessage = onMessage;
+    return c;
+  },
 };
 
 export function createLink(env: LinkEnv): CoreLink | null {

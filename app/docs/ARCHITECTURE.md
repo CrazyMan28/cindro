@@ -57,6 +57,8 @@ app/
   eslint.config.js stylelint.config.js
   src/
     main.tsx  app.tsx
+    gallery/         Gallery.tsx (VITE_GALLERY=1 visual stories) framesProbe.ts (F12: decodeFrame for the
+                     8 ms check, `/?frames-probe`, test bundle only)
     design/          tokens.css tokens.ts (generated) theme.css.ts motion.ts
     face/            spec.ts (typed design/face-spec.json, the Rule 0 exception) faceMath.ts (sampler, keyframes)
                      faceState.ts (Core's ladder mirror, clientFaceState, labels) personality.ts (tempo, tricks,
@@ -68,7 +70,8 @@ app/
                      errors.ts events.ts (F06)
       contractC/     capabilities.ts tierGate.ts launcherGrant.ts handshake.ts
       agentPhone/    AgentPhoneClient.ts CorePhoneBridge.ts NativePhoneBridge.ts frames.ts
-      frames/        binaryFrame.ts (u32 BE header ≤4096 + JPEG ≤2 MiB)
+      frames/        binaryFrame.ts (u32 BE header ≤4096 + JPEG ≤2 MiB; splitFrame, decodeFrame, drawFrame)
+                     watches.ts (F12: shared desktop watches) testFrames.ts (test helpers)
       redact.ts  requestId.ts  timeouts.ts  backoff.ts
       outbox.ts (F06: Outbox, OutboxStore, memoryStore/browserStore)  resume.ts (F06: Cursor,
                      SubscriptionUnion, subscribeParams, eventsSince, ReplayCounter)
@@ -104,8 +107,10 @@ app/
       main.rs lib.rs
       link/          mod.rs control.rs (ControlConn, redact) manager.rs (the app-wide Link,
                      reconnect loop, Emitter, F06 resume steps) tauri_cmds.rs (link_connect/call/close; F06
-                     link_send/watch/outbox/outbox_retry/outbox_discard) backoff.rs
-                     frames.rs device.rs (one Contract C handshake) handshake.rs heartbeat.rs
+                     link_send/watch/outbox/outbox_retry/outbox_discard; F12 link_frames/link_frames_ack,
+                     window_closed) backoff.rs
+                     frames.rs (F12: also split_binary) frame_router.rs (F12: per-window frame credit)
+                     device.rs (one Contract C handshake) handshake.rs heartbeat.rs
                      device_conn.rs (DeviceConn supervisor, DeviceEmitter) device_cmds.rs
                      (device_pair/connect/call/close) outbox.rs resume.rs subscriptions.rs agent_phone.rs
       config.rs      (admin_token, config.toml ports via the daemon's flat parser, remote_server.json)
@@ -122,8 +127,8 @@ app/
     contract/        harness/{jarvisd,mockBrain,ports,session,proxy}.ts *.contract.test.ts link-conformance.ts
                      outbox-conformance.ts (F06) fakeDaemon.ts (FakeCore behind a WebSocket)
                      fakeTauri.ts (FakeCore behind fake IPC; F06: the outbox via LocalResume, as Rust)
-    vectors/         frames.json backoff.json handshake.json outbox.json resume.json (shared by the
-                     TS and Rust tests)
+    vectors/         frames.json backoff.json handshake.json outbox.json resume.json binary-frames.json
+                     (F12) (shared by the TS and Rust tests)
     fake-daemon/     server.ts recorder.ts cassette.ts record.ts cassettes/*.json
     e2e/             *.spec.ts (Playwright; fake + live projects)
     visual/          *.visual.spec.ts (screenshots)
@@ -206,6 +211,8 @@ interface CoreLink {                                   // F04, src/protocol/link
   send(msg: OutboxMessage, opts?: { secure?: boolean }): Promise<SendOutcome>;      // session.send through the outbox
   outbox(): readonly OutboxItem[];  onOutbox(fn): Unsubscribe;
   retrySend(requestId: string): Promise<void>;  discardSend(requestId: string): void;
+  // F12 (§4.5):
+  onFrame(fn: (f: BinaryFrame) => void): Unsubscribe;    // split binary frames (desktop.frame, mirror.frame)
 }
 interface CallOpts {
   timeoutMs?: number | null; requestId?: string;
@@ -215,15 +222,15 @@ interface CallOpts {
 type SendOutcome = { status: 'sent' | 'queued'; request_id: string };
 ```
 
-A device link (`role` client or phone) runs its TierGate in `callRaw` before anything is sent, and only while connected, so a phone is never asked for a call that cannot go. Errors take the link's role for their copy. Owed by later units: `frames()` (binary frames, L units), `lease()` (`widget.viewing`, F12), `signal` in `CallOpts` (L units).
+A device link (`role` client or phone) runs its TierGate in `callRaw` before anything is sent, and only while connected, so a phone is never asked for a call that cannot go. Errors take the link's role for their copy. Owed by later units: `lease()` (`widget.viewing`, L01), `signal` in `CallOpts` (L units). Binary frames arrived with F12 as `onFrame`.
 
 - **States.** `idle` before `connect()` and after `close()`; `connecting`; `connected` only once Core has answered the first `ping` (Core accepts the WebSocket upgrade before it checks the key and then refuses with close 1008, so an open socket proves nothing); `offline` with `nextRetryAt`/`attempt` while a reconnect is scheduled; `no_token` when the key is refused or missing (no retry); `blocked` (Contract C fp mismatch, F05). TauriLink receives `{state, retryInMs?, attempt?}` on `link://state`, and `link_connect` returns the state it reached.
 - **Typing.** `contractA/registry.ts` holds the table; `contractA/methods/*.ts` declares each method as `defineMethod('session.send', ParamsSchema, ResultSchema, { timeoutMs, mutating, hostOnly })`. `MethodName`, `ParamsOf<M>` and `ResultOf<M>` derive from it by declaration merging. A method exempt from X4 is never `mutating`. Events are a plain table in `events.ts` (F06): one zod schema per event name and the list of every `NormalizedBrainEvent` kind; `parseEvent` never throws and returns `known:false` for anything it does not know (no `defineMethod`, no declaration merging).
 - **Validation.** Dev and test builds check params and results with Zod and fail loudly (`ShapeError`). Release builds still `safeParse` every result and log a `shape` diagnostic instead of throwing; nothing is skipped. Unknown event kinds go to `NoticeCard`, never to a crash.
 - **Correlation.** Responses are matched by `id`, never by order. Each request gets a monotonic id from the link that sends it (Rust for TauriLink).
-- **Timeouts.** Default 15 s. Deferred families (`outpost.*`, `proxmox.*`, `proxmoxop.*`) get 300 s. `voice.*` gets 60 s. `desktop.watch` has no timeout (it ends on unwatch). A timeout rejects with `TimeoutError` and the transport forgets the call, but a late response is still reported as a `late` diagnostic.
+- **Timeouts.** Default 15 s. Deferred families (`outpost.*`, `proxmox.*`, `proxmoxop.*`) get 300 s. `voice.*` gets 60 s. `desktop.watch` gets 60 s: Core answers a watch at once (waking a live desktop first can take a while), and a bound keeps a lost answer from leaving a shared watch "being made" for ever; the watch itself lasts until `desktop.unwatch` or the socket's end. A timeout rejects with `TimeoutError` and the transport forgets the call, but a late response is still reported as a `late` diagnostic.
 - **Idempotency.** Every `mutating` call gets `params.request_id` (a UUIDv7) unless the method is exempt (FEATURES.md X4). A caller's `requestId` longer than 128 characters is refused client-side with `bad_request` (Core silently ignores longer ids). Retries reuse the id. `idempotent_replay:true` is treated as success. `in_progress` waits and retries with the same id (250 ms → 2 s, at most 5 attempts).
-- **Errors** map to `CoreError{code, message, copy}`; every rejection, connect included, is a `CoreError` (`asCoreError`). `copy` is `{what, why, fix}` (DESIGN §5, what `ErrorState` shows): `copy/strings.ts` `errors` has all three for every code, and `errors.ts` maps each to one fix action (Retry, Go back, Open settings, Repair, …). Offline reads "cindro-core isn't reachable · Retry" (X9). Examples: for example `independent_authorization_required` → "Set a recovery PIN", `unavailable` → "Cindro Core is restarting · Retry", `unknown_method` → "This app is newer than your Cindro Core · Update Cindro Core". `forbidden` reads "This app needs Cindro's admin key · Repair" for the admin app and "This device can't do that" for a client or phone role (`errorCopy(code, {role})`, string key `forbidden_client`). App-only codes have words too: `not_confirmed` (the phone's fingerprint prompt was declined), and the device refusals `fp_mismatch`, `bad_server_sig`, `no_server_proof`, `not_paired`, `bad_signature`, whose fix is "Pair again".
+- **Errors** map to `CoreError{code, message, copy}`; every rejection, connect included, is a `CoreError` (`asCoreError`). `copy` is `{what, why, fix}` (DESIGN §5, what `ErrorState` shows): `copy/strings.ts` `errors` has all three for every code, and `errors.ts` maps each to one fix action (Retry, Go back, Open settings, Repair, …). Offline reads "cindro-core isn't reachable · Retry" (X9). Examples: for example `independent_authorization_required` → "Set a recovery PIN", `unavailable` → "Cindro Core is restarting · Retry", `unknown_method` → "This app is newer than your Cindro Core · Update Cindro Core". `forbidden` reads "This app needs Cindro's admin key · Repair" for the admin app and "This device can't do that" for a client or phone role (`errorCopy(code, {role})`, string key `forbidden_client`). Desktop viewing (F12, `desktop.watch`) has `no_agent_desktop`, `desktop_busy` and `closed`, each with its own words and Retry. App-only codes have words too: `not_confirmed` (the phone's fingerprint prompt was declined), and the device refusals `fp_mismatch`, `bad_server_sig`, `no_server_proof`, `not_paired`, `bad_signature`, whose fix is "Pair again".
 - **Method inventory check.** `tools/method-inventory.ts` greps the dispatch tables in `daemon/src/ControlServer*.cpp` and `DeviceServer.cpp` and checks that the app registry ⊆ Core's methods ∪ the Core gaps in FEATURES.md. `bun tools/method-inventory.ts` exits 1 and names the drift; `app-lint` runs it.
 
 ### 4.2 Contract A (local admin, desktop)
@@ -286,10 +293,12 @@ A device link (`role` client or phone) runs its TierGate in `callRaw` before any
 
 ### 4.5 Binary frames
 
-- Rust splits `[u32 BE len][JSON header ≤4096][JPEG ≤2 MiB]`. Invalid sizes are dropped and counted.
-- The header and bytes go to the right window over a Tauri `Channel<ArrayBuffer>`.
-- TS decodes with `createImageBitmap(new Blob([bytes], {type:'image/jpeg'}))` and draws into the portalled `<canvas>` (DESIGN.md shared element #5). Bitmaps are closed after drawing.
-- A watch whose last frame is older than 6 s is restarted. Watchers are reference counted, and the widest requested width wins.
+- Both sides split `[u32 BE len][JSON header ≤4096][JPEG ≤2 MiB]` the same way (Rust `link::frames::split_binary`, TS `protocol/frames/binaryFrame.ts` `splitFrame`), pinned by `tests/vectors/binary-frames.json`; a header that is not UTF-8 is `header_json` on both. Rust drops a bad frame and counts it (`ControlConn::dropped_frames`, not shown anywhere yet); TS reports it as a `frame_dropped` diagnostic with its reason.
+- `ControlConn` keeps at most 4 good frames for the link; when the link falls behind, the oldest goes (counted in `dropped_frames`). Rust's link sends a `desktop.frame` only to the window whose `link_call("desktop.watch")` got that `watch_id`; a `mirror.frame` goes to every window with a channel. Owners are forgotten on `desktop.unwatch` (a window may only unwatch its own; another's answers `removed:false` without asking Core), on every new connection, and on the window's close: `link_close`, or `WindowEvent::Destroyed` (`tauri_cmds::window_closed`). While other windows keep the socket, a closing window's watches are `desktop.unwatch`ed at Core, and a watch answered after its window closed is unwatched too.
+- The bytes travel unchanged over a Tauri `Channel<ArrayBuffer>` opened by `link_frames`. Tauri queues channel data per webview with no bound (and `Channel::send` succeeds for a webview that is gone), so `link::frame_router::FrameRouter` sends a window at most 2 frames it has not acked; TauriLink acks each message with `link_frames_ack`, and past the credit the router keeps only the newest frame of each stream (a watch, or the mirror) for the next ack. WsLink (`binaryType = "arraybuffer"`) and FakeLink (`pushFrame`) give frames through the same `CoreLink.onFrame`. The Rust device link (Contract C, `device_conn.rs`) does not take its connection's frames yet: owed to L01.
+- Watches (`protocol/frames/watches.ts`, one per link): holders of one target and mode share one Core watch; the widest width wins, and a new widest width makes the new watch before unwatching the old (a width Core clamped, thumb 96–320 and live 96–1920, is not asked for again). A holder's handle has `setWidth`, so a resize keeps the watch. A watch whose desktop is up (Core's `up`, a `desktop.changed{up:true}` for it, or a first frame) and sends no frame for 6 s is made again; one Core answered `up:false` waits, since Core starts sending by itself when the desktop wakes, and `desktop.changed{up:false}` stops the check. Errors are tried again after 6, 12, 24 and 48 s, then every 60 s; `forbidden` and `bad_request` only for a new holder or after a reconnect, and a holder that joins a failed watch hears its error. A watch cut off by the link is no error. Every watch is made again after a reconnect, since Core's watches belong to the socket (an answer from a socket that has since closed is not kept). Holders hear `onWaiting` when the picture stops (the link dropped, 6 s with no frame, the desktop went to sleep, a retry after an error worked). The last holder leaving unwatches, at once, even while a new watch is being made.
+- TS decodes with `ImageDecoder` where the webview has it (Chromium: WebView2 and Android) and otherwise, if it cannot be made or fails, with `createImageBitmap(new Blob([bytes], {type:'image/jpeg'}))`. For a 1920×1080 frame in Chromium the shipped `decodeFrame` measured 4.0–4.8 ms through `ImageDecoder` and 8.0–8.5 ms through `createImageBitmap` (`tests/e2e/frames.spec.ts`; earlier runs saw up to 10.9 ms for the latter). `drawFrame` sizes the canvas to the frame, draws it and closes it. Only the newest frame waits while one decodes.
+- The canvas lives outside React (`ui/canvasPortal.ts`, DESIGN.md shared element #5). A `CanvasSlot` borrows it with `appendChild`, so moving between slots never remounts it or loses its pixels; claims stack, a label change renames the claim in place, and with no slot it is parked off-screen. A frame source holds the key (`hold(key, rank)`); of several only the highest rank draws. With no claim and no hold for 5 s (the `canvasFree` timing token) the canvas is freed. `services/desktopFrames.ts` `useDesktopFrames(key, target, {width, mode})` ties a watch to a canvas and returns `waiting | live | error`; of several hooks on one key only the live, then widest, decodes and draws. No `CanvasPortalProvider` is mounted in the app yet (the hook and slots share a fallback set): L01 mounts it with the first view that shows a desktop.
 
 ### 4.6 AgentPhone client
 
@@ -386,7 +395,7 @@ The agent-phone server is a separate backend: a flat `{type,…}` WebSocket at `
 - The main webview is kept alive while hidden (never destroyed), so Summon's "Open in Cindro" is instant.
 - **Capabilities:** secondary windows get least privilege, for example `capabilities/popout.json` has no fs, no shell and no dialog.
 
-### 6.5 Performance budgets (checked in CI on Linux)
+### 6.5 Performance budgets (checked in CI on Linux, in Chromium)
 
 | Budget | Target |
 |---|---|
@@ -395,7 +404,7 @@ The agent-phone server is a separate backend: a flat `{type,…}` WebSocket at `
 | Chat open with 60 items (cached) | ≤ 100 ms |
 | Thread scroll with 2,000 messages | No frame over 16 ms in the Playwright trace |
 | Initial JS (gzip) | ≤ 350 KB; Stage, xterm and shiki load lazily |
-| Live desktop frame decode | ≤ 8 ms at 1920 px |
+| Live desktop frame decode | ≤ 8 ms at 1920 px through `ImageDecoder` (Chromium: WebView2, Android WebView). Known gap: WebKitGTK (the Linux webview) may lack `ImageDecoder`, and the `createImageBitmap` fallback measured 8.0–10.9 ms in Chromium; it is not run or held to the bar in WebKitGTK |
 
 ---
 

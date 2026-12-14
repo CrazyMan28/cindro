@@ -228,6 +228,8 @@ export class TauriLink extends BaseLink {
     this.apply({ state: "connecting" });
     await this.flushWatch();
     if (gen !== this.generation) throw closed();
+    await this.openFrames();
+    if (gen !== this.generation) throw closed();
     const seen = this.stateEvents;
     let reply: unknown;
     try {
@@ -242,6 +244,20 @@ export class TauriLink extends BaseLink {
     if (gen !== this.generation) throw closed();
     // A link://state event since the invoke began is newer than this reply.
     if (this.stateEvents === seen) this.apply(asPayload(reply) ?? { state: "connected" });
+  }
+
+  /**
+   * Gives Rust this window's frame channel; a window's close drops it there, so every open sends
+   * it. Each message read is acked (`link_frames_ack`): Rust sends a window only a couple of
+   * unread frames, and holds back the newest of each stream until the ack.
+   */
+  private async openFrames(): Promise<void> {
+    if (!this.ipc.channel) return;
+    const channel = this.ipc.channel((data) => {
+      if (this.active) this.emitFrame(data);
+      this.ipc.invoke("link_frames_ack").catch(() => undefined);
+    });
+    await this.ipc.invoke("link_frames", { channel }).catch(() => undefined);
   }
 
   private apply(p: LinkStatePayload) {

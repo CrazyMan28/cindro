@@ -407,7 +407,8 @@ export const tokens = {
   "debounce": 250,
   "nativePush": 1000,
   "clockHidden": 1000,
-  "stillWorking": 30000
+  "stillWorking": 30000,
+  "canvasFree": 5000
  },
  "tint": {
   "scrim": 0.55,

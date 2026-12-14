@@ -10,7 +10,7 @@ use std::path::Path;
 use cindro_sidebar_lib::APP_COMMANDS;
 use serde_json::Value;
 
-const COMMANDS: [&str; 14] = [
+const COMMANDS: [&str; 16] = [
     "link_connect",
     "link_call",
     "link_close",
@@ -19,6 +19,8 @@ const COMMANDS: [&str; 14] = [
     "link_outbox",
     "link_outbox_retry",
     "link_outbox_discard",
+    "link_frames",
+    "link_frames_ack",
     "device_pair",
     "device_connect",
     "device_call",
@@ -171,6 +173,8 @@ fn handler_build_manifest_and_capability_list_the_same_commands() {
         "link_outbox",
         "link_outbox_retry",
         "link_outbox_discard",
+        // F12: binary frames over a Tauri Channel.
+        "link_frames",
     ] {
         assert!(handled.iter().any(|h| h == c), "{c} is registered");
     }

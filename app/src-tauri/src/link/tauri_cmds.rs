@@ -2,13 +2,17 @@
 //! app-wide [`Link`]. Rust owns the socket and the admin key; the webview gets results, events
 //! (`link://event`) and typed link states (`link://state`, `{state, retryInMs?, attempt?}`) only.
 //! F06: `link_send`, `link_watch` and the outbox commands; `link://outbox` carries its items.
+//! F12: `link_frames` gives Rust a window's Tauri `Channel`; binary frames go down it unchanged,
+//! at most `WINDOW_CREDIT` unread, and `link_frames_ack` says one was read.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde_json::Value;
-use tauri::{AppHandle, Emitter as _, Runtime, State, Window};
+use tauri::ipc::{Channel, InvokeResponseBody};
+use tauri::{AppHandle, Emitter as _, Manager as _, Runtime, State, Window};
 
+use super::frame_router::{FrameRouter, FrameSink};
 use super::manager::{Emitter, Link, LinkErr, SendOutcome, StatePayload};
 use super::outbox::{OutboxItem, OutboxMessage};
 
@@ -16,7 +20,7 @@ pub const EVENT: &str = "link://event";
 pub const STATE: &str = "link://state";
 pub const OUTBOX: &str = "link://outbox";
 /// The commands build.rs declares and capabilities/main.json grants.
-pub const COMMANDS: [&str; 8] = [
+pub const COMMANDS: [&str; 10] = [
     "link_connect",
     "link_call",
     "link_close",
@@ -25,7 +29,20 @@ pub const COMMANDS: [&str; 8] = [
     "link_outbox",
     "link_outbox_retry",
     "link_outbox_discard",
+    "link_frames",
+    "link_frames_ack",
 ];
+
+impl FrameSink for Channel<InvokeResponseBody> {
+    /// Tauri answers Ok even for a webview that is gone (above 1 KiB it queues the bytes for a
+    /// fetch that never comes); the window's Destroyed event drops its channel (`window_closed`).
+    fn send(&self, bytes: &[u8]) -> bool {
+        Channel::send(self, InvokeResponseBody::Raw(bytes.to_vec())).is_ok()
+    }
+}
+
+/// F12: each window's frame channel (`link_frames`), behind a credit (`link_frames_ack`).
+pub type FrameChannels = FrameRouter<Channel<InvokeResponseBody>>;
 
 /// Sends the link's states and events to the webviews.
 pub struct TauriEmitter<R: Runtime>(pub AppHandle<R>);
@@ -43,6 +60,11 @@ impl<R: Runtime> Emitter for TauriEmitter<R> {
     fn outbox(&self, items: &[OutboxItem]) {
         let _ = self.0.emit(OUTBOX, items);
     }
+    fn frame(&self, to: Option<&str>, bytes: &[u8]) {
+        if let Some(channels) = self.0.try_state::<Arc<FrameChannels>>() {
+            channels.send(to, bytes);
+        }
+    }
 }
 
 /// Opens the link for this window, or retries now (the backoff starts over). Returns the state
@@ -56,12 +78,34 @@ pub async fn link_connect<R: Runtime>(
 }
 
 #[tauri::command]
-pub async fn link_call(
+pub async fn link_call<R: Runtime>(
+    window: Window<R>,
     link: State<'_, Arc<Link>>,
     method: String,
     params: Value,
 ) -> Result<Value, LinkErr> {
-    link.call(&method, params).await
+    link.call_from(window.label(), &method, params).await
+}
+
+/// F12: this window's channel for binary frames (its desktop watches, and the mirror).
+#[tauri::command]
+pub async fn link_frames<R: Runtime>(
+    window: Window<R>,
+    channels: State<'_, Arc<FrameChannels>>,
+    channel: Channel<InvokeResponseBody>,
+) -> Result<(), LinkErr> {
+    channels.set(window.label(), channel);
+    Ok(())
+}
+
+/// F12: this window read one frame from its channel; the next may go.
+#[tauri::command]
+pub async fn link_frames_ack<R: Runtime>(
+    window: Window<R>,
+    channels: State<'_, Arc<FrameChannels>>,
+) -> Result<(), LinkErr> {
+    channels.ack(window.label());
+    Ok(())
 }
 
 /// session.send through the outbox (`secure` is never queued). `timeZone` is the window's IANA
@@ -113,12 +157,29 @@ pub async fn link_outbox_discard(
     Ok(link.outbox_discard(&request_id))
 }
 
+/// F12: a window went away (closed, crashed, or navigated off) without its own link_close: its
+/// frame channel goes, and its share of the link (Link::close unwatches its desktop watches).
+pub async fn window_closed<R: Runtime>(app: &AppHandle<R>, label: &str) {
+    if let Some(channels) = app.try_state::<Arc<FrameChannels>>() {
+        channels.drop_window(label);
+    }
+    let Some(link) = app.try_state::<Arc<Link>>() else {
+        return;
+    };
+    let link = Arc::clone(&link);
+    if link.holds(label) {
+        link.close(label).await;
+    }
+}
+
 /// This window lets go of the link; the last window closes it.
 #[tauri::command]
 pub async fn link_close<R: Runtime>(
     window: Window<R>,
     link: State<'_, Arc<Link>>,
+    channels: State<'_, Arc<FrameChannels>>,
 ) -> Result<(), LinkErr> {
+    channels.drop_window(window.label());
     link.close(window.label()).await;
     Ok(())
 }

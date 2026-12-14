@@ -255,6 +255,24 @@ export const errors = {
     why: "STOP is on.",
     fix: "Resume",
   },
+  /** F12 desktop viewing: the desktop asked for is not running (or the bot is gone). */
+  no_agent_desktop: {
+    what: "This desktop isn't running",
+    why: "Its bot has no desktop up right now, or it was stopped.",
+    fix: "Retry",
+  },
+  /** F12: Cindro Core is still starting the desktop, or shows as many as it can. */
+  desktop_busy: {
+    what: "This desktop can't be shown yet",
+    why: "Cindro Core is still starting it, or is already showing as many desktops as it can.",
+    fix: "Retry",
+  },
+  /** F12: the connection the desktop was shown on closed while the watch was made. */
+  closed: {
+    what: "The view of this desktop closed",
+    why: "The connection it was shown on closed.",
+    fix: "Retry",
+  },
   timeout: {
     what: "Cindro Core didn't answer",
     why: "It took too long to reply.",

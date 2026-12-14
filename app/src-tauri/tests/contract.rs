@@ -378,6 +378,76 @@ async fn a_wrong_key_is_unauthorized_promptly() {
     assert!(!states.contains(&LinkState::Connected));
 }
 
+// ---- F12: desktop watches ----
+
+/// A window that closes while another keeps the socket lets go of its desktop watch at Core (the
+/// socket stays open, so Core would keep it otherwise). Checked with a second unwatch from the
+/// window that stays: Core answers `removed: false` for a watch it already dropped.
+#[tokio::test]
+async fn a_closing_windows_desktop_watch_is_dropped_at_core() {
+    let d = start();
+    let admin = std::fs::read_to_string(d.cfg.join("admin/admin_token")).unwrap();
+    let ready = connect(&d, &d.url(admin.trim())).await;
+    assert!(ready.call("ping", json!({}), Some(CALL)).await.is_ok());
+    let url = d.url(admin.trim());
+    let link = Link::new(
+        Arc::new(Rec::default()),
+        LinkOpts {
+            url: Arc::new(move || Ok(url.clone())),
+            delay: Arc::new(|_| Duration::from_secs(60)),
+            handshake: CALL,
+            call_timeout: CALL,
+        },
+    );
+    link.connect("main").await.unwrap();
+    link.connect("popout").await.unwrap();
+    let standing = tokio::time::timeout(CALL, link.call("bots.standing", json!({"id":"exec"})))
+        .await
+        .unwrap()
+        .unwrap();
+    let sid = standing["session_id"].as_str().expect("a standing session");
+    let watch = |holder: &'static str| {
+        let link = link.clone();
+        let params = json!({"session_id": sid, "mode": "thumb", "width": 320});
+        async move {
+            tokio::time::timeout(CALL, link.call_from(holder, "desktop.watch", params))
+                .await
+                .unwrap()
+                .unwrap()["watch_id"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        }
+    };
+    let kept = watch("main").await;
+    let gone = watch("popout").await;
+    link.close("popout").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let unwatch = |id: String| {
+        let link = link.clone();
+        async move {
+            tokio::time::timeout(
+                CALL,
+                link.call_from("main", "desktop.unwatch", json!({"watch_id": id})),
+            )
+            .await
+            .unwrap()
+            .unwrap()
+        }
+    };
+    assert_eq!(
+        unwatch(gone).await,
+        json!({"removed": false}),
+        "Core dropped it"
+    );
+    assert_eq!(
+        unwatch(kept).await,
+        json!({"removed": true}),
+        "main's is kept"
+    );
+    link.close("main").await;
+}
+
 // ---- F05: Contract C device link ----
 
 /// The admin control connection (the local app's key).
