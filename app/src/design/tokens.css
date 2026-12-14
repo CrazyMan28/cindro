@@ -134,6 +134,12 @@
   --size-face-sub: 20px;
   --size-approval-sheet: 480px;
   --size-thread-row: 88px;
+  --size-handle-hit: 48px;
+  --viewport-sheet-max: 88dvh;
+  --viewport-dialog-top: 12dvh;
+  --viewport-detent-half: 50dvh;
+  --viewport-detent-full: 92dvh;
+  --viewport-detent-drop: 42dvh;
   --opacity-disabled: 0.5;
   --opacity-track: 0.22;
   --weight-regular: 400;

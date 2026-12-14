@@ -13,6 +13,7 @@ import { happeningItems } from "../screens/home/model";
 import { sharedClock } from "../store/clock";
 import type { Row, SessionView } from "../store/ingest";
 import type { DetailLevel } from "../store/view";
+import { b64ToBytes, saveBytes } from "./bytes";
 import { useCoreQuery } from "./coreQuery";
 import { useAppData, useConnection, useServices, useToasts } from "./services";
 
@@ -170,13 +171,6 @@ export function useRunningCount(): number {
   return useMemo(() => happeningItems(jobs).filter((j) => j.state !== "queued").length, [jobs]);
 }
 
-const b64Bytes = (b64: string): Uint8Array<ArrayBuffer> => {
-  const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-};
-
 /** Saves a file Core offered: file.get, then a browser download. (A07 adds the native save.) */
 export function useSaveFile(sid: string | undefined): (fileId: string, name: string) => void {
   const { link } = useServices();
@@ -185,16 +179,9 @@ export function useSaveFile(sid: string | undefined): (fileId: string, name: str
     if (!link) return;
     const params = sid ? { file_id: fileId, session_id: sid } : { file_id: fileId };
     link.call("file.get", params).then(
-      (r) => {
-        const url = URL.createObjectURL(new Blob([b64Bytes(r.b64)], { type: r.mime ?? "application/octet-stream" }));
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = r.name ?? name;
-        a.click();
-        URL.revokeObjectURL(url);
-      },
+      (r) => { saveBytes(b64ToBytes(r.b64), r.name ?? name, r.mime); },
       () => { show(pages.chat.saveFailed); },
-    );
+    ).catch(() => { show(pages.chat.saveFailed); });
   }, [link, sid, show]);
 }
 

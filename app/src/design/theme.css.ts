@@ -57,6 +57,7 @@ export const vars = createGlobalThemeContract({
   radius: map(tokens.radius, (k) => `radius-${kebab(k)}`),
   space: map(tokens.space, (k) => `space-${kebab(k)}`),
   size: map(tokens.size, (k) => `size-${kebab(k)}`),
+  viewport: map(tokens.viewport, (k) => `viewport-${kebab(k)}`),
   opacity: map(tokens.opacity, (k) => `opacity-${kebab(k)}`),
   weight: map(tokens.weight, (k) => `weight-${kebab(k)}`),
   type: typeVars,

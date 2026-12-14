@@ -42,10 +42,23 @@ export interface Toast {
   action?: ToastAction;
 }
 
+export interface ToastOpts {
+  /**
+   * Runs when the toast goes away on its own (its time ran out), never after its action. An Undo
+   * toast commits its change here, so the change lands whatever screen is open by then.
+   */
+  onExpire?: () => void;
+}
+
 interface ToastStore {
   toasts: Toast[];
-  show(text: string, action?: ToastAction): void;
+  show(text: string, action?: ToastAction, opts?: ToastOpts): void;
+  /** Runs a toast's action once, if the toast is still up (not after it ran out). */
+  act(id: number): void;
   dismiss(id: number): void;
+  /** Pauses a toast's clock while the pointer or focus is on it (WCAG 2.2.1), and restarts it. */
+  hold(id: number): void;
+  release(id: number): void;
 }
 
 export interface Services {
@@ -72,15 +85,49 @@ const TOAST_MS = ms("undoHold");
 
 function createToasts(): StoreApi<ToastStore> {
   let next = 1;
+  /** Each toast's clock: its timer while running, the time left while held. */
+  const clocks = new Map<number, { timer: ReturnType<typeof setTimeout> | undefined; left: number; since: number; onExpire?: () => void }>();
+  const run = (id: number, left: number) => {
+    const c = clocks.get(id);
+    if (!c) return;
+    c.since = Date.now();
+    c.left = left;
+    c.timer = setTimeout(() => {
+      clocks.delete(id);
+      store.getState().dismiss(id);
+      c.onExpire?.();
+    }, left);
+  };
   const store = createStore<ToastStore>()((set, get) => ({
     toasts: [],
-    show(text, action) {
+    show(text, action, opts) {
       const id = next++;
       set({ toasts: [...get().toasts, action ? { id, text, action } : { id, text }] });
-      setTimeout(() => { get().dismiss(id); }, TOAST_MS);
+      clocks.set(id, { timer: undefined, left: TOAST_MS, since: 0, ...(opts?.onExpire ? { onExpire: opts.onExpire } : {}) });
+      run(id, TOAST_MS);
+    },
+    act(id) {
+      const t = get().toasts.find((x) => x.id === id);
+      if (!t) return;
+      get().dismiss(id);
+      t.action?.run();
     },
     dismiss(id) {
+      const c = clocks.get(id);
+      if (c) clearTimeout(c.timer);
+      clocks.delete(id);
       set({ toasts: get().toasts.filter((t) => t.id !== id) });
+    },
+    hold(id) {
+      const c = clocks.get(id);
+      if (!c || c.timer === undefined) return;
+      clearTimeout(c.timer);
+      c.timer = undefined;
+      c.left = Math.max(0, c.left - (Date.now() - c.since));
+    },
+    release(id) {
+      const c = clocks.get(id);
+      if (c?.timer === undefined && c) run(id, c.left);
     },
   }));
   return store;
@@ -222,7 +269,7 @@ export function useStopEverything(): () => Promise<void> {
   };
 }
 
-export function useToasts(): { toasts: Toast[]; show: (text: string, action?: ToastAction) => void; dismiss: (id: number) => void } {
+export function useToasts(): Pick<ToastStore, "toasts" | "show" | "act" | "dismiss" | "hold" | "release"> {
   const { toasts } = useServices();
   return useStore(toasts);
 }

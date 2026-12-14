@@ -204,7 +204,8 @@ export const tokens = {
   "faceRow": 32,
   "faceSub": 20,
   "approvalSheet": 480,
-  "threadRow": 88
+  "threadRow": 88,
+  "handleHit": 48
  },
  "opacity": {
   "disabled": 0.5,
@@ -439,7 +440,8 @@ export const tokens = {
   "clockHidden": 1000,
   "stillWorking": 30000,
   "prefetchHover": 120,
-  "agentsPoll": 5000
+  "agentsPoll": 5000,
+  "revokeUrl": 60000
  },
  "tint": {
   "scrim": 0.55,
@@ -522,6 +524,13 @@ export const tokens = {
    "alpha": 0.86,
    "blur": 14
   }
+ },
+ "viewport": {
+  "sheetMax": 88,
+  "dialogTop": 12,
+  "detentHalf": 50,
+  "detentFull": 92,
+  "detentDrop": 42
  }
 } as const;
 

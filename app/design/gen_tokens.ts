@@ -39,6 +39,8 @@ export interface TokenFile {
   tint: Record<string, number>;
   elevation: { dark: Record<string, Level>; light: Record<string, Level> };
   glass: { dark: Glass; light: Glass };
+  /** Heights as a share of the visible viewport (dvh): sheet caps and detents. */
+  viewport?: Record<string, number>;
 }
 
 const kebab = (k: string) => k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
@@ -87,6 +89,7 @@ export function genCss(t: TokenFile): string {
   for (const [k, v] of Object.entries(t.radius)) lines.push(`  --radius-${kebab(k)}: ${num(v)}px;`);
   for (const [k, v] of Object.entries(t.space)) lines.push(`  --space-${kebab(k)}: ${num(v)}px;`);
   for (const [k, v] of Object.entries(t.size)) lines.push(`  --size-${kebab(k)}: ${num(v)}px;`);
+  for (const [k, v] of Object.entries(t.viewport ?? {})) lines.push(`  --viewport-${kebab(k)}: ${num(v)}dvh;`);
   for (const [k, v] of Object.entries(t.opacity)) lines.push(`  --opacity-${kebab(k)}: ${num(v)};`);
   for (const [k, v] of Object.entries(t.weight)) lines.push(`  --weight-${kebab(k)}: ${num(v)};`);
   for (const [name, s] of Object.entries(t.type)) {
