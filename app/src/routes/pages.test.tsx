@@ -105,12 +105,10 @@ describe("no sample data (X9)", () => {
 });
 
 describe("no dead ends (C22, B13)", () => {
-  it("Team has one next step: ask Cindro", async () => {
+  it("Team's next step is Hire a bot (S03)", async () => {
     renderApp("/team");
     await connected();
-    const button = await within(main()).findByRole("button", { name: "Ask Cindro" });
-    fireEvent.click(button);
-    await waitFor(() => { expect(screen.getByRole("dialog", { name: "Ask" })).toBeInTheDocument(); });
+    expect(await within(main()).findByRole("button", { name: "Hire a bot" })).toBeInTheDocument();
   });
 
   it("an empty Inbox segment leads back to Today", async () => {

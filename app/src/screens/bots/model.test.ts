@@ -7,7 +7,7 @@ import { botRows, movePin, pinnedFaces, subagentTree, togglePin } from "./model"
 
 const bot = (id: string, over: Record<string, unknown> = {}) => ({
   id,
-  name: id[0]?.toUpperCase() + id.slice(1),
+  name: (id[0] ?? "").toUpperCase() + id.slice(1),
   kind: "specialist",
   archived: false,
   standing_session_id: `s_${id}`,

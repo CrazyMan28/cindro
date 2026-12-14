@@ -215,7 +215,7 @@ export function useStopEverything(): () => Promise<void> {
   };
 }
 
-export function useToasts(): { toasts: Toast[]; show(text: string): void; dismiss(id: number): void } {
+export function useToasts(): { toasts: Toast[]; show: (text: string) => void; dismiss: (id: number) => void } {
   const { toasts } = useServices();
   return useStore(toasts);
 }

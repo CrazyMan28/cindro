@@ -195,7 +195,11 @@ export const tokens = {
   "navDot": 5,
   "wakeFace": 160,
   "wakeDot": 12,
-  "wakeGlow": 320
+  "wakeGlow": 320,
+  "facePin": 56,
+  "facePinDock": 44,
+  "faceRow": 32,
+  "faceSub": 20
  },
  "opacity": {
   "disabled": 0.5,
@@ -428,7 +432,9 @@ export const tokens = {
   "debounce": 250,
   "nativePush": 1000,
   "clockHidden": 1000,
-  "stillWorking": 30000
+  "stillWorking": 30000,
+  "prefetchHover": 120,
+  "agentsPoll": 5000
  },
  "tint": {
   "scrim": 0.55,

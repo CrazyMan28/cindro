@@ -39,6 +39,10 @@ const DECIDED: Record<Root, boolean> = {
   manifest: true,
   tui: true,
   auth: false,
+  // Live subagents: a saved list would claim work Core hasn't confirmed (X9).
+  agents: false,
+  // Chat pages are S04's to decide; prefetched ones stay in memory for now.
+  history: false,
 };
 const roots = (keep: boolean) => new Set(Object.entries(DECIDED).filter(([, v]) => v === keep).map(([k]) => k));
 /** The query key roots that are saved. Anything else stays in memory. */

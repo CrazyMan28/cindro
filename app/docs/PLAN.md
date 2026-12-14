@@ -303,7 +303,8 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
     - `agents.dispatch{parent_session_id, task, system_prompt}` → `{session_id, parent_session_id}`.
     - `ui.prefs.get` / `ui.prefs.set{pins}` → the whole prefs object with `rev`, and `pins: string[]`. `ui.prefs.changed` fires to every client.
     - `bots.panel{id}` and `session.history{session_id}` are what prefetch warms.
-    - Query keys: `["bots"]` (exists), `["agents"]` (new; invalidated by `session.opened`), `["prefs"]` (exists), `["bots", id, "panel"]` and `["history", sid]`.
+    - Query keys: `["bots"]` (exists), `["agents"]` (new), `["prefs"]` (exists), `["bots", id, "panel"]` and `["history", sid]`.
+    - Found live: Core sends no event when a subagent starts or ends. `session.opened` skips child sessions on purpose (ControlServer.cpp, "TOP-LEVEL sessions only"), and it goes only to admin clients. So `["agents"]` is re-read every `agentsPoll` (5 s) while Team is shown; react-query pauses this while the window is hidden. **Core gap:** an `agents.changed` admin event on dispatch and on end would replace the poll.
   - **Model** (`screens/bots/model.ts`, pure):
     - `botRows(bots)`: one row per bot id (dedupe; the last copy wins). Archived bots and workers drop out. The executive comes first, then the rest by name.
     - `pinnedFaces(rows, pins)`: pins in pin order. Unknown or archived ids are skipped.
@@ -316,12 +317,23 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
     - `useHireBot()`: `bots.standing{id:"exec"}`, then navigates to `/team/exec/s/<sid>?intent=hire`. `intent` is a new search param (`hire` only); S04's chat reads it to start the `bots.propose` card.
   - **UI** (`screens/bots/BotsIndex.tsx`) replaces F09's `TeamPage` behind the same Ready gate:
     - **The faces row** is a `toolbar` of pinned faces (56 px; 44 px on compact). Roving tabindex: arrows, Home and End move focus; Alt+Arrow moves the pin. Pointer drag reorders through motion `Reorder` on the x axis. Each face is labelled "Open {name} · {activity}".
-    - **The chat list** has one row per bot: face 32, name, ActivityLine (else idle), an amber dot when it needs you, a pin toggle (`aria-pressed`) and the `✦ n` badge. Subagents nest under their parent as an indented list, and orphans go under the last row. Hire a bot sits at the end.
+    - **The chat list** has one row per bot: face 32, name, ActivityLine (else the last line, else Idle), an amber dot when it needs you, a pin toggle (`aria-pressed`) and the `✦ n` badge. Subagents nest under their parent as an indented list. Orphans get one "Subagents" item after the bots. Rows fade and slide in and out as Core's lists change (layout animation; a fade only under reduced motion). Up and Down arrows move between rows. Hire a bot sits at the end.
+    - **Face labels:** each face button is named "Open {name}", and its activity is the description (`aria-describedby`), so the name stays stable for screen readers and tests.
     - **Empty** (only the executive): "Only your executive so far" with Hire a bot.
     - A row opens `/team/$botId`.
   - **Not in S03**:
     - The Detailed-only "Pages" list of manifest pages goes to P/L units with the manifest work, since no FEATURES item for S03 names it.
     - The chat itself is S04.
+- **Outcome (2026-12-14):**
+  - **Built:**
+    - `screens/bots/{model,BotsIndex,bots.css}.ts(x)` and `services/bots.ts`.
+    - `services/coreQuery.ts`, the shared Core query hook that Home now uses too.
+    - Methods: `bots.list`, `bots.standing`, `bots.panel`, `agents.running`, `agents.dispatch`, `session.history` and `ui.prefs.set`; `ui.prefs.get` now carries `pins`.
+    - The `intent=hire` search param.
+    - Timing tokens `prefetchHover` (120) and `agentsPoll` (5000), and size tokens `facePin`, `facePinDock`, `faceRow` and `faceSub`.
+    - `tests/e2e/rawCore.ts`, shared by the live specs.
+  - **Tests:** model 13, component 16, contract 4 (live jarvisd) and `@live` 1. In the `@live` test, two windows see a subagent dispatched with `brain:"api"` nest under Cindro with `✦ 1`, and a pin made in one window shows in the other through `ui.prefs.changed`. Live run: 5 passed (bots, home and three shell tests).
+  - **Owed:** `facePinDock` (44 px) waits for the Dock layout (N units). Hire's `intent=hire` is read by S04's chat.
 
 **S04 Chat thread**
 - Features: A.chat-sessions (thread), C.chat-sessions, N.chat-sessions, P.one-chat-per-bot, P.copy-button, P.thinking-indicator, P.chat-history-windowed, P.reply-chips, P.simple-detailed (thread), N.clipboard-copy, C.file-offers (card), A.files-workspaces (diff cards).

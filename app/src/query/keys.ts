@@ -4,6 +4,11 @@
  */
 export const qk = {
   bots: () => ["bots"] as const,
+  /** Under `bots`, so `bots.changed` refetches a warmed panel (S03). */
+  botPanel: (id: string) => ["bots", id, "panel"] as const,
+  /** The live subagents (`agents.running`); polled while shown, as Core sends no event for them (S03). */
+  agents: () => ["agents"] as const,
+  history: (sid: string) => ["history", sid] as const,
   devices: () => ["devices"] as const,
   policy: () => ["policy"] as const,
   models: () => ["models"] as const,

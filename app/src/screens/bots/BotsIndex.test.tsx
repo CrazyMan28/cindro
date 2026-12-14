@@ -7,6 +7,7 @@ import { createMemoryHistory } from "@tanstack/react-router";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../../app";
+import { wait } from "../../design/motion";
 import { FakeCore, FakeLink } from "../../protocol/link/FakeLink";
 import { memoryStore } from "../../protocol/outbox";
 
@@ -96,19 +97,22 @@ describe("Team (S03)", () => {
     renderTeam();
     const forge = await rowOf("Forge");
     await waitFor(() => { expect(within(forge).getByText("✦ 2")).toBeInTheDocument(); });
-    const sub = within(forge).getByRole("list", { name: "Subagents" });
-    expect(sub).toHaveTextContent("Read the logs");
-    expect(within(sub).getByRole("list", { name: "Subagents" })).toHaveTextContent("Grep for errors");
+    const [outer, inner] = within(forge).getAllByRole("list", { name: "Subagents" });
+    expect(outer).toHaveTextContent("Read the logs");
+    expect(outer?.contains(inner ?? null)).toBe(true);
+    expect(inner).toHaveTextContent("Grep for errors");
+    expect(inner).not.toHaveTextContent("Read the logs");
   });
 
-  it("refetches the subagents when Core opens a session", async () => {
+  it("checks for new subagents every few seconds while Team is open (Core sends no event for them)", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const c = core({ agents: [] });
     renderTeam(c);
     await rowOf("Forge");
     await waitFor(() => { expect(c.seen("agents.running").length).toBeGreaterThan(0); });
     const before = c.seen("agents.running").length;
     c.handle("agents.running", () => ({ agents: [{ id: "sub_9", title: "New helper", parent_session_id: "s_exec", running: true }] }));
-    act(() => { c.emit("session.opened", { session_id: "sub_9" }); });
+    act(() => { vi.advanceTimersByTime(wait("agentsPoll")); });
     await waitFor(() => { expect(c.seen("agents.running").length).toBeGreaterThan(before); });
     const cindro = await rowOf("Cindro");
     await waitFor(() => { expect(cindro).toHaveTextContent("New helper"); });

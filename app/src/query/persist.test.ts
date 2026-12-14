@@ -72,7 +72,7 @@ describe("persist and restore", () => {
 describe("every query key root is decided (persist or never)", () => {
   it("each qk root is in exactly one of PERSIST_ROOTS and NEVER_PERSIST", () => {
     for (const name of Object.keys(qk) as (keyof typeof qk)[]) {
-      const root = qk[name]()[0];
+      const root = (qk[name] as (id: string) => readonly string[])("x")[0] ?? "";
       expect(PERSIST_ROOTS.has(root) !== NEVER_PERSIST.has(root), `${name} → ${root}`).toBe(true);
     }
   });
@@ -84,7 +84,7 @@ describe("every query key root is decided (persist or never)", () => {
   });
 
   it("names only real roots as never-persisted", () => {
-    const roots = new Set(Object.values(qk).map((k) => k()[0]));
+    const roots = new Set(Object.values(qk).map((k) => (k as (id: string) => readonly string[])("x")[0]));
     for (const r of NEVER_PERSIST) expect(roots.has(r as never), r).toBe(true);
   });
 });

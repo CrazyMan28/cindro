@@ -9,8 +9,13 @@ export type TaskKind = (typeof TASK_KINDS)[number];
 export const INBOX_SEGMENTS = ["needs-you", "updates", "messages"] as const;
 export type InboxSegment = (typeof INBOX_SEGMENTS)[number];
 
+/** What a chat opens to do (S03 Hire a bot → S04 starts the `bots.propose` card). */
+export const CHAT_INTENTS = ["hire"] as const;
+export type ChatIntent = (typeof CHAT_INTENTS)[number];
+
 export interface AppSearch {
   sheet?: Sheet;
+  intent?: ChatIntent;
   ask?: string;
   panel?: string;
   card?: string;
@@ -48,6 +53,8 @@ export function parseSearch(raw: Record<string, unknown>): AppSearch {
   if (raw.voice === "1" || raw.voice === 1 || raw.voice === true) out.voice = true;
   const preview = token(raw.preview);
   if (preview) out.preview = preview;
+  const intent = oneOf(CHAT_INTENTS, raw.intent);
+  if (intent) out.intent = intent;
   if (raw.confirm === "1" || raw.confirm === 1 || raw.confirm === true) out.confirm = true;
   return out;
 }

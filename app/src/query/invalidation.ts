@@ -36,7 +36,7 @@ export const INVALIDATION: Readonly<Record<string, readonly QueryKeyName[]>> = {
 };
 
 export function invalidationFor(event: string): readonly (readonly string[])[] {
-  return (INVALIDATION[event] ?? []).map((name) => qk[name]());
+  return (INVALIDATION[event] ?? []).map((name) => (qk[name] as () => readonly string[])());
 }
 
 interface EventSource {

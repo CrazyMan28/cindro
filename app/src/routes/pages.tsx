@@ -15,7 +15,7 @@ import { EmptyState } from "../ui/EmptyState";
 import { ErrorState } from "../ui/ErrorState";
 import { Skeleton } from "../ui/Skeleton";
 
-function Page({ title, lede, children }: { title: string; lede: string; children?: ReactNode }) {
+export function Page({ title, lede, children }: { title: string; lede: string; children?: ReactNode }) {
   return (
     <div className={s.page}>
       <h1 className={s.h1}>{title}</h1>
@@ -26,7 +26,7 @@ function Page({ title, lede, children }: { title: string; lede: string; children
 }
 
 /** What Core said, or why there's nothing to say yet. */
-function Ready({ children }: { children: ReactNode }) {
+export function Ready({ children }: { children: ReactNode }) {
   const readiness = useReadiness();
   const retry = useRetry();
   const navigate = useNavigate();
@@ -57,20 +57,6 @@ function useBackToToday() {
 function useAskAction(label: string = pages.actions.ask) {
   const ask = useUrlLayer("ask");
   return { label, onClick: () => { ask.open(ask.value ?? ""); } };
-}
-
-function TeamEmpty() {
-  return <EmptyState title={pages.team.empty.title} body={pages.team.empty.body} action={useAskAction()} />;
-}
-
-export function TeamPage() {
-  return (
-    <Page title={pages.team.title} lede={pages.team.lede}>
-      <Ready>
-        <TeamEmpty />
-      </Ready>
-    </Page>
-  );
 }
 
 export function BotPage() {
