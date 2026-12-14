@@ -1160,11 +1160,79 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 
 **P08 Memory, Skills and Reviews libraries**
 - Features: A.memory, P.memory-ui, A.skills-commands-review, P.skill-studio, C.memory-skills-agents-notes.
-- Files: `src/screens/settings/bots/{Memory,Skills}/*`, `src/screens/panel/library/*` (shared lists).
+- Files: `src/screens/panel/library/{MemorySection,MemoryRow,SkillsSection,SkillView,CommandsSection}.tsx` (the bot page's Library tab; BRIEF §2 replaces `screens/settings/bots/*`), `src/screens/settings/you/MemoriesSection.tsx`, `src/screens/chat/MemoryChip.tsx`, `src/screens/inbox/ReviewWords.tsx`, `src/ui/Markdown.tsx`, `src/services/{memory,skills,markdown}.ts`, `src/protocol/contractA/methods/memory.ts`.
 - Deps: S12 S08.
 - Tests first: memory search, edit, supersede, revisions, pin, share, life profile, timeline, compactions, export (save dialog; biometric tier on phone); "Memories used" chip in Detailed; skills Markdown edit with diff and history, pin/archive/unarchive, invoke; custom commands.
 - Live test: e2e `@live`: `memory.add` → search finds it → edit → revisions shows 2.
 - DoD: the default memory view stays clean (Simple hides graph and ids).
+- **Build notes (2026-12-14, from a read of Core: `ControlServerMemory.cpp`, `MemoryStore.cpp`, `SkillStore.cpp`, `ControlServerProactive.cpp`, the command handlers and `DeviceServer` routing).**
+  - **Routing.** No memory, skill, command or review method is held. The phone may call all of them. Its biometric tier (export, share, memory settings, `review.approve`, `command.create/remove`) is enforced only by the client: A02's TierGate. Human-only: `memory.pin/share/settings.set/export`, `review.*`.
+  - **Never cached in the log.** Core keeps any answer that carries a `request_id`. So `memory.export`, `memory.get`, `memory.revisions` and `skills.get` are reads, never `mutating`.
+  - **Memory facts.**
+    - `memory.list {owner, limit}` returns pinned first, then newest. There is no paging (Core gap).
+    - `memory.search {q, limit}` ignores `owner`, so the app filters by owner itself.
+    - `memory.add {text, owner, kind}` → `{id}`. Errors: `memory_too_large` (2000 characters), `never_store`, `credential_refused`.
+    - `memory.edit {id, text}`: text is required; omitted tags are kept.
+    - `memory.supersede {id, text}` makes a new row; the old one becomes an earlier version.
+    - `memory.revisions {id}` → the earlier versions only, excluding the current one: `{text, at, by?, kind: edit|superseded}`.
+    - `memory.pin` and `memory.share` send no `memory.changed`, so the app updates its own cache: optimistic, rolled back on a refusal.
+    - `memory.remove` is a hard delete of the whole chain (error `not_removed`). There is no undo, so it confirms.
+  - **The life profile.**
+    - `memory.life` → `{life: {responsibility|preference|project|deadline|goal: rows}}`.
+    - `memory.life.set {text, kind, replaces?}`. With `replaces` there is no event, so the app refetches.
+  - **Memory settings.**
+    - `memory.settings.get`: only `retention_days` (0 = keep) and `never_store` are read. Its other keys are Core's internals: never shown, never cached.
+    - `memory.settings.set`'s answer holds worker paths: never rendered or cached. It sweeps old memories at once, which can delete for good, so a shorter "Forget after" confirms.
+    - Dreaming settings have no Core call: Core gap.
+  - **Export.** `memory.export` → `{version:2, exported_at, memories, episodes}`. It can be tens of MB, so it gets a 120 s timeout and never enters the query cache. It is saved as `cindro-memories-YYYY-MM-DD.json` (native save is A07's). Core has no import (gap).
+  - **Per chat.**
+    - `context.budget {session}` → `{percent, used_tokens, window, compactions, memory_items, turn}`.
+    - `memory.usage {session}` → `{usage:[{turn, epoch, id, reason, text?, ts}]}`, newest first. "Memories used" = the rows with the newest (epoch, turn) that have text: there is no per-message field (Core gap). It is read again on `context.meter`, which phones never get, and whenever the chip opens.
+    - `memory.compactions {session}` → rows exist only for API-brain sessions.
+    - `memory.timeline {session}` → episodes `{title, summary, kind, ts}`. Their `evidence` and `session_id` are never shown.
+  - **Skills.**
+    - Skills are named, not numbered. They are shared by every bot; Core has no per-bot assignment (gap).
+    - `skills.list` → `{name, group, description, tags, self_authored, use_count, last_used_at, pinned, path}`. `path` is a path on Core's computer and is never shown. The schema strips it so it is never cached.
+    - `skills.get {name}` → `{frontmatter:{description, tags, group…}, body}`.
+    - `skills.create` is the only save, and it overwrites. So a save must send the skill's current `group`, `description` and `tags`, or Core wipes them. `scripts` are never sent.
+    - A new skill whose name is already taken is refused in the app, because Core would silently overwrite it.
+    - `skills.pin {name, pinned}`; `skills.list_archived`; `skills.unarchive {name}`; `skills.remove {name}`, a hard delete that confirms.
+    - Missing in Core (gaps): `skills.archive` (only Core's daily sweep archives), `skills.edit`, any history or rollback, origin/version/sync, and skill events. Every skill change reads again.
+  - **Skill history.** The app's honest stand-in for history is an **Undo** after each save, which saves the previous body back.
+  - **Commands.**
+    - `command.list` → `{name, description, action_kind, action_target}` with no body. There is no get or edit (gap), so an edit can't be prefilled.
+    - `command.create {name, description, action_kind:"prompt", body}`. Errors: `invalid_command` (the name is taken or reserved).
+    - `command.remove {name}`.
+    - Core announces both with `ui.manifest.changed` to Core's own computer only, so the app also refetches `commands` and `manifest` itself.
+    - Only prompt commands are made here. Tool and shell commands are made by asking Cindro.
+  - **Reviews.**
+    - `review.list` (pending only, at most 200, no event; S09 already polls it).
+    - A proposal's `payload._method` says what it would do:
+      - `memory.add`: the text.
+      - `memory.edit` and `memory.supersede`: was/now, reading `memory.get {id}` for "was".
+      - `memory.remove`: forget.
+      - `memory.life.set`: the text.
+      - `skills.create`: name and description.
+    - A `skills.edit` proposal can't be applied by Core (`apply_failed`), so it offers only Not now (gap).
+    - `session_id`, `_method` and raw payload keys are never shown.
+  - **Never shown anywhere.** Skill paths, the `skills.invoke` message, a command's `action_target`, Core's error messages for memory, skills or commands (they hold paths; the app maps the code), memory ids, `source_ref`, `evidence`, and settings internals.
+- **Where it lives.**
+  - BRIEF §2 puts everything about a bot on its page, so the PLAN's `screens/settings/bots/*` path is replaced:
+    - **Bot page › Library › Memory**: that bot's memories, with add, open, fix wording, "It's changed", earlier versions, pin, share and forget.
+    - **Library › Skills**: every skill, with a note that all bots share them. Open shows a preview; Edit shows the changes before saving; plus Use now, Keep, Delete, New skill, and "Tidied away" with Bring back.
+    - **Library › / commands**: list, Add and Remove.
+  - **You › What Cindro knows about you** (the `memories` row becomes a section): the life profile by kind with Change and Add, "Forget after" (Keep forever / 30 / 90 / 365 days), "Never keep" words, and **Save a copy of all memories**.
+  - **Chat › Detailed** gains a **Memory** chip in the header. It opens: Used this turn, How full (percent), Squeezed earlier (compactions, only when any) and From this chat (timeline).
+  - **Updates › Reviews**: the proposal shown in words, with was/now.
+- **Copy.** Plain words: "Fix wording", "It's changed", "Earlier versions", "Keep it on top" (pin), "Share with every bot" / "Only {name}", "Forget for good", "Use now", "Keep" (pin a skill: "Cindro never tidies it away"), "Tidied away", "Bring back". Simple never shows ids, kinds, layers, scores or the graph. The graph and entities (legacy) are not built: Detailed-only extras with no owner need → Core follow-up.
+- **Not in P08, with owners:**
+  - the phone's fingerprint before export, share, settings and review approve → A02;
+  - the native save dialog → A07;
+  - the memory graph and entities → V01 (Detailed extras);
+  - dreaming settings, skill history, per-bot skills, command edit and memory import → Core follow-ups;
+  - "Create/improve this skill from chat" is asking Cindro (chat already does it).
+- **Live test (adjusted).** e2e `@live`: add a memory on the bot page → the Library search finds it → Fix wording → its Earlier versions shows 1, so 2 versions with the current one. Core's `memory.revisions` excludes the current version.
+- **Contract test.** Shapes of `memory.add/list/search/edit/revisions/pin/share/remove/life/settings.get/export/timeline/usage/compactions`, `context.budget`, `skills.list/get/create/pin/list_archived/remove`, `command.list/create/remove` and `review.list` against a fresh jarvisd.
 
 **P09 Phone calls settings**
 - Features: A.phone-calls (settings), P.phone-calls (setup card), M.call-screening-live (settings), M.sms-agent-device-sms (settings), M.relay-puck-mode (settings), M.call-voice-profiles, C.phone-calls (policy).
