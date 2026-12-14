@@ -40,6 +40,9 @@ export const qk = {
   briefings: () => ["proactive", "briefings"] as const,
   workspace: () => ["workspace"] as const,
   jobs: () => ["jobs"] as const,
+  /** One job as `jobs.get` gives it (S07): a job the store no longer holds, and its steps. */
+  job: (id: string) => ["job", id] as const,
+  jobSteps: (id: string, count: number) => ["job", id, "steps", count] as const,
   coding: () => ["coding"] as const,
   desktop: () => ["desktop"] as const,
   onboarding: () => ["onboarding"] as const,

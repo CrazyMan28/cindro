@@ -372,3 +372,16 @@ export const secure = style({
   letterSpacing: vars.type.label.tracking,
   selectors: { "&:focus-visible": focusRing, "&:disabled": { opacity: vars.opacity.disabled } },
 });
+
+/** S07: the bot's one activity line (status line, rail, pill); timers in tabular numerals. */
+export const activityLine = style({
+  minWidth: 0,
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+  fontSize: vars.type.status.size,
+  fontWeight: vars.type.status.weight,
+  fontVariantNumeric: vars.type.timer.numeric,
+  color: vars.color.mut,
+  selectors: { '&[data-needs="true"]': { color: vars.color.amberText } },
+});

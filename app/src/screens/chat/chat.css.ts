@@ -521,3 +521,13 @@ export const slashItem = style({
 export const slashName = style({ fontFamily: vars.font.mono, fontSize: vars.type.mono.size, whiteSpace: "nowrap" });
 export const slashDesc = style({ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: vars.color.mut, fontSize: vars.type.small.size });
 export const slashEmpty = style({ margin: 0, padding: vars.space.s4, color: vars.color.mut, fontSize: vars.type.small.size });
+
+/** S07: the status line above the composer; it keeps its height when idle, so nothing jumps. */
+export const statusLine = style({
+  display: "flex",
+  alignItems: "center",
+  minWidth: 0,
+  minHeight: `calc(${vars.type.status.size} * ${vars.type.status.line})`,
+  marginBottom: `calc(${vars.space.s4} * -1)`,
+  paddingInline: vars.space.s6,
+});

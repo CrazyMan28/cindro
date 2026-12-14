@@ -52,6 +52,8 @@ const DECIDED: Record<Root, boolean> = {
   attachment: false,
   // Plan mode (S05): the pill must show what Core says now, not what it said last time.
   plan: false,
+  // One job (S07): its state and steps must be what Core says now.
+  job: false,
 };
 const roots = (keep: boolean) => new Set(Object.entries(DECIDED).filter(([, v]) => v === keep).map(([k]) => k));
 /** The query key roots that are saved. Anything else stays in memory. */

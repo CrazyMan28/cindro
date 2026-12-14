@@ -87,11 +87,15 @@ export const wake = {
 
 /** The bot's one-line activity (FEATURES P.activity-status-line). */
 export const activity = {
+  /** The status line above the composer (S07). */
+  statusLine: (bot: string) => `What ${bot} is doing`,
   thinking: "Thinking",
   starting: "Starting",
   /** A working line with the time since the work started: "Reading CI logs · 0:12". */
   timed: (what: string, elapsed: string) => `${what} · ${elapsed}`,
   stillWorking: (elapsed: string) => `Still working · ${elapsed}`,
+  /** What a screen reader hears for "Still working · m:ss" (no ticking seconds). */
+  stillWorkingSpoken: "Still working",
   onCall: "On a call",
   ringing: "Phone ringing",
   done: "Done",
@@ -138,8 +142,11 @@ export const shell = {
   connect: "Connect",
   stopped: "Stopped everything",
   stopFailed: "Couldn't stop. Try again.",
-  side: { title: "Now", empty: "Live work and what each bot is doing show up here." },
+  side: { title: "Now", empty: "Live work and what each bot is doing show up here.", bots: "What each bot is doing" },
   working: (n: number) => (n === 1 ? "1 task running" : `${String(n)} tasks running`),
+  /** S07: the Now pill's name (its text is the line) and the Now sheet. */
+  now: (line: string) => `Now: ${line}`,
+  nowSheet: "Now",
   sheetTiles: {
     you: { title: "You", hint: "Name, voice, theme, quiet hours" },
     connected: { title: "Connected", hint: "Accounts, tools, devices, phone" },
@@ -526,6 +533,25 @@ export const cards = {
   },
   notice: {
     unknown: (bot: string) => `${bot} sent something this app can't show yet`,
+  },
+  /** S07: a task a bot started (`start_job`), from the ghost to its end. */
+  job: {
+    task: "Task",
+    starting: "Starting",
+    didntStart: "Didn't start",
+    state: { queued: "Waiting", running: "Working", needs_input: "Needs you", done: "Done", failed: "Failed", cancelled: "Stopped" },
+    stop: "Stop",
+    stopped: "The task was stopped.",
+    stopFailed: "Couldn't stop that task. Try again.",
+    steps: "Steps",
+    noSteps: "No steps yet.",
+    live: "Live",
+    laptopOffline: "Laptop offline",
+    onDevice: (agent: string, device: string) => (device ? `${agent} on ${device}` : agent),
+    tail: "Latest output",
+    allow: "Allow",
+    deny: "Deny",
+    answerFailed: "Couldn't send that answer. Try again.",
   },
   failed: "Couldn't send that. Try again.",
 } as const;

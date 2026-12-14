@@ -10,8 +10,10 @@ import { useStore } from "zustand";
 import { wait } from "../design/motion";
 import { qk } from "../query/keys";
 import { botRows, subagentTree, type BotRow, type SubagentTree } from "../screens/bots/model";
-import { EXEC_BOT, makeActivitySelector } from "../store/selectors/activity";
+import { type Activity, type ActivityKind, EXEC_BOT, formatActivity, makeActivitySelector } from "../store/selectors/activity";
+import { useLiveNow } from "./chat";
 import { sharedClock } from "../store/clock";
+import type { AppState } from "../store/ingest";
 import { useCoreQuery } from "./coreQuery";
 import { useAppData, useServices, useToasts } from "./services";
 import { pages } from "../copy/strings";
@@ -79,12 +81,52 @@ export function usePinSaver(): PinSaver {
 
 const activityOf = makeActivitySelector();
 
+/** Rungs whose words change with time: a timer, "Still working", or the Done/Stopped hold running out. */
+const TICKS: ReadonlySet<ActivityKind> = new Set(["starting", "step", "coding", "thinking", "still_working", "done", "stopped"]);
+
+/**
+ * The bot's activity as one line (S07): `formatActivity` of the one selector, re-read once a
+ * second on the shared clock while it can change by itself, so the header, the Team row, the
+ * rail, the status line and the Now pill all read the same words.
+ */
+export function useActivityLine(botId: string): { activity: Activity; line: string } {
+  const first = useAppData((d) => activityOf(d, botId, sharedClock().now()));
+  const now = useLiveNow(TICKS.has(first.kind));
+  const activity = useAppData((d) => activityOf(d, botId, now || sharedClock().now()));
+  // A rung with no words (a job with no title or status yet) has no line, not a bare timer.
+  return { activity, line: activity.text ? formatActivity(activity, now || sharedClock().now()) : "" };
+}
+
+/** Every bot Core has a chat for, the executive included (asks with no chat are its). */
+function knownBots(d: AppState): string[] {
+  return [...new Set([EXEC_BOT, ...Object.values(d.sessionBots)])];
+}
+
+/**
+ * The bots with something on their line now (working, needing an OK, on a call, or holding Done),
+ * in a stable order, and whether any needs an OK (S07: the Now pill and the rail).
+ */
+export function useBusyBots(): { ids: string[]; needsYou: boolean } {
+  // A string, so the store hook compares by value and a second's tick re-renders only on change.
+  const key = useAppData((d) => {
+    const now = sharedClock().now();
+    const busy = knownBots(d).map((b) => [b, activityOf(d, b, now).kind] as const).filter(([, k]) => k !== "idle");
+    return `${busy.some(([, k]) => k === "needs_ok") ? "!" : ""}${busy.map(([b]) => b).join("\n")}`;
+  });
+  const settling = key !== "" && key !== "!";
+  useLiveNow(settling);
+  return useMemo(() => {
+    const needsYou = key.startsWith("!");
+    const list = needsYou ? key.slice(1) : key;
+    return { ids: list === "" ? [] : list.split("\n"), needsYou };
+  }, [key]);
+}
+
 /** The bot's activity line and whether it needs you (the one selector, ARCHITECTURE 5.1). */
 export function useBotActivity(botId: string, sessionId: string | undefined): { text: string; needsYou: boolean; last: string } {
-  const text = useAppData((d) => activityOf(d, botId, sharedClock().now()).text);
-  const needsYou = useAppData((d) => activityOf(d, botId, sharedClock().now()).kind === "needs_ok");
+  const { activity, line } = useActivityLine(botId);
   const last = useAppData((d) => (sessionId ? (d.sessions[sessionId]?.messages.at(-1)?.text ?? "") : ""));
-  return { text, needsYou, last };
+  return { text: line, needsYou: activity.kind === "needs_ok", last };
 }
 
 /** The live subagents as a tree over `rows`; empty until Core has said. */

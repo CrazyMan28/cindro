@@ -28,6 +28,8 @@ import { useConnection, useReadiness } from "../../services/services";
 import { useUrlLayer } from "../../shell/urlLayer";
 import * as s from "./chat.css";
 import { Composer } from "./Composer";
+import { StatusLine } from "./StatusLine";
+import { useJobBindings } from "../../services/jobs";
 import { ModelChip } from "./ModelChip";
 import { Thread } from "./Thread";
 import { runningModel, threadItems } from "./thread";
@@ -57,6 +59,7 @@ function Space({ botId, sessionId }: { botId: string; sessionId: string | undefi
   const { state } = useConnection();
   const rows = sessionRows(session);
   const items = useMemo(() => threadItems(rows, { detail }), [rows, detail]);
+  const jobIds = useJobBindings(items, sid);
   const model = runningModel(rows, session?.model);
 
   const working = session?.working === true;
@@ -102,6 +105,7 @@ function Space({ botId, sessionId }: { botId: string; sessionId: string | undefi
         streaming={session?.streaming ?? ""}
         offers={session?.offers ?? []}
         cards={chatCards}
+        jobIds={jobIds}
         pending={pending}
         hasOlder={session?.hasOlder === true}
         loadingOlder={feed.loadingOlder}
@@ -110,6 +114,7 @@ function Space({ botId, sessionId }: { botId: string; sessionId: string | undefi
         onSave={(o) => { save(o.file_id, o.name); }}
         caughtUp={caughtUp}
       />
+      <StatusLine botId={botId} name={name} />
       <Composer sid={sid} botId={botId} name={name} working={working} model={model.model} lastSeq={lastSeq} stop={stop} yesNo={yesNo} />
     </div>
   );

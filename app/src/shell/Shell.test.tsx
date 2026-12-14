@@ -325,13 +325,13 @@ describe("the Now pill and sheet (S07)", () => {
     expect(pill).toHaveTextContent("Delete the build folder?");
   });
 
-  it("on a medium window it opens the Now sheet (?now=1) with what's running; Back closes it", async () => {
+  it("on a medium window it opens the Now sheet (?now) with what's running; Back closes it", async () => {
     const { c, history } = renderApp("/home", 900);
     await waitFor(() => { expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Connected"); });
     busy(c);
     fireEvent.click(await screen.findByRole("button", { name: /^Now/ }));
     const sheet = await screen.findByRole("dialog", { name: "Now" });
-    expect(history.location.search).toContain("now=1");
+    expect(history.location.search).toMatch(/now=/);
     await waitFor(() => { expect(sheet).toHaveTextContent("Fix CI"); });
     expect(within(sheet).getByRole("heading", { name: "Coming up" })).toBeInTheDocument();
     act(() => { history.back(); });

@@ -3,6 +3,7 @@ import { type ReactNode, useEffect, useMemo, useRef } from "react";
 import { AttachmentCard } from "../../cards/AttachmentCard";
 import { DiffCard } from "../../cards/DiffCard";
 import { FileOfferCard } from "../../cards/FileOfferCard";
+import { JobCard } from "../../cards/JobCard";
 import { pages } from "../../copy/strings";
 import { useVirtualList } from "../../services/virtualList";
 import { tokens } from "../../design/tokens";
@@ -32,6 +33,8 @@ export interface ThreadProps {
   working: boolean;
   streaming: string;
   offers: readonly FileOffer[];
+  /** Each job card's Core job, by its call id (S07 `bindJobs`). */
+  jobIds: ReadonlyMap<string, string>;
   /** Approvals, questions, their ghosts and receipts (S06), after the rows. */
   cards: readonly ChatCard[];
   /** What you sent that Core hasn't echoed yet (S05: from the outbox). */
@@ -161,7 +164,7 @@ export function Thread(p: ThreadProps) {
   );
 }
 
-function ItemView({ item, botName, sessionId, working, pending, onReply }: ThreadProps & { item: Item }) {
+function ItemView({ item, botName, sessionId, working, pending, onReply, jobIds, detail }: ThreadProps & { item: Item }) {
   switch (item.type) {
     case "message":
       return (
@@ -181,6 +184,8 @@ function ItemView({ item, botName, sessionId, working, pending, onReply }: Threa
           </span>
         </div>
       );
+    case "job":
+      return <JobCard item={item} jobId={jobIds.get(item.callId)} detail={detail} />;
     case "card":
       return (
         <div className={s.meta}>

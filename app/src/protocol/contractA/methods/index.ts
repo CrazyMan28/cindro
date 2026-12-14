@@ -6,3 +6,4 @@ import "./bots";
 import "./chat";
 import "./composer";
 import "./approvals";
+import "./jobs";

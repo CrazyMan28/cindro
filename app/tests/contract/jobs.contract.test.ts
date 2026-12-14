@@ -22,6 +22,8 @@ beforeAll(async () => {
       when: (r) => r.lastUserText().includes("JOB_LIVE"),
       call: [{ name: "start_job", args: { title: "Tidy the downloads", instructions: "Sort files in Downloads by type.", status: "Starting a job" } }],
     },
+    // The worker's turn streams slowly, so the job is still running when it is stopped.
+    { when: (r) => r.lastUserText().includes("Sort files in Downloads"), say: "Sorting the files by type now, one folder at a time.", delayMs: 5_000 },
   ]);
   d = await startJarvisd({ mockBrain: brain });
   admin = new WsLink({ url: d.url, token: d.adminToken });
@@ -59,8 +61,9 @@ describe("S07 methods against a live jarvisd", () => {
     expect(got.job.id).toBe(id);
     expect(Array.isArray(got.job.steps)).toBe(true);
 
-    // A coding permission is all jobs.respond answers; this job has none waiting.
-    await expect(link().call("jobs.respond", { id, allow: true })).rejects.toMatchObject({ code: "stale" });
+    // jobs.respond answers a coding agent's permission only: for a plain job Core says not_found
+    // ("No such coding job."), so the app offers Allow and Deny only on a coding card.
+    await expect(link().call("jobs.respond", { id, allow: true })).rejects.toMatchObject({ code: "not_found" });
 
     await expect(link().call("jobs.cancel", { id })).resolves.toMatchObject({ cancelled: true, id, state: "cancelled" });
     const ended = await untilEvent(link(), "job.changed", (j) => j.id === id && j.state === "cancelled", 15_000);

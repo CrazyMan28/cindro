@@ -31,6 +31,8 @@ test("@live start_job → a ghost card → the real job → Stop → The task wa
       when: (r) => r.lastUserText().includes("JOB_LIVE"),
       call: [{ name: "start_job", args: { title: "Tidy the downloads", instructions: "Sort files in Downloads by type.", status: "Starting a job" } }],
     },
+    // The worker's turn streams slowly, so the job is still running when it is stopped.
+    { when: (r) => r.lastUserText().includes("Sort files in Downloads"), say: "Sorting the files by type now, one folder at a time.", delayMs: 5_000 },
   ]);
   d = await startJarvisd({ mockBrain: brain });
   admin = await RawCore.open(d.url, d.adminToken);

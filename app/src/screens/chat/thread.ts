@@ -48,6 +48,20 @@ export interface ToolItem extends Base {
   output: unknown;
   ok: boolean | undefined;
 }
+/** A `start_job` call (S07): the job card, a ghost until Core's job is known. */
+export interface JobItem extends Base {
+  type: "job";
+  callId: string;
+  title: string;
+  /** From the call's result; undefined until it comes (the job's `job.changed` may come first). */
+  jobId: string | undefined;
+  /** The call failed, or its result named no job: the job didn't start. */
+  failed: boolean;
+  /** Core's words when it didn't start (its result text), if any. */
+  reason: string | undefined;
+  /** It runs a coding agent on a laptop. */
+  coding: boolean;
+}
 export interface CardItem extends Base {
   type: "card";
   cardId: string;
@@ -84,14 +98,14 @@ export interface StoppedItem extends Base {
   type: "stopped";
 }
 
-export type Item = MessageItem | ThinkingItem | ToolItem | CardItem | AttachmentItem | DiffItem | UsageItem | ErrorItem | StoppedItem;
+export type Item = MessageItem | ThinkingItem | ToolItem | JobItem | CardItem | AttachmentItem | DiffItem | UsageItem | ErrorItem | StoppedItem;
 
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 const num = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
 
 /** F08's kinds for the Simple/Detailed rule. */
 const VIEW_KIND: Record<Item["type"], string> = {
-  message: "message", thinking: "thinking", tool: "tool", card: "card", attachment: "attachment",
+  message: "message", thinking: "thinking", tool: "tool", job: "card", card: "card", attachment: "attachment",
   diff: "diff", usage: "usage", error: "error", stopped: "stopped",
 };
 
@@ -110,10 +124,31 @@ function diffItem(r: Row, ev: Obj): DiffItem {
   return { type: "diff", key: `s${String(r.seq)}`, seq: r.seq, path: str(ev.path) ?? "", added, removed, lines };
 }
 
+/** The job id in start_job's result: `{job_id}`, or that object as JSON text. */
+function jobIdOf(output: unknown): string | undefined {
+  let o = output;
+  if (typeof o === "string") {
+    try {
+      o = JSON.parse(o) as unknown;
+    } catch {
+      return undefined;
+    }
+  }
+  return typeof o === "object" && o !== null ? str((o as Obj).job_id) || undefined : undefined;
+}
+
+function settleJob(j: JobItem, ev: Obj): void {
+  const output = ev.output ?? ev.result;
+  j.jobId = jobIdOf(output);
+  j.failed = ev.ok === false || j.jobId === undefined;
+  j.reason = j.failed && typeof output === "string" && output.trim() !== "" ? output.trim() : undefined;
+}
+
 /** Every item the rows make, before the Simple/Detailed filter. */
 export function allItems(rows: readonly Row[]): Item[] {
   const items: Item[] = [];
   const tools = new Map<string, ToolItem>();
+  const jobs = new Map<string, JobItem>();
   let thinking: ThinkingItem | undefined;
   for (const r of rows) {
     const ev = r.ev;
@@ -149,12 +184,24 @@ export function allItems(rows: readonly Row[]): Item[] {
       }
       case "tool_call": {
         const callId = str(ev.call_id) ?? key;
+        if (ev.name === "start_job") {
+          const args = typeof ev.args === "object" && ev.args !== null ? (ev.args as Obj) : {};
+          const j: JobItem = { type: "job", key, seq: r.seq, callId, title: str(args.title) ?? "", jobId: undefined, failed: false, reason: undefined, coding: typeof args.agent === "string" && args.agent !== "" };
+          jobs.set(callId, j);
+          items.push(j);
+          break;
+        }
         const t: ToolItem = { type: "tool", key, seq: r.seq, callId, name: str(ev.name) ?? "", args: ev.args, output: undefined, ok: undefined };
         tools.set(callId, t);
         items.push(t);
         break;
       }
       case "tool_result": {
+        const j = jobs.get(str(ev.call_id) ?? "");
+        if (j) {
+          settleJob(j, ev);
+          break;
+        }
         const t = tools.get(str(ev.call_id) ?? "");
         if (!t) break;
         t.output = ev.output ?? ev.result;

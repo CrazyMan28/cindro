@@ -47,10 +47,10 @@ const used = new Set<unknown>();
 /** Sends `text` to the exec chat and waits for the new approval the mock brain's order_propose raises. */
 async function approvalFor(text: string): Promise<{ approval_id: string; session_id: string }> {
   const sid = await apiChat(link());
-  await link().call("session.send", { session_id: sid, text });
+  await link().callRaw("session.send", { session_id: sid, text });
   const ev = await untilEvent(link(), "approval.requested", (e) => !used.has(e.approval_id), 30_000);
   used.add(ev.approval_id);
-  return { approval_id: String(ev.approval_id), session_id: String(ev.session_id ?? "") };
+  return { approval_id: String(ev.approval_id), session_id: typeof ev.session_id === "string" ? ev.session_id : "" };
 }
 
 describe("S06 methods against a live jarvisd", () => {
@@ -86,7 +86,7 @@ describe("S06 methods against a live jarvisd", () => {
 
   it("a question answered once is resolved; a second answer is stale", async () => {
     const sid = await apiChat(link());
-    await link().call("session.send", { session_id: sid, text: "ASK_TIDY now" });
+    await link().callRaw("session.send", { session_id: sid, text: "ASK_TIDY now" });
     const q = await untilEvent(link(), "question.asked", () => true, 30_000);
     const id = String(q.question_id);
     expect(q.options).toEqual(["Downloads", "Desktop"]);

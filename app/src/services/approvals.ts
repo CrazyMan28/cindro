@@ -326,7 +326,8 @@ export function chatCards(scope: ChatScope, d: CardInputs): ChatCard[] {
     out.push({ kind: "question-receipt", key: qKey(done.question_id, done.job_id), at: done.seenAt, answered: done, answer });
   }
   for (const j of Object.values(d.jobs)) {
-    if (j.state !== "needs_input" || !jobsHere.has(j.id) || asked.has(j.id)) continue;
+    // A coding agent's permission is answered on its job card (S07), not as a question.
+    if (j.state !== "needs_input" || !jobsHere.has(j.id) || asked.has(j.id) || j.permission !== undefined) continue;
     out.push({ kind: "ghost-question", key: qKey("", j.id), at: j.since, job: j });
   }
   return out.sort((x, y) => x.at - y.at);

@@ -186,6 +186,7 @@ export const tokens = {
   "badge": 18,
   "askBar": 520,
   "askDialog": 640,
+  "nowPillMax": 360,
   "askInputMin": 96,
   "lede": 640,
   "grainTile": 6,

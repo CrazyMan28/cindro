@@ -165,8 +165,9 @@ describe("the job card (S07)", () => {
     const one = open("/team/forge", simple);
     await screen.findByRole("log", { name: /Forge/ });
     startJob(one.c);
-    ev(one.c, { kind: "tool_result", call_id: "c1", ok: true, output: { job_id: "j1", state: "running" } });
+    // Core announces the job while start_job runs, before the call's result.
     job(one.c, { status: "Working" });
+    ev(one.c, { kind: "tool_result", call_id: "c1", ok: true, output: { job_id: "j1", state: "running" } });
     await card();
     expect(simple.seen("jobs.get")).toEqual([]);
   });
@@ -232,7 +233,7 @@ describe("the coding job card (S07)", () => {
     fireEvent.click(within(el).getByRole("button", { name: "Deny" }));
     await waitFor(() => { expect(c.seen("jobs.respond")[1]).toEqual({ id: "j1", allow: false }); });
     // The permission is the job card's, not a second question card.
-    expect(screen.getAllByText("Codex wants to: run npm test")).toHaveLength(1);
+    expect(screen.queryByRole("article", { name: /asks$/ })).toBeNull();
   });
 });
 
@@ -291,7 +292,7 @@ describe("one activity line everywhere (S07 DoD)", () => {
     expect(within(row).getByText(want)).toBeInTheDocument();
     const pill = screen.getByRole("button", { name: /^Now/ });
     expect(pill).toHaveTextContent(want);
-    act(() => { void history.push("/team/forge"); });
+    act(() => { history.push("/team/forge"); });
     const header = (await screen.findByRole("heading", { level: 1, name: "Forge" })).closest("header") as HTMLElement;
     await waitFor(() => { expect(header).toHaveTextContent(want); });
   });

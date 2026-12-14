@@ -197,6 +197,8 @@ export interface AppState {
   sessions: Record<string, SessionView>;
   /** session id → bot id (standing sessions). */
   sessionBots: Record<string, string>;
+  /** bot id → its name, from `bots.list` (S07: the rail and the Now sheet name busy bots). */
+  botNames: Record<string, string>;
   jobs: Record<string, Job>;
   approvals: Record<string, Approval>;
   questions: Record<string, Question>;
@@ -217,6 +219,7 @@ export type Input =
 export const emptyState = (): AppState => ({
   sessions: {},
   sessionBots: {},
+  botNames: {},
   jobs: {},
   approvals: {},
   questions: {},
@@ -467,12 +470,15 @@ function fileOffer(st: AppState, d: Obj): AppState {
 function botsList(st: AppState, result: unknown): AppState {
   const bots = isObj(result) && Array.isArray(result.bots) ? result.bots.filter(isObj) : [];
   let map = st.sessionBots;
+  let names = st.botNames;
   for (const b of bots) {
     const id = str(b.id);
     const sid = str(b.standing_session_id);
     if (id && sid && map[sid] !== id) map = put(map, sid, id);
+    const name = str(b.name);
+    if (id && name && names[id] !== name) names = put(names, id, name);
   }
-  return slice(st, "sessionBots", map);
+  return slice(slice(st, "sessionBots", map), "botNames", names);
 }
 
 // ── jobs, approvals, questions, calls ────────────────────────────────────────

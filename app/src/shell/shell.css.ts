@@ -585,7 +585,23 @@ export const nowPill = style({
   color: vars.color.blueText,
   fontSize: vars.type.status.size,
   fontWeight: vars.type.status.weight,
+  fontVariantNumeric: vars.type.timer.numeric,
   whiteSpace: "nowrap",
+  border: "none",
+  cursor: "pointer",
+  maxWidth: vars.size.nowPillMax,
+  transition: `background-color ${vars.duration.tap} ${vars.curve.out}, color ${vars.duration.tap} ${vars.curve.out}`,
+  selectors: {
+    '&[data-needs="true"]': { background: vars.color.amberDim, color: vars.color.amberText },
+    "&:disabled": { cursor: "default" },
+    "&:focus-visible": { outline: `${vars.size.focus} solid ${vars.color.focus}`, outlineOffset: vars.size.hairline },
+  },
+});
+
+/** The Now pill's dot: blue while work is live, amber when a bot needs an OK. */
+export const nowDot = styleVariants({
+  live: { ...dotBase, background: vars.color.blue, animation: `${pulse} ${vars.duration.breathe} ${vars.curve.soft} infinite` },
+  needs: { ...dotBase, background: vars.color.amber },
 });
 
 export const sheetTitle = style({

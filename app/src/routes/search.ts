@@ -21,6 +21,8 @@ export interface AppSearch {
   card?: string;
   /** The approval sheet (S06): the approval it is for. */
   approval?: string;
+  /** The Now sheet (S07): the side column's contents as a sheet on medium and compact. */
+  now?: true;
   unlock?: string;
   voice?: true;
   preview?: string;
@@ -55,6 +57,7 @@ export function parseSearch(raw: Record<string, unknown>): AppSearch {
   const unlock = token(raw.unlock, CHALLENGE);
   if (unlock) out.unlock = unlock;
   if (raw.voice === "1" || raw.voice === 1 || raw.voice === true) out.voice = true;
+  if (raw.now === "1" || raw.now === 1 || raw.now === true) out.now = true;
   const preview = token(raw.preview);
   if (preview) out.preview = preview;
   const intent = oneOf(CHAT_INTENTS, raw.intent);
