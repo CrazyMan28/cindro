@@ -49,7 +49,7 @@ export function Ready({ children }: { children: ReactNode }) {
 
 export function TaskPage() {
   const { botId, kind } = useParams({ strict: false });
-  if (kind === "computer" && botId) return <Stage botId={botId} />;
+  if (kind === "computer" && botId) return <Stage key={botId} botId={botId} />;
   return <Page title={pages.task.title} lede={pages.task.lede} />;
 }
 

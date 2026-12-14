@@ -149,6 +149,8 @@ export interface ChangeOpts {
   secure?: boolean;
   /** Words for a refusal by its code, where Core's own message must not show (P09). */
   words?: (e: unknown) => string;
+  /** What a phone's fingerprint prompt says for this change (L01), instead of the method's name. */
+  reason?: string;
 }
 
 export interface Change<M extends MethodName> {
@@ -178,6 +180,7 @@ const heldId = (method: MethodName, r: unknown): string | undefined => {
 export function useChange<M extends MethodName>(method: M, reread: readonly Key[], holdMs = HOLD_MS, opts: ChangeOpts = {}): Change<M> {
   const secure = opts.secure === true;
   const words = opts.words ?? refusal;
+  const reason = opts.reason;
   const { link, app } = useServices();
   const client = useQueryClient();
   const [outcome, setOutcome] = useState<Outcome>({ kind: "idle" });
@@ -239,7 +242,8 @@ export function useChange<M extends MethodName>(method: M, reread: readonly Key[
       setOutcome({ kind: "saving" });
       setResult(undefined);
       try {
-        const r = secure ? await link.call(method, params, { secure: true }) : await link.call(method, params);
+        const how = { ...(secure ? { secure: true } : {}), ...(reason ? { reason } : {}) };
+        const r = Object.keys(how).length > 0 ? await link.call(method, params, how) : await link.call(method, params);
         // The store never sees a secret: a secure change is recorded by its answer only.
         app.getState().applyResult(method, secure ? {} : params, r);
         const id = heldId(method, r);
@@ -257,7 +261,7 @@ export function useChange<M extends MethodName>(method: M, reread: readonly Key[
         return undefined;
       }
     },
-    [link, app, method, readAgain, secure, words],
+    [link, app, method, readAgain, secure, words, reason],
   );
   const again = useCallback(() => {
     if (last.current !== undefined) void run(last.current);

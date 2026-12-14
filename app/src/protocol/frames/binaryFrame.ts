@@ -107,6 +107,14 @@ export async function decodeFrame(
   return create(new Blob([frame.image.slice()], { type: "image/jpeg" }));
 }
 
+/** Canvases a frame has been drawn into. */
+const drawn = new WeakSet<HTMLCanvasElement>();
+
+/** Whether a frame has been drawn into the canvas (L01: the Stage opens over a thumbnail without saying "Waking"). */
+export function hasPicture(canvas: HTMLCanvasElement): boolean {
+  return drawn.has(canvas);
+}
+
 /** Sizes the canvas to the frame, draws it, and closes the frame whatever happens. */
 export function drawFrame(canvas: HTMLCanvasElement, image: DecodedFrame): void {
   try {
@@ -114,6 +122,7 @@ export function drawFrame(canvas: HTMLCanvasElement, image: DecodedFrame): void 
     if (canvas.width !== w) canvas.width = w;
     if (canvas.height !== h) canvas.height = h;
     canvas.getContext("2d")?.drawImage(image, 0, 0);
+    drawn.add(canvas);
   } finally {
     image.close();
   }

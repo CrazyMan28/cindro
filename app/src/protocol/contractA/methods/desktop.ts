@@ -50,10 +50,15 @@ export const deskInfo = z.object({
 export type DeskInfo = z.infer<typeof deskInfo>;
 export const agentDesktopInfo = defineMethod("agent_desktop.info", z.object({ ...byBot, viewing: z.boolean().optional() }), deskInfo);
 
-/** Who holds the controls. `location` is not kept: Core hard-codes it here (use agent_desktop.info). */
+/**
+ * Who holds the controls. `location` is not kept: Core hard-codes it here (use agent_desktop.info).
+ * `controller_connected` says whether the window holding them is still there: Core keeps a lease
+ * after its socket closes (the bot stays paused) until an app takes it back or hands it back.
+ */
 export const takeover = z.object({
   user_control: z.boolean().default(false),
   held_by_you: z.boolean().default(false),
+  controller_connected: z.boolean().default(false),
   input_ready: z.boolean().default(false),
   up: z.boolean().default(false),
   suspended: z.boolean().default(false),
@@ -77,7 +82,7 @@ export const deskEvent = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("type"), text: z.string().min(1).max(65536) }),
 ]);
 export type DeskEvent = z.infer<typeof deskEvent>;
-/** Never mutating: stale input must not be replayed, and typed text may be a password (secure). */
+/** Never mutating: stale input must not be replayed. Always called `secure` (typed text may be a password). */
 export const desktopInput = defineMethod("desktop.input", z.object({ ...byBot, event: deskEvent }), z.object({ ok: z.boolean().default(true) }));
 
 /** Apps keep only id, name and words: `exec`, `path`, `argv`, `unit` and windows are host internals. */
@@ -98,7 +103,10 @@ export const budget = z.object({
 });
 export type Budget = z.infer<typeof budget>;
 export const budgetGet = defineMethod("desktop.budget.get", z.object({}), budget);
-/** May be held for your OK (needs_approval) on a local install; biometric on a phone. */
+/**
+ * Biometric on a phone. Core's security gate could hold it (needs_approval), but only a server
+ * enforces limits and a server skips that gate, so in practice it is never held.
+ */
 export const budgetSet = defineMethod(
   "desktop.budget.set",
   z.object({ cpu_percent: z.number().int().min(25).max(100), memory_mib: z.number().int().min(512).max(4096), active_cap: z.number().int().min(1).max(3).optional() }),
@@ -117,7 +125,7 @@ export const widgetViewing = defineMethod(
 export const mirrorStart = defineMethod(
   "mirror.start",
   z.object({ session_id: z.string(), width: z.number().int().positive().optional(), fps: z.number().int().positive().optional() }),
-  z.object({ ok: z.boolean().default(true), session_id: z.string().optional() }),
+  z.object({ ok: z.boolean().default(true), session_id: z.string().optional(), up: z.boolean().optional() }),
 );
 export const mirrorStop = defineMethod("mirror.stop", z.object({ session_id: z.string() }), z.object({ ok: z.boolean().default(true) }));
 

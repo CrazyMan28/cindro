@@ -82,7 +82,9 @@ export const sessionSwitchBrain = defineMethod(
 export const sessionCreate = defineMethod(
   "session.create",
   z.object({ profile: z.string().optional(), target: z.string().optional(), brain: z.string().optional(), model: z.string().optional() }).loose(),
-  z.object({ session_id: z.string() }).loose(),
+  // Only the session is kept: Core also answers an `agent_desktop` block with host internals
+  // (mcp_url, swaysock, pids) that must not reach the screen, diagnostics or a recorder (L01).
+  z.object({ session_id: z.string() }),
   { mutating: true },
 );
 

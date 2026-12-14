@@ -50,9 +50,9 @@ export function Shell() {
                 </aside>
               ),
             )}
-            {compact && <AskBar floating />}
+            {l.bottomNav && <AskBar floating />}
           </div>
-          {compact && <BottomBar />}
+          {l.bottomNav && <BottomBar />}
           <Toaster />
           <ApprovalSheet compact={compact} />
           <NowSheet compact={compact} sheet={l.side === "sheet"} />
