@@ -22,6 +22,8 @@ interface Opts {
   detail?: string;
   jobs?: Obj[];
   steps?: Obj[];
+  /** What `jobs.get` answers for a job (default: a running "Fix CI" with `steps`). */
+  getJob?: (id: string) => Obj;
 }
 
 function core(opts: Opts = {}) {
@@ -53,7 +55,8 @@ function core(opts: Opts = {}) {
   c.handle("session.cancel", () => ({}));
   c.handle("jobs.cancel", (p) => ({ cancelled: true, id: p.id, state: "cancelled" }));
   c.handle("jobs.respond", () => ({ ok: true }));
-  c.handle("jobs.get", (p) => ({ job: { id: p.id, session_id: "s_forge", title: "Fix CI", state: "running", steps: opts.steps ?? [] } }));
+  c.handle("jobs.get", (p) => ({ job: opts.getJob?.(String(p.id)) ?? { id: p.id, session_id: "s_forge", title: "Fix CI", state: "running", steps: opts.steps ?? [] } }));
+  c.handle("session.send", () => ({ accepted: true }));
   return c;
 }
 
@@ -156,7 +159,7 @@ describe("the job card (S07)", () => {
     await waitFor(() => { expect(el).toHaveTextContent("The build server is down."); });
   });
 
-  it("Detailed shows the job's steps from jobs.get; Simple doesn't ask for them", async () => {
+  it("Simple doesn't ask for a job's steps, even when the call's result comes before the job", async () => {
     const steps = [
       { job_id: "j1", seq: 1, call_id: "x1", tool: "shell", status: "Listed the files", args: {}, output: "", started: 1, ended: 2, ok: true },
       { job_id: "j1", seq: 2, call_id: "x2", tool: "web_fetch", status: "", args: {}, output: "", started: 2, ended: 0 },
@@ -165,11 +168,48 @@ describe("the job card (S07)", () => {
     const one = open("/team/forge", simple);
     await screen.findByRole("log", { name: /Forge/ });
     startJob(one.c);
-    // Core announces the job while start_job runs, before the call's result.
-    job(one.c, { status: "Working" });
     ev(one.c, { kind: "tool_result", call_id: "c1", ok: true, output: { job_id: "j1", state: "running" } });
+    job(one.c, { status: "Working" });
     await card();
     expect(simple.seen("jobs.get")).toEqual([]);
+  });
+
+  it("Simple doesn't ask for a job's steps when the job comes before the call's result", async () => {
+    const c = core();
+    open("/team/forge", c);
+    await screen.findByRole("log", { name: /Forge/ });
+    startJob(c);
+    job(c, { status: "Working" });
+    ev(c, { kind: "tool_result", call_id: "c1", ok: true, output: { job_id: "j1", state: "running" } });
+    const el = await card();
+    await waitFor(() => { expect(el).toHaveTextContent("Working"); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+    expect(c.seen("jobs.get")).toEqual([]);
+  });
+
+  it("a job the store doesn't hold is read with jobs.get, and never shown from a stale answer once the store lets it go", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: 3_000_000 });
+    let state = "running";
+    const c = core({ getJob: (id) => ({ id, session_id: "s_forge", title: "Fix CI", state, active: state === "running", status: "", steps: [] }) });
+    open("/team/forge", c);
+    await screen.findByRole("log", { name: /Forge/ });
+    startJob(c);
+    ev(c, { kind: "tool_result", call_id: "c1", ok: true, output: { job_id: "j1", state: "running" } });
+    const el = await card();
+    // Not at once: Core may still announce it.
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+    expect(c.seen("jobs.get")).toEqual([]);
+    vi.setSystemTime(3_000_000 + 5_000);
+    await waitFor(() => { expect(c.seen("jobs.get")).toHaveLength(1); });
+    await waitFor(() => { expect(within(el).getByRole("button", { name: "Stop" })).toBeInTheDocument(); });
+    // The store learns it ended, then lets it go (50 newer ended jobs).
+    state = "done";
+    job(c, { state: "done", active: false, result: "CI is green again." });
+    act(() => {
+      for (let i = 0; i < 51; i++) c.emit("job.changed", { id: `old${String(i)}`, session_id: "s_other", title: "x", state: "done", status: "", active: false });
+    });
+    await waitFor(() => { expect(c.seen("jobs.get").length).toBeGreaterThan(1); });
+    await waitFor(() => { expect(within(el).queryByRole("button", { name: "Stop" })).toBeNull(); });
   });
 
   it("Detailed lists each step (its words, else the tool)", async () => {
