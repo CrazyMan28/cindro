@@ -16,6 +16,11 @@ describe("shouldPersist", () => {
     expect(shouldPersist(["phone", "settings"])).toBe(true);
     for (const k of [["vault"], ["secrets", "x"], ["auth"], ["activity"], ["vault", "items"]]) expect(shouldPersist(k)).toBe(false);
   });
+  it("never saves what bots may use on a device or Sharing: a switch must show what Core says now (P04)", () => {
+    expect(shouldPersist(["devices"])).toBe(true);
+    expect(shouldPersist(["devices", "lend", "lap1"])).toBe(false);
+    expect(shouldPersist(["devices", "sharing"])).toBe(false);
+  });
 });
 
 describe("persist and restore", () => {

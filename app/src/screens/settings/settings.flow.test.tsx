@@ -188,7 +188,7 @@ describe("the computer toggle (X5)", () => {
     await waitFor(() => { expect(sw).toHaveAttribute("aria-checked", "false"); });
     fireEvent.click(sw);
     await waitFor(() => { expect(sw).toHaveAttribute("aria-busy", "true"); });
-    expect(within(safety).getByText("Waiting for your fingerprint")).toBeInTheDocument();
+    expect(within(safety).getByText("Waiting for your OK")).toBeInTheDocument();
     expect(t.c.seen("settings.set")[0]).toEqual({ patch: { let_jarvis_use_computer: true } });
     t.turnOn();
     act(() => { t.c.emit("security.configuration_applied", { approval_id: "sec_1", ok: true, method: "settings.set" }); });

@@ -4,6 +4,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import "../../src/protocol/contractA/methods";
+import { pairCode } from "../../src/protocol/contractA/methods/devices";
 import { WsLink } from "../../src/protocol/link/WsLink";
 import { hostOf } from "../../src/services/devices";
 import { pairTestDevice } from "./harness/devicePair";
@@ -87,6 +88,20 @@ describe("P04 methods against a live jarvisd", () => {
   it("coding agents parse; a fresh Core has no computer to code on", async () => {
     const r = await link().call("coding.agents", {});
     expect(Array.isArray(r.devices)).toBe(true);
+  });
+
+  it("Install and Sign in on a computer Core doesn't know are refused with not_found", async () => {
+    expect(await codeOf(link().call("coding.install", { device_id: "nobody", agent: "codex" }))).toBe("not_found");
+    expect(await codeOf(link().call("coding.login", { device_id: "nobody", agent: "claude_code" }))).toBe("not_found");
+  });
+
+  it("an agent Core doesn't have is a bad request", async () => {
+    expect(await codeOf(link().call("coding.install", { device_id: "nobody", agent: "emacs" }))).toBe("bad_request");
+  });
+
+  it("a held pair code's answer parses: no code, an approval id (the app waits on it)", () => {
+    const held = { needs_approval: true, pending_approval: true, applied: false, state: "awaiting_authorization", approval_id: "sec_1" };
+    expect(pairCode.safeParse(held).success).toBe(true);
   });
 
   it("Sharing answers only on a Windows computer that can share", async () => {

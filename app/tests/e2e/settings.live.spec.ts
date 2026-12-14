@@ -33,7 +33,7 @@ test("@live Safety: the computer toggle waits for your fingerprint, then Core ap
   await expect(sw).toHaveAttribute("aria-checked", "false", { timeout: 20_000 });
 
   await sw.click();
-  await expect(safety.getByText("Waiting for your fingerprint")).toBeVisible({ timeout: 15_000 });
+  await expect(safety.getByText("Waiting for your OK")).toBeVisible({ timeout: 15_000 });
   await expect(sw).toHaveAttribute("aria-busy", "true");
   const before = (await admin.callRaw("settings.get", {})) as { let_jarvis_use_computer?: boolean };
   expect(before.let_jarvis_use_computer).toBe(false);
