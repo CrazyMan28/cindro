@@ -84,7 +84,8 @@ export const ask = style({
   background: vars.color.terraDim,
   minWidth: 0,
 });
-export const askText = style({ padding: 0, color: vars.color.fg, fontSize: vars.type.body.size, lineHeight: vars.type.body.line, overflowWrap: "break-word" });
+/** Floated, the legend sits inside the card as its first line, not on its edge. */
+export const askText = style({ float: "left", width: "100%", padding: 0, color: vars.color.fg, fontSize: vars.type.body.size, lineHeight: vars.type.body.line, overflowWrap: "break-word" });
 
 /** One VM: name, state chip and use on one line; More holds Restart and Leave alone. */
 export const vmMeta = style({ display: "flex", flexWrap: "wrap", alignItems: "center", gap: vars.space.s2, minWidth: 0 });
