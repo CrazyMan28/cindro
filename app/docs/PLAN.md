@@ -295,6 +295,33 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Tests first: one row per bot (dedupe); pins persisted to `ui.prefs.pins` and reordered optimistically with rollback; the subagent tree from `parent_session_id` (orphans become roots; `✦ n` badge; finished ones drop out); prefetch on 120 ms hover or pointerdown; Hire a bot opens the executive's chat with the proposal intent.
 - Live test: e2e `@live`: `agents.dispatch{parent_session_id}` → child nested with a badge; pin syncs to a second connected client (two WsLinks).
 - DoD: the faces row is keyboard-roving and screen-reader labelled.
+- **Build notes (2026-12-14, before the red commit):**
+  - **Data (checked live)**:
+    - `bots.list` → `{bots:[{id, name, kind (executive|specialist|worker), archived, face{body, colour, state}, identity{name, personality}, parent_id, standing_session_id}]}`. `standing_session_id` stays empty until the bot's chat exists.
+    - `bots.standing{id}` → `{bot_id, session_id}` makes that chat when it's missing.
+    - `agents.running` → `{agents:[{id, title, agent, parent_session_id, running, state, created}]}`: live subagents only.
+    - `agents.dispatch{parent_session_id, task, system_prompt}` → `{session_id, parent_session_id}`.
+    - `ui.prefs.get` / `ui.prefs.set{pins}` → the whole prefs object with `rev`, and `pins: string[]`. `ui.prefs.changed` fires to every client.
+    - `bots.panel{id}` and `session.history{session_id}` are what prefetch warms.
+    - Query keys: `["bots"]` (exists), `["agents"]` (new; invalidated by `session.opened`), `["prefs"]` (exists), `["bots", id, "panel"]` and `["history", sid]`.
+  - **Model** (`screens/bots/model.ts`, pure):
+    - `botRows(bots)`: one row per bot id (dedupe; the last copy wins). Archived bots and workers drop out. The executive comes first, then the rest by name.
+    - `pinnedFaces(rows, pins)`: pins in pin order. Unknown or archived ids are skipped.
+    - `togglePin(pins, id)` and `movePin(pins, id, to)` return new arrays.
+    - `subagentTree(agents, rows, sessions)`: each live, running subagent nests under the row whose standing chat is its `parent_session_id`, or under another subagent. Orphans (an unknown or empty parent) become roots. A subagent whose chat the store saw end (finished, stopped or error) drops out. Each bot row's `✦ n` counts all its descendants.
+  - **Services** (`services/bots.ts`):
+    - `useBotRows()`, `usePins()` and `useSubagentTree()`.
+    - `usePinMutation()` is optimistic: it sets the prefs cache at once. On error it restores the cache and shows the toast "Couldn't save your pins" with Try again.
+    - `usePrefetchBot(id)`: a 120 ms hover timer, or pointerdown, prefetches the panel and the history. Leaving before 120 ms cancels it.
+    - `useHireBot()`: `bots.standing{id:"exec"}`, then navigates to `/team/exec/s/<sid>?intent=hire`. `intent` is a new search param (`hire` only); S04's chat reads it to start the `bots.propose` card.
+  - **UI** (`screens/bots/BotsIndex.tsx`) replaces F09's `TeamPage` behind the same Ready gate:
+    - **The faces row** is a `toolbar` of pinned faces (56 px; 44 px on compact). Roving tabindex: arrows, Home and End move focus; Alt+Arrow moves the pin. Pointer drag reorders through motion `Reorder` on the x axis. Each face is labelled "Open {name} · {activity}".
+    - **The chat list** has one row per bot: face 32, name, ActivityLine (else idle), an amber dot when it needs you, a pin toggle (`aria-pressed`) and the `✦ n` badge. Subagents nest under their parent as an indented list, and orphans go under the last row. Hire a bot sits at the end.
+    - **Empty** (only the executive): "Only your executive so far" with Hire a bot.
+    - A row opens `/team/$botId`.
+  - **Not in S03**:
+    - The Detailed-only "Pages" list of manifest pages goes to P/L units with the manifest work, since no FEATURES item for S03 names it.
+    - The chat itself is S04.
 
 **S04 Chat thread**
 - Features: A.chat-sessions (thread), C.chat-sessions, N.chat-sessions, P.one-chat-per-bot, P.copy-button, P.thinking-indicator, P.chat-history-windowed, P.reply-chips, P.simple-detailed (thread), N.clipboard-copy, C.file-offers (card), A.files-workspaces (diff cards).
