@@ -34,8 +34,15 @@ function encode(canvas: HTMLCanvasElement): Promise<Blob> {
   });
 }
 
+/** What prepareImage needs from the browser (a test hands in fakes). */
+export interface ImageDeps {
+  decode(file: File): Promise<{ width: number; height: number; close(): void }>;
+  /** Draws the bitmap at `size`, on `background` first when given. */
+  draw(bitmap: unknown, size: { width: number; height: number }, background?: string): { encode(mime: string, quality: number): Promise<Blob> };
+}
+
 /** Reads, downscales and base64-encodes one picked or pasted image. */
-export async function prepareImage(file: File): Promise<PreparedImage> {
+export async function prepareImage(file: File, _deps?: ImageDeps): Promise<PreparedImage> {
   const bitmap = await createImageBitmap(file);
   const size = fitSize(bitmap.width, bitmap.height);
   if (size.width === bitmap.width && size.height === bitmap.height) {

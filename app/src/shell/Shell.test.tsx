@@ -306,6 +306,14 @@ describe("the frame on compact (Android and the Dock)", () => {
     const now = await nowPill("1 task running");
     expect(now.closest("[data-region='ask']")).not.toBeNull();
   });
+
+  it("in a bot's chat the composer takes the floating ask's place (S05 fixes): nothing floats over it", async () => {
+    renderApp("/team/exec", 390);
+    await screen.findByRole("navigation", { name: "Main" });
+    await waitFor(() => { expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Connected"); });
+    expect(document.querySelector("[data-region='ask']")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Ask/ })).toBeNull();
+  });
 });
 
 describe("setup hides the bars", () => {

@@ -314,13 +314,15 @@ describe("Mode pill (S05)", () => {
     await waitFor(() => { expect(within(pill).getByRole("button", { name: "Chat" })).toHaveAttribute("aria-pressed", "true"); });
   });
 
-  it("when Settings put every chat in plan mode, Chat is off and the pill says why", async () => {
-    open("/team/forge", core({ plan: { restricted: true, source: "settings" } }));
+  it("when plan mode is on for every chat, Chat is off, the pill says why and Safety is one tap away", async () => {
+    const { history } = open("/team/forge", core({ plan: { restricted: true, source: "settings" } }));
     await field();
     const pill = await screen.findByRole("group", { name: "Chat mode" });
     await waitFor(() => { expect(within(pill).getByRole("button", { name: "Plan" })).toHaveAttribute("aria-pressed", "true"); });
     expect(within(pill).getByRole("button", { name: "Chat" })).toBeDisabled();
-    expect(screen.getByText("Plan mode is on for every chat in Settings")).toBeInTheDocument();
+    expect(screen.getByText("Plan mode is on for every chat")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Open Safety" }));
+    await waitFor(() => { expect(history.location.search).toContain("sheet=safety"); });
   });
 
   it("Co-worker starts a co-worker on its own desktop and opens it", async () => {
@@ -338,7 +340,7 @@ describe("Intent ghost chips (S05)", () => {
     const { history } = open("/team/forge");
     const f = await field();
     type(f, "can you open my inbox");
-    const chip = await screen.findByRole("button", { name: "↵ Open Inbox" });
+    const chip = await screen.findByRole("button", { name: "Open Inbox" });
     expect(chip).toBeInTheDocument();
     fireEvent.keyDown(f, { key: "Tab" });
     await waitFor(() => { expect(history.location.pathname).toBe("/inbox"); });
@@ -348,12 +350,12 @@ describe("Intent ghost chips (S05)", () => {
     const { history } = open("/team/forge");
     const f = await field();
     type(f, "open my inbox please");
-    await screen.findByRole("button", { name: "↵ Open Inbox" });
+    await screen.findByRole("button", { name: "Open Inbox" });
     (f as HTMLTextAreaElement).setSelectionRange(3, 3);
     fireEvent.keyDown(f, { key: "Tab" });
     await act(async () => { await Promise.resolve(); });
     expect(history.location.pathname).toBe("/team/forge");
-    fireEvent.click(screen.getByRole("button", { name: "↵ Open Inbox" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open Inbox" }));
     await waitFor(() => { expect(history.location.pathname).toBe("/inbox"); });
     act(() => { history.push("/team/forge"); });
     expect(await field()).toHaveValue("open my inbox please");
@@ -364,6 +366,6 @@ describe("Intent ghost chips (S05)", () => {
     const f = await field();
     type(f, "write me a haiku");
     await act(async () => { await Promise.resolve(); });
-    expect(screen.queryByRole("button", { name: /^↵/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Open / })).toBeNull();
   });
 });

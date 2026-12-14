@@ -136,6 +136,55 @@ test("@live a message sent while a turn runs is queued, then delivered after it"
   await expect(log(page)).not.toContainText("Will send after this step");
   await finals(admin, sid, 2);
   await expect(page.getByRole("button", { name: "Send" })).toBeVisible();
+  // In order: the second message started its turn after the first turn's final.
+  const evs = await rows(admin, sid);
+  const firstFinal = evs.find((e) => e.ev.kind === "final")?.seq ?? Infinity;
+  const second = evs.find((e) => e.ev.kind === "message" && e.ev.role === "user" && String(e.ev.text).includes("SECOND_MSG"))?.seq ?? -1;
+  expect(second).toBeGreaterThan(firstFinal);
+  const text = (await log(page).textContent()) ?? "";
+  expect(text.indexOf("First done.")).toBeGreaterThanOrEqual(0);
+  expect(text.indexOf("First done.")).toBeLessThan(text.indexOf("Second answered."));
+});
+
+/** The session's rows, oldest first. */
+async function rows(core: RawCore, sid: string): Promise<{ seq: number; ev: Record<string, unknown> }[]> {
+  const h = (await core.callRaw("session.history", { session_id: sid, limit: 2_000 })) as { events?: { seq: number; ev: Record<string, unknown> }[] };
+  return h.events ?? [];
+}
+
+test("@live a chat that isn't a talker's gets every message sent mid-turn, in order", async ({ page }) => {
+  // Core keeps one held turn per busy chat and, outside a standing chat, only the newest; the app
+  // sends the next message only once the one before has been echoed, so none is lost.
+  test.setTimeout(120_000);
+  brain = await startMockBrain([
+    { when: (r) => r.lastUserText().includes("ONE_TURN"), say: "Reply to one, slowly.", delayMs: 3_000 },
+    { when: (r) => r.lastUserText().includes("TWO_MSG"), say: "Reply to two." },
+    { when: (r) => r.lastUserText().includes("THREE_MSG"), say: "Reply to three." },
+  ]);
+  d = await startJarvisd({ mockBrain: brain });
+  admin = await RawCore.open(d.url, d.adminToken);
+  const created = (await admin.callRaw("session.create", { brain: "api", model: MOCK_MODEL, title: "Plain chat" })) as { session_id: string };
+  const sid = created.session_id;
+  await page.goto(`/team/exec/s/${sid}#${frag(d)}`);
+  const field = composerField(page);
+  await expect(field).toBeVisible({ timeout: 20_000 });
+  await field.fill("ONE_TURN start");
+  await field.press("Enter");
+  await expect(page.getByRole("button", { name: "Queue" })).toBeVisible({ timeout: 20_000 });
+  await field.fill("TWO_MSG next");
+  await field.press("Enter");
+  await field.fill("THREE_MSG last");
+  await field.press("Enter");
+  await finals(admin, sid, 3, 60_000);
+  await expect(log(page)).toContainText("Reply to three.", { timeout: 20_000 });
+  const evs = await rows(admin, sid);
+  const users = evs.filter((e) => e.ev.kind === "message" && e.ev.role === "user").map((e) => String(e.ev.text));
+  expect(users).toEqual(["ONE_TURN start", "TWO_MSG next", "THREE_MSG last"]);
+  const finalSeqs = evs.filter((e) => e.ev.kind === "final").map((e) => e.seq);
+  const userSeqs = evs.filter((e) => e.ev.kind === "message" && e.ev.role === "user").map((e) => e.seq);
+  expect(userSeqs[1] ?? -1).toBeGreaterThan(finalSeqs[0] ?? Infinity);
+  expect(userSeqs[2] ?? -1).toBeGreaterThan(finalSeqs[1] ?? Infinity);
+  await expect(log(page)).not.toContainText("Will send after this step");
 });
 
 test("@live Plan puts the chat in plan mode on Core", async ({ page }) => {
