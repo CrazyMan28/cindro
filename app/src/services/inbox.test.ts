@@ -1,6 +1,7 @@
 /** S09 Captures (services/inbox.ts): what can be sent from here, and bytes that never outlive their row. */
 import { describe, expect, it } from "vitest";
-import { addCapture, canSend, captureProblem, CAPTURES_MAX, PAYLOAD_MAX_CHARS, payloadFits } from "./inbox";
+import { tokens } from "../design/tokens";
+import { addCapture, canSend, captureProblem, CAPTURES_MAX, PAYLOAD_MAX_CHARS, payloadFits, swipeAct } from "./inbox";
 
 const file = (name: string, type: string, size: number) => ({ name, type, size }) as File;
 
@@ -38,5 +39,24 @@ describe("capture bytes", () => {
     expect(canSend(first)).toBe(true);
     for (let i = 0; i < CAPTURES_MAX; i++) addCapture({ id: `n${String(i)}`, name: "b.txt", size: 1, at: 2 + i }, { text: "b" });
     expect(canSend(first)).toBe(false);
+  });
+});
+
+describe("swipeAct (BRIEF §4: swipe right for OK, left for Not now)", () => {
+  const far = tokens.size.swipe;
+  it("acts once the card went far enough, either way", () => {
+    expect(swipeAct(far + 1, 0)).toBe("right");
+    expect(swipeAct(-far - 1, 0)).toBe("left");
+  });
+  it("a quick flick acts even when short", () => {
+    expect(swipeAct(far / 3, tokens.motion.flick + 1)).toBe("right");
+    expect(swipeAct(-far / 3, -tokens.motion.flick - 1)).toBe("left");
+  });
+  it("a short slow drag springs back and does nothing", () => {
+    expect(swipeAct(far / 3, 0)).toBeUndefined();
+    expect(swipeAct(-far / 3, -tokens.motion.flick / 2)).toBeUndefined();
+  });
+  it("a flick against the drag does nothing", () => {
+    expect(swipeAct(far / 3, -tokens.motion.flick - 1)).toBeUndefined();
   });
 });

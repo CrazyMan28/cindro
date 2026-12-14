@@ -935,3 +935,23 @@ describe("Inbox lists move, open and leave like the rest of the app (S09 fixes)"
     expect(await row()).toHaveTextContent(/[23] min/);
   });
 });
+
+describe("on a touch screen an item swipes (S09 fixes, BRIEF §4)", () => {
+  const touch = (coarse: boolean) => {
+    vi.stubGlobal("matchMedia", (q: string) => ({ matches: coarse && q.includes("coarse"), media: q, addEventListener: () => undefined, removeEventListener: () => undefined }));
+  };
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("an item card drags sideways on touch, and not with a mouse", async () => {
+    touch(true);
+    await open("/inbox/updates", core({ items: [ITEM], proposals: [REVIEW] }), 390);
+    const rows = await list("Updates");
+    expect(within(rows).getByText("Lunch on Friday?").closest("li")).toHaveAttribute("data-swipe", "x");
+    // A review has two answers that both matter: no gesture picks one for you.
+    expect(within(rows).getByText("Likes oat milk").closest("li")).not.toHaveAttribute("data-swipe");
+    cleanup();
+    touch(false);
+    await open("/inbox/updates", core({ items: [ITEM] }));
+    expect(within(await list("Updates")).getByText("Lunch on Friday?").closest("li")).not.toHaveAttribute("data-swipe");
+  });
+});

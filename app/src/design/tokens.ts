@@ -205,7 +205,8 @@ export const tokens = {
   "faceRow": 32,
   "faceSub": 20,
   "approvalSheet": 480,
-  "threadRow": 88
+  "threadRow": 88,
+  "swipe": 96
  },
  "opacity": {
   "disabled": 0.5,
@@ -390,7 +391,8 @@ export const tokens = {
   "approveSquish": 0.96,
   "hoverLift": 1,
   "nudge": 2,
-  "growFrom": 0.6
+  "growFrom": 0.6,
+  "flick": 500
  },
  "durations": [
   "tap",
