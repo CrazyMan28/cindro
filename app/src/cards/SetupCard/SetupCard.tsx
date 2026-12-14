@@ -48,7 +48,7 @@ export function SetupCard(p: SetupCardProps) {
   const state = c.status === "pending" ? "open" : c.status;
   return (
     <m.div className={s.slot} layout={!still} transition={reduced(motion.card, still)}>
-      <AnimatePresence mode="popLayout" initial={false}>
+      <AnimatePresence initial={false}>
         {state === "open" ? (
           <Open key="open" {...p} spec={spec} title={title} still={still} />
         ) : (
@@ -64,7 +64,7 @@ function Collapsed({ done, label, announce, still }: { done: boolean; label: str
   return (
     <m.div
       {...live}
-      className={s.pill}
+      className={`${s.pill} ${s.stage}`}
       initial={{ opacity: 0, scale: still ? 1 : tokens.motion.growFrom }}
       animate={{ opacity: 1, scale: 1 }}
       transition={reduced(motion.land, still)}
@@ -90,7 +90,7 @@ function Open(p: SetupCardProps & { spec: KindSpec; title: string; still: boolea
   const off = p.busy === true || p.waiting === true;
   return (
     <m.section
-      className={s.card}
+      className={`${s.card} ${s.stage}`}
       aria-labelledby={headId}
       aria-busy={p.busy === true}
       initial={{ opacity: 0, y: p.still ? 0 : tokens.space.s4 }}

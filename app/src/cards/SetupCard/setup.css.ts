@@ -12,8 +12,13 @@ const focus = { outline: `${vars.size.focus} solid ${vars.color.focus}`, outline
 export const card = style({ ...cardShell, width: "100%" });
 /** On the Wake page a fix card fills the column it sits in. */
 export const cardWide = style({ ...cardShell, width: "100%", maxWidth: "none" });
-/** A card's place in the thread: the open card and its pill share it, so the thread squishes, never jumps. */
-export const slot = style({ display: "flex", flexDirection: "column", alignItems: "flex-start", transformOrigin: "left center" });
+/**
+ * A card's place in the thread: the open card and its pill share it, so the thread squishes, never
+ * jumps. They cross in one grid cell (`stage`): AnimatePresence's popLayout would place the leaving
+ * card with an inline <style>, which the strict style-src blocks.
+ */
+export const slot = style({ display: "grid", justifyItems: "start", transformOrigin: "left center" });
+export const stage = style({ gridArea: "1 / 1", minWidth: 0 });
 
 export const head = style({ display: "flex", alignItems: "center", gap: vars.space.s3 });
 export const titles = style({ display: "flex", flexDirection: "column", gap: vars.space.s1, minWidth: 0 });
