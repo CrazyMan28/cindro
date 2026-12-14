@@ -8,3 +8,4 @@ import "./composer";
 import "./approvals";
 import "./jobs";
 import "./panel";
+import "./inbox";

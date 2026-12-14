@@ -58,6 +58,11 @@ const DECIDED: Record<Root, boolean> = {
   // what Core says now.
   actions: false,
   tasks: false,
+  // The Inbox (S09): fine to show from the last visit while Core answers; an act or a reply
+  // always goes to Core, which refuses what no longer applies.
+  notify: true,
+  review: true,
+  inbox: true,
   "fresh-tasks": false,
 };
 const roots = (keep: boolean) => new Set(Object.entries(DECIDED).filter(([, v]) => v === keep).map(([k]) => k));

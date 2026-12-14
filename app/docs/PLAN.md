@@ -628,6 +628,36 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
   - **Not in S09, with owners:**
     - L06 (Calls), with F13's AgentPhone client, which is not on this branch: the agent-phone message threads (priority badges, reply buttons, missed-call fallback cards, receipt cards), Red alert with its confirm sheet, and group chat and conference starters. FEATURES M.phone-inbox-messages and M.war-room-conference list L06.
     - A07: the Android share target into Captures.
+- **Outcome (2026-12-14):**
+  - **Built:** `src/screens/inbox/{InboxPage,NeedsYou,Updates,Messages,Row,Filters}.tsx` and `inbox.css.ts`, `src/services/inbox.ts`, and `methods/inbox.ts` (the 12 methods). Query roots are `notify`, `review` and `inbox` (saved), with `["proactive","items"]` and `["phone","calls"]` under existing roots. Invalidation adds `notify.event`, `inbox.message`, `inbox.delivered` and `phone.call.changed`. `?row=` is a new search param, and `InboxPage` replaces the F09 frame (router imports it from the screen).
+  - **Needs you:** live approvals and questions from the store, newest first. The bot filter appears once two or more bots wait. The source line reads "<Bot> · Needs your OK" rather than "· Approval", because the glossary lint (DESIGN §9) forbids "approval" in copy.
+  - **Updates:** notifications that are sent or acked (a queued brief is hidden until it is due), items in state `told` or `new`, and pending reviews. Alerts holds proactive items as well as alert, reminder and other notification kinds; Briefs holds brief, recap, digest and prep kinds.
+    - Chips act at once and roll back with Core's words. Always tell me, Mute sender and Later confirm with a toast. An item with no sender has no sender chips, and Dismiss is not offered.
+    - A row acted on leaves the list, but the "Nothing new" empty state only follows Core's own lists, so the last row acted on leaves an empty list behind until Core reads again.
+    - Reviews are read again every 30 s while shown, because Core sends no event for them.
+  - **Messages & calls:**
+    - **Messages:** one row per thread, newest message first. Opening a thread acks its unread messages (from `inbox.list`, not the thread) and shows it once `inbox.thread` answers. Reply sends `inbox.send {to, body, thread}` and shows the reply at once.
+    - **Calls:** recent calls open in place to their transcript. With no phone server (`reachable:false`), Calls offers "Set up phone calls", which opens `?sheet=connected`.
+    - **Captures:**
+      - Kept in localStorage (`cindro.captures.v1`, names and where each went, 50 at most). The bytes are kept in memory for this run only, so Send again and Send to… show only while they are there.
+      - What can be sent: an image (up to 16 MiB, scaled by `prepareImage`) goes as an image; a text file up to 64 KiB goes inline. Anything else gets "too big to send from here".
+      - Waiting or Sent follows the outbox. Files can be dropped on the Captures box or added with the file picker.
+  - **Deep link:** a row whose key matches `?row=` (`notify:<id>`, `item:<id>`, `review:<id>`, `approval:<id>`, `question:<id>`, `thread:<id>`, `call:<id>`, `capture:<id>`) is scrolled into view and pulses twice (amber ring, `duration.big`).
+  - **A list Core can't give counts as empty** (an older Core without `notify.list`), so the segment still ends in its empty state and next step.
+  - **Test changes after the red commit:** the plan's "phases end red/green with no test edits" was not met here.
+    - The flow test's `open()` now awaits the app shell (it queried `main` before the app mounted).
+    - The thread fixture uses `slice` for strict indexing.
+    - "Forge · Approval" became "Forge · Needs your OK" (DESIGN §9).
+    - The live bot-message tests were rewritten: Core refuses the engine token speaking for a bot, a talker has conversation tools only, and a mock worker has no tools (`inbox_send` → "unknown tool"). No harness path today lets a bot message the user.
+    - The contract now drives a user→bot thread (send, reply in thread, `inbox.thread`, the bot's mailbox, `inbox.ack`, empty body → `bad_request`).
+    - The e2e now covers the alert → ack path plus Calls → setup and a capture offered to Forge.
+    - Bot→user threads are covered by the component tests only.
+  - **Not done, with owners:**
+    - L06: the agent-phone threads, missed-call cards, Red alert and conference starters.
+    - A07: the share target.
+    - A bot→user message live test, once the harness can run a worker with team tools (F07 harness).
+    - Captures of other file types (no Core attachment store; FEATURES Core gap).
+    - Rows animate in with the stagger but leave without motion (S09 polish pass).
 
 **S10 Ask (was Lens)**
 - Features: P.global-search, M.slash-palette-quick-switcher (Ctrl K), M.manifest-custom-pages (listing).

@@ -32,6 +32,10 @@ export const INVALIDATION: Readonly<Record<string, readonly QueryKeyName[]>> = {
   "onboarding.changed": ["onboarding"],
   "auth.health": ["auth"],
   "phone.calls.settings.changed": ["phoneSettings"],
+  "phone.call.changed": ["calls"],
+  "notify.event": ["notify"],
+  "inbox.message": ["inbox"],
+  "inbox.delivered": ["inbox"],
   "ui.manifest.changed": ["manifest"],
   "tui.layout.changed": ["tuiLayout"],
 };

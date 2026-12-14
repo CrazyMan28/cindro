@@ -4,14 +4,11 @@
  * not connected, it says cindro-core isn't reachable with the one fix; connecting, it waits;
  * only once the stores are seeded do its sections speak. Every empty state has one next step.
  */
-import { getRouteApi, useNavigate } from "@tanstack/react-router";
+import { useNavigate } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { errors, pages, shell } from "../copy/strings";
 import { useReadiness, useRetry } from "../services/services";
-import { useNeedsYou } from "../shell/hooks";
 import * as s from "../shell/shell.css";
-import { useUrlLayer } from "../shell/urlLayer";
-import { EmptyState } from "../ui/EmptyState";
 import { ErrorState } from "../ui/ErrorState";
 import { Skeleton } from "../ui/Skeleton";
 
@@ -49,43 +46,8 @@ export function Ready({ children }: { children: ReactNode }) {
   );
 }
 
-function useBackToToday() {
-  const navigate = useNavigate();
-  return { label: pages.actions.backToToday, onClick: () => { void navigate({ to: "/home" }); } };
-}
-
-function useAskAction(label: string = pages.actions.ask) {
-  const ask = useUrlLayer("ask");
-  return { label, onClick: () => { ask.open(ask.value ?? ""); } };
-}
-
 export function TaskPage() {
   return <Page title={pages.task.title} lede={pages.task.lede} />;
-}
-
-const inboxRoute = getRouteApi("/inbox/$segment");
-type Segment = keyof typeof pages.inbox.segments;
-
-function InboxEmpty({ segment }: { segment: Segment }) {
-  const waiting = useNeedsYou();
-  const back = useBackToToday();
-  const ask = useAskAction();
-  if (segment === "needs-you" && waiting > 0) {
-    return <EmptyState title={pages.home.waiting(waiting)} body={pages.inbox.waitingBody} action={ask} />;
-  }
-  return <EmptyState title={pages.inbox.empty[segment]} action={back} />;
-}
-
-export function InboxPage() {
-  const { segment } = inboxRoute.useParams();
-  const seg = segment as Segment;
-  return (
-    <Page title={pages.inbox.title} lede={pages.inbox.segments[seg]}>
-      <Ready>
-        <InboxEmpty segment={seg} />
-      </Ready>
-    </Page>
-  );
 }
 
 export function SetupPage() {

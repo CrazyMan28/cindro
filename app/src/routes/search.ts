@@ -26,6 +26,8 @@ export interface AppSearch {
   unlock?: string;
   voice?: true;
   preview?: string;
+  /** A row to scroll to and pulse (#10, S09): `notify:<id>`, `item:<id>`, `thread:<id>`, … */
+  row?: string;
   /**
    * Set by an Android deep link whose origin native could not prove (native/deepLinks.ts):
    * whoever acts on `unlock` or `voice` must ask for an in-app OK first.
@@ -60,6 +62,8 @@ export function parseSearch(raw: Record<string, unknown>): AppSearch {
   if (raw.now === "1" || raw.now === 1 || raw.now === true) out.now = true;
   const preview = token(raw.preview);
   if (preview) out.preview = preview;
+  const row = token(raw.row);
+  if (row) out.row = row;
   const intent = oneOf(CHAT_INTENTS, raw.intent);
   if (intent) out.intent = intent;
   if (raw.confirm === "1" || raw.confirm === 1 || raw.confirm === true) out.confirm = true;

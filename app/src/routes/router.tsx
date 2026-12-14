@@ -8,7 +8,8 @@ import { createRootRoute, createRoute, createRouter, Navigate, redirect, type Ro
 import { Shell } from "../shell/Shell";
 import { Connect } from "../screens/connect/Connect";
 import { Home } from "../screens/home/Home";
-import { InboxPage, SetupPage, TaskPage } from "./pages";
+import { InboxPage } from "../screens/inbox/InboxPage";
+import { SetupPage, TaskPage } from "./pages";
 import { BotSpace } from "../screens/chat/BotSpace";
 import { BotsIndex } from "../screens/bots/BotsIndex";
 import { inboxSegment, INBOX_SEGMENTS, parseSearch, taskKind } from "./search";

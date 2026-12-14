@@ -4,18 +4,16 @@ import { RawCore } from "./rawCore";
 
 /**
  * S09 live (@live): the Inbox against a real jarvisd. An alert Core sends shows in Updates at once
- * and opening it acks it in Core; a bot's message shows in Messages, and a reply reaches its thread.
+ * and opening it acks it in Core; with no phone server Calls leads to setup; a capture is offered
+ * to the bots Core has.
  */
 let d: Jarvisd | undefined;
 let admin: RawCore | undefined;
-let engine: RawCore | undefined;
 
 test.afterEach(async () => {
-  engine?.close();
   admin?.close();
   await d?.stop();
   admin = undefined;
-  engine = undefined;
   d = undefined;
 });
 
@@ -24,12 +22,11 @@ const frag = (x: Jarvisd) => new URLSearchParams({ core: x.url, key: x.adminToke
 async function start(page: import("@playwright/test").Page, path: string) {
   d = await startJarvisd({});
   admin = await RawCore.open(d.url, d.adminToken);
-  engine = await RawCore.open(d.url, d.engineToken);
   const hired = (await admin.callRaw("bots.hire", { bot: { name: "Forge", personality: "Fixes builds", voice_id: "" } })) as { bot: { id: string } };
   const sid = ((await admin.callRaw("bots.standing", { id: hired.bot.id })) as { session_id: string }).session_id;
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto(`${path}#${frag(d)}`);
-  return { core: admin, engine, forge: hired.bot.id, sid };
+  return { core: admin, forge: hired.bot.id, sid };
 }
 
 test("@live an alert from Core shows in Updates; opening it acks it", async ({ page }) => {
@@ -48,18 +45,19 @@ test("@live an alert from Core shows in Updates; opening it acks it", async ({ p
   }, { timeout: 15_000 }).toBe("acked");
 });
 
-test("@live a bot's message shows in Messages; a reply reaches its thread", async ({ page }) => {
+test("@live Messages & calls: with no phone server, Calls leads to setting one up; a capture can be added", async ({ page }) => {
   test.setTimeout(120_000);
-  const { core, engine: eng, sid } = await start(page, "/inbox/messages");
+  await start(page, "/inbox/messages");
   const main = page.getByRole("main");
+  // A bot can't message the user from this harness (S09 Outcome), so the list is empty here.
   await expect(main.getByRole("heading", { name: "No messages yet" })).toBeVisible({ timeout: 20_000 });
-  const sent = (await eng.callRaw("inbox.send", { to: "user", body: "CI is green again.", session_id: sid })) as { thread: string };
-  await main.getByRole("button", { name: /CI is green again\./ }).click({ timeout: 15_000 });
-  const thread = main.getByRole("region", { name: "Thread with Forge" });
-  await thread.getByRole("textbox", { name: "Reply to Forge" }).fill("Thanks!");
-  await thread.getByRole("button", { name: "Send" }).click();
-  await expect.poll(async () => {
-    const t = (await core.callRaw("inbox.thread", { thread: sent.thread })) as { messages: { body: string }[] };
-    return t.messages.map((m) => m.body);
-  }, { timeout: 15_000 }).toContain("Thanks!");
+  const filters = main.getByRole("group", { name: "Filter" });
+  await filters.getByRole("button", { name: "Calls" }).click();
+  await main.getByRole("button", { name: "Set up phone calls" }).click();
+  await expect(page).toHaveURL(/sheet=connected/);
+  await page.goBack();
+  await filters.getByRole("button", { name: "Captures" }).click();
+  const drop = main.getByRole("region", { name: "Captures" });
+  await drop.getByLabel("Add a capture").setInputFiles({ name: "note.txt", mimeType: "text/plain", buffer: Buffer.from("hello") });
+  await expect(drop.getByRole("button", { name: "Send to Forge" })).toBeVisible({ timeout: 15_000 });
 });

@@ -65,6 +65,17 @@ export const qk = {
   onboarding: () => ["onboarding"] as const,
   auth: () => ["auth"] as const,
   phoneSettings: () => ["phone", "settings"] as const,
+  /** Recent calls (`phone.calls.list`, S09); `phone.call.changed` reads them again. */
+  calls: () => ["phone", "calls"] as const,
+  /** Briefs and alerts (`notify.list`, S09); `notify.event` reads them again. */
+  notify: () => ["notify"] as const,
+  /** What Cindro told you about (`proactive.items.list`, S09); under `proactive`. */
+  items: () => ["proactive", "items"] as const,
+  /** What bots want to keep (`review.list`, S09); Core sends no event, so it is read again while shown. */
+  reviews: () => ["review"] as const,
+  /** Bots' messages to you (`inbox.list`, S09) and one thread; `inbox.message` reads them again. */
+  inbox: () => ["inbox"] as const,
+  inboxThread: (thread: string) => ["inbox", "thread", thread] as const,
   manifest: () => ["manifest"] as const,
   tuiLayout: () => ["tui", "layout"] as const,
 } as const;

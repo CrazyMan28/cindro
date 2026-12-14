@@ -69,12 +69,13 @@ function core(opts: Opts = {}) {
   return c;
 }
 
-function open(path: string, c = core(), width = 1280) {
+async function open(path: string, c = core(), width = 1280) {
   Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
   window.dispatchEvent(new Event("resize"));
   const link = new FakeLink(c, { outbox: memoryStore() });
   const history = createMemoryHistory({ initialEntries: [path] });
   render(<App link={link} history={history} />);
+  await screen.findByRole("main");
   return { c, link, history };
 }
 
@@ -88,7 +89,7 @@ const list = (name: string) => within(main()).findByRole("list", { name });
 
 describe("segments (S09)", () => {
   it("has three segments as links, the current one marked; switching changes the URL", async () => {
-    const { history } = open("/inbox/needs-you");
+    const { history } = await open("/inbox/needs-you");
     const segs = await within(main()).findByRole("navigation", { name: "Inbox" });
     const links = within(segs).getAllByRole("link");
     expect(links.map((l) => l.textContent)).toEqual([expect.stringMatching(/^Needs you/), "Updates", "Messages & calls"]);
@@ -98,7 +99,7 @@ describe("segments (S09)", () => {
   });
 
   it("Needs you counts what waits on the segment", async () => {
-    open("/inbox/updates", core({ approvals: [APPROVAL], questions: [QUESTION] }));
+    await open("/inbox/updates", core({ approvals: [APPROVAL], questions: [QUESTION] }));
     const segs = await within(main()).findByRole("navigation", { name: "Inbox" });
     await waitFor(() => { expect(within(segs).getByRole("link", { name: /Needs you/ })).toHaveTextContent("2"); });
   });
@@ -106,17 +107,17 @@ describe("segments (S09)", () => {
 
 describe("Needs you", () => {
   it("lists approvals and questions with the bot's face and a source line", async () => {
-    open("/inbox/needs-you", core({ approvals: [APPROVAL], questions: [QUESTION] }));
+    await open("/inbox/needs-you", core({ approvals: [APPROVAL], questions: [QUESTION] }));
     const rows = await list("Needs you");
     const ap = within(rows).getByText("Delete the old build folder?").closest("li") as HTMLElement;
-    expect(ap).toHaveTextContent("Forge · Approval");
+    expect(ap).toHaveTextContent("Forge · Needs your OK");
     expect(within(ap).getByRole("img", { name: /Forge/ })).toBeInTheDocument();
     const q = within(rows).getByText("Which repo should I watch?").closest("li") as HTMLElement;
     expect(q).toHaveTextContent("Scout · Question");
   });
 
   it("filters by bot", async () => {
-    open("/inbox/needs-you", core({ approvals: [APPROVAL], questions: [QUESTION] }));
+    await open("/inbox/needs-you", core({ approvals: [APPROVAL], questions: [QUESTION] }));
     const rows = await list("Needs you");
     const filters = within(main()).getByRole("group", { name: "Filter" });
     fireEvent.click(within(filters).getByRole("button", { name: "Scout" }));
@@ -126,7 +127,7 @@ describe("Needs you", () => {
   });
 
   it("an approval opens its sheet; a question goes to its bot's chat", async () => {
-    const { history } = open("/inbox/needs-you", core({ approvals: [APPROVAL], questions: [QUESTION] }));
+    const { history } = await open("/inbox/needs-you", core({ approvals: [APPROVAL], questions: [QUESTION] }));
     const rows = await list("Needs you");
     fireEvent.click(within(rows).getByRole("button", { name: /Delete the old build folder\?/ }));
     await waitFor(() => { expect(history.location.search).toMatch(/approval=ap_1/); });
@@ -136,7 +137,7 @@ describe("Needs you", () => {
   });
 
   it("empty: Nothing needs you, with See what was handled", async () => {
-    const { history } = open("/inbox/needs-you");
+    const { history } = await open("/inbox/needs-you");
     expect(await within(main()).findByRole("heading", { name: "Nothing needs you" })).toBeInTheDocument();
     fireEvent.click(within(main()).getByRole("button", { name: "See what was handled" }));
     await waitFor(() => { expect(history.location.pathname).toBe("/inbox/updates"); });
@@ -153,7 +154,7 @@ const REVIEW: Obj = { id: 3, kind: "memory", by: "forge", session_id: "s_forge",
 
 describe("Updates", () => {
   it("lists notifications that were sent (not ones still waiting), items and reviews", async () => {
-    open("/inbox/updates", core({ notifications: NOTES, items: [ITEM], proposals: [REVIEW] }));
+    await open("/inbox/updates", core({ notifications: NOTES, items: [ITEM], proposals: [REVIEW] }));
     const rows = await list("Updates");
     expect(within(rows).getByText("Build broke").closest("li")).toHaveTextContent("Cindro · Alert");
     expect(within(rows).getByText("Morning brief").closest("li")).toHaveTextContent("Cindro · Brief");
@@ -163,7 +164,7 @@ describe("Updates", () => {
   });
 
   it("filters: Briefs, Alerts, Reviews", async () => {
-    open("/inbox/updates", core({ notifications: NOTES, items: [ITEM], proposals: [REVIEW] }));
+    await open("/inbox/updates", core({ notifications: NOTES, items: [ITEM], proposals: [REVIEW] }));
     const rows = await list("Updates");
     const filters = within(main()).getByRole("group", { name: "Filter" });
     fireEvent.click(within(filters).getByRole("button", { name: "Briefs" }));
@@ -177,7 +178,7 @@ describe("Updates", () => {
   });
 
   it("opening a notification shows its body and acks it once", async () => {
-    const { c } = open("/inbox/updates", core({ notifications: NOTES }));
+    const { c } = await open("/inbox/updates", core({ notifications: NOTES }));
     const rows = await list("Updates");
     const btn = within(rows).getByRole("button", { name: /Build broke/ });
     expect(btn).toHaveAttribute("aria-expanded", "false");
@@ -191,7 +192,7 @@ describe("Updates", () => {
   });
 
   it("an item's chips act at once: Not important takes it away (proactive.items.act)", async () => {
-    const { c } = open("/inbox/updates", core({ items: [ITEM] }));
+    const { c } = await open("/inbox/updates", core({ items: [ITEM] }));
     const rows = await list("Updates");
     const row = within(rows).getByText("Lunch on Friday?").closest("li") as HTMLElement;
     for (const chip of ["Later", "Done", "Not important", "Always tell me", "Mute sender"]) {
@@ -203,7 +204,7 @@ describe("Updates", () => {
   });
 
   it("Always tell me keeps the item and says so", async () => {
-    const { c } = open("/inbox/updates", core({ items: [ITEM] }));
+    const { c } = await open("/inbox/updates", core({ items: [ITEM] }));
     const rows = await list("Updates");
     fireEvent.click(within(rows).getByRole("button", { name: "Always tell me" }));
     await waitFor(() => { expect(c.seen("proactive.items.act")).toEqual([{ id: 7, action: "important_sender" }]); });
@@ -214,7 +215,7 @@ describe("Updates", () => {
   it("a chip Core refuses puts the item back with Core's words", async () => {
     const c = core({ items: [ITEM] });
     c.handle("proactive.items.act", () => ({ error: { code: "bad_request", message: "That item has no sender to make a rule for." } }));
-    open("/inbox/updates", c);
+    await open("/inbox/updates", c);
     const rows = await list("Updates");
     fireEvent.click(within(rows).getByRole("button", { name: "Mute sender" }));
     expect(await screen.findByText("That item has no sender to make a rule for.")).toBeInTheDocument();
@@ -222,7 +223,7 @@ describe("Updates", () => {
   });
 
   it("a review: Approve applies it, Reject drops it", async () => {
-    const { c } = open("/inbox/updates", core({ proposals: [REVIEW, { ...REVIEW, id: 4, payload: { text: "Works at night" } }] }));
+    const { c } = await open("/inbox/updates", core({ proposals: [REVIEW, { ...REVIEW, id: 4, payload: { text: "Works at night" } }] }));
     const rows = await list("Updates");
     const first = within(rows).getByText("Likes oat milk").closest("li") as HTMLElement;
     fireEvent.click(within(first).getByRole("button", { name: "Approve" }));
@@ -235,7 +236,7 @@ describe("Updates", () => {
 
   it("notify.event and proactive.changed read the lists again", async () => {
     const c = core();
-    open("/inbox/updates", c);
+    await open("/inbox/updates", c);
     await within(main()).findByRole("heading", { name: "Nothing new" });
     c.handle("notify.list", () => ({ notifications: [NOTES[0]] }));
     act(() => { c.emit("notify.event", { ...NOTES[0], bot_id: "exec" }); });
@@ -253,7 +254,7 @@ const MSGS: Obj[] = [
 
 describe("Messages & calls", () => {
   it("lists one row per thread, newest message, unread marked", async () => {
-    open("/inbox/messages", core({ messages: [...MSGS, { ...MSGS[0], id: 10, body: "Looking at CI.", created: 1 }] }));
+    await open("/inbox/messages", core({ messages: [...MSGS, { ...MSGS[0], id: 10, body: "Looking at CI.", created: 1 }] }));
     const rows = await list("Messages & calls");
     expect(within(rows).getAllByRole("listitem")).toHaveLength(2);
     const forge = within(rows).getByText("CI is green again.").closest("li") as HTMLElement;
@@ -263,8 +264,8 @@ describe("Messages & calls", () => {
   });
 
   it("opening a thread reads it in place, acks what was new, and Reply sends to the bot", async () => {
-    const thread = [{ ...MSGS[0], id: 10, body: "Looking at CI.", created: 1 }, MSGS[0]];
-    const { c } = open("/inbox/messages", core({ messages: MSGS, thread }));
+    const thread = [{ ...MSGS[0], id: 10, body: "Looking at CI.", created: 1 }, ...MSGS.slice(0, 1)];
+    const { c } = await open("/inbox/messages", core({ messages: MSGS, thread }));
     const rows = await list("Messages & calls");
     fireEvent.click(within(rows).getByRole("button", { name: /CI is green again\./ }));
     const t = await within(main()).findByRole("region", { name: "Thread with Forge" });
@@ -279,7 +280,7 @@ describe("Messages & calls", () => {
 
   it("inbox.message reads the list again", async () => {
     const c = core();
-    open("/inbox/messages", c);
+    await open("/inbox/messages", c);
     await within(main()).findByRole("heading", { name: "No messages yet" });
     c.handle("inbox.list", () => ({ messages: [MSGS[0]] }));
     act(() => { c.emit("inbox.message", MSGS[0]); });
@@ -288,7 +289,7 @@ describe("Messages & calls", () => {
 
   it("Calls lists recents with the transcript in place", async () => {
     const calls = { bots: [], live: [], reachable: true, recent: [{ id: "c1", bot_id: "forge", direction: "outbound", peer: "+15550100", started_at: 5, duration_s: 65, status: "completed", summary: "Booked the dentist.", transcript: [{ who: "bot", text: "Hi, I'd like to book." }, { who: "peer", text: "Friday at 3?" }] }] };
-    open("/inbox/messages", core({ calls }));
+    await open("/inbox/messages", core({ calls }));
     const filters = await within(main()).findByRole("group", { name: "Filter" });
     fireEvent.click(within(filters).getByRole("button", { name: "Calls" }));
     const rows = await list("Messages & calls");
@@ -299,7 +300,7 @@ describe("Messages & calls", () => {
   });
 
   it("Calls with no phone server leads to setting one up", async () => {
-    const { history } = open("/inbox/messages");
+    const { history } = await open("/inbox/messages");
     const filters = await within(main()).findByRole("group", { name: "Filter" });
     fireEvent.click(within(filters).getByRole("button", { name: "Calls" }));
     fireEvent.click(await within(main()).findByRole("button", { name: "Set up phone calls" }));
@@ -307,7 +308,7 @@ describe("Messages & calls", () => {
   });
 
   it("Captures: a dropped file goes to the chosen bot's chat and is listed with where it went", async () => {
-    const { link } = open("/inbox/messages");
+    const { link } = await open("/inbox/messages");
     const filters = await within(main()).findByRole("group", { name: "Filter" });
     fireEvent.click(within(filters).getByRole("button", { name: "Captures" }));
     const send = vi.spyOn(link, "send");
@@ -325,7 +326,7 @@ describe("deep link (#10)", () => {
   it("?row= scrolls to that row and pulses it", async () => {
     const scroll = vi.fn();
     Element.prototype.scrollIntoView = scroll;
-    open("/inbox/updates?row=notify:1", core({ notifications: NOTES }));
+    await open("/inbox/updates?row=notify:1", core({ notifications: NOTES }));
     const rows = await list("Updates");
     const row = within(rows).getByText("Build broke").closest("li") as HTMLElement;
     await waitFor(() => { expect(row).toHaveAttribute("data-pulse", "true"); });

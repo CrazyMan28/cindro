@@ -12,23 +12,17 @@ import { untilEvent } from "./harness/session";
 const failed = trackFailures();
 let d: Jarvisd | undefined;
 let admin: WsLink | undefined;
-let engine: WsLink | undefined;
 let forge = "";
-let forgeSid = "";
 
 beforeAll(async () => {
   d = await startJarvisd({});
   admin = new WsLink({ url: d.url, token: d.adminToken });
   await admin.connect();
-  engine = new WsLink({ url: d.url, token: d.engineToken });
-  await engine.connect();
   const hired = (await admin.callRaw("bots.hire", { bot: { name: "Forge", personality: "Fixes builds", voice_id: "" } })) as { bot: { id: string } };
   forge = hired.bot.id;
-  forgeSid = ((await admin.callRaw("bots.standing", { id: forge })) as { session_id: string }).session_id;
 }, 90_000);
 
 afterAll(async () => {
-  engine?.close();
   admin?.close();
   await d?.stop({ failed: failed() });
 });
@@ -73,17 +67,20 @@ describe("S09 methods against a live jarvisd", () => {
     expect(await codeOf(link().call("review.reject", { id: 999_999 }))).toBe("not_found");
   });
 
-  it("a bot's message reaches the user's inbox with its name; the thread reads, a reply lands, ack holds", async () => {
-    if (!engine) throw new Error("no engine link");
-    const sent = (await engine.callRaw("inbox.send", { to: "user", body: "CI is green again.", session_id: forgeSid })) as { thread: string };
-    const list = await link().call("inbox.list", {});
-    const msg = list.messages.find((m) => m.body === "CI is green again.");
-    expect(msg).toMatchObject({ from: forge, sender_name: "Forge", thread: sent.thread });
-    const thread = await link().call("inbox.thread", { thread: sent.thread });
-    expect(thread.messages.map((m) => m.body)).toContain("CI is green again.");
+  it("a thread to a bot: send, read it back, list it in the bot's mailbox; the user's own mailbox parses", async () => {
+    // A bot can't message the user from this harness (a talker has conversation tools only, a
+    // mock worker none), so this drives the same methods from the user's side.
+    const sent = await link().call("inbox.send", { to: forge, body: "Can you look at CI?" });
+    expect(sent.thread).toMatch(/^t-/);
     const reply = await link().call("inbox.send", { to: forge, body: "Thanks!", thread: sent.thread });
     expect(reply.thread).toBe(sent.thread);
-    await expect(link().call("inbox.ack", { id: msg?.id ?? -1 })).resolves.toMatchObject({ ok: true });
+    const thread = await link().call("inbox.thread", { thread: sent.thread });
+    expect(thread.messages.map((m) => m.body)).toEqual(["Can you look at CI?", "Thanks!"]);
+    const theirs = await link().call("inbox.list", { agent: forge });
+    expect(theirs.messages.find((m) => m.id === sent.id)).toMatchObject({ from: "user", to_agent: forge, thread: sent.thread });
+    const mine = await link().call("inbox.list", {});
+    expect(Array.isArray(mine.messages)).toBe(true);
+    await expect(link().call("inbox.ack", { id: 0 })).resolves.toMatchObject({ ok: false });
     expect(await codeOf(link().call("inbox.send", { to: forge, body: "" }))).toBe("bad_request");
   });
 
