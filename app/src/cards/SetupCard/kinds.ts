@@ -56,6 +56,11 @@ export function setupTitle(card: Readonly<Record<string, unknown>>): string {
   return spec ? spec.title(card) : t.fallback;
 }
 
+/** Every card kind Core can put up (S12's registry maps Settings rows to these). */
+export function setupKinds(): string[] {
+  return Object.keys(SPECS);
+}
+
 export function setupSpec(kind: string): KindSpec | undefined {
   return SPECS[kind];
 }

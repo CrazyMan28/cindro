@@ -30,6 +30,7 @@ export const INVALIDATION: Readonly<Record<string, readonly QueryKeyName[]>> = {
   "coding.changed": ["coding"],
   "desktop.changed": ["desktop"],
   "onboarding.changed": ["onboarding"],
+  "security.configuration_applied": ["coreSettings"],
   "auth.health": ["auth"],
   "phone.calls.settings.changed": ["phoneSettings"],
   "phone.call.changed": ["calls"],

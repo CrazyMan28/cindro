@@ -101,7 +101,11 @@ export const chatgptStatus = defineMethod(
 export const chatgptCancel = defineMethod("auth.chatgpt.cancel", z.object({ login_id: z.string() }).loose(), none);
 
 /** Settings, as far as setup needs them: which provider keys are set (never the keys). */
-export const settingsGet = defineMethod("settings.get", none, z.object({ api_keys_set: z.record(z.string(), z.boolean()).default({}) }).loose());
+export const settingsGet = defineMethod(
+  "settings.get",
+  none,
+  z.object({ api_keys_set: z.record(z.string(), z.boolean()).default({}), let_jarvis_use_computer: z.boolean().optional() }).loose(),
+);
 /** A patch. A provider key goes in `api_keys` and must be sent as a secure call. */
 export const settingsSet = defineMethod(
   "settings.set",

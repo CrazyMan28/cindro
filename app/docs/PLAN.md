@@ -751,6 +751,34 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
   - **Search** filters rows across all tiles as you type and highlights the matched words with `<mark>`. Picking a hit opens its tile with the row focused. With no hits it says so and offers Ask Cindro.
   - **Every panel ends with Ask Cindro**: the sheet closes, the executive's composer is pre-filled with "Help me with {panel} settings", and its chat opens.
   - **Keyboard:** F09's `useDialog` focus trap. Esc closes and returns focus to the face. `/` focuses search. Arrow keys move between tiles (they stay F09's buttons with `aria-current`; the panel is a `region` named after its tile).
+- **Outcome (2026-12-14, `claude/app-s12-settings`):**
+  - **Built per the build notes.**
+    - `screens/settings/registry.ts`: rows, `visibleRows`, `searchRows`.
+    - `SectionList.tsx`: tiles with live summaries or a skeleton, and arrow keys.
+    - `PanelFrame.tsx`: rows, the computer `Toggle3`, `HostOnlyNote`, and Ask Cindro.
+    - `SettingsSearch.tsx`: the search box and the hits with `<mark>`.
+    - `services/settings.ts`: `useTileSummaries`, `useAskCindro`, `useComputerToggle`.
+    - All of it sits inside F09's `CindroSheet`. Compact uses `sheetFull`: full screen, still from the bottom.
+  - **Red-run notes.** The registry test failed because the module was missing, and 16 flow tests failed.
+  - **Test edits after red.** In `settings.flow.test.tsx`, "Your team" became "Team" and "Your phone" became "Pair a phone" (in the row lists and one lookup). F09's tests find the You tile by `/^You/`, and two rows starting with "You" broke them.
+  - **Summaries' sources.**
+    - You: the executive's name (`bots.list`) plus its open "about you" steps from `onboarding.get`.
+    - Connected: open connection and device steps, or "All connected".
+    - Safety: `settings.get` `let_jarvis_use_computer` (added to the schema as optional).
+    - About: `status.get` version.
+    - New query roots `coreSettings` (not persisted) and `coreStatus` (persisted). `security.configuration_applied` invalidates `coreSettings`.
+  - **Choices and deviations.**
+    - Every row except the computer toggle asks Cindro for now. Row-level state words and the "open its place" rows are left to P01–P09, which replace rows with real controls; the tile summaries carry the state for now. The pair row asking Cindro still ends in S11's pair card in that chat.
+    - About has no rows yet, only Core's version (P09).
+    - A search hit is a button with an explicit `aria-label` (`{row} · {tile}`), because the `<mark>` split broke its accessible name in jsdom and for screen readers.
+    - No search words contain "provider" or "schedule" (glossary lint).
+  - **Suites:**
+    - lint, `tsc -b --force` and tokens:check are clean.
+    - Unit and component: 139 files, 1883 passed.
+    - e2e: 52 passed.
+    - Visual: 24 passed. The compact sheet baselines changed, and the Connected panel and search shots are new.
+    - Contract: 16 files, 66 passed.
+    - Live (jobs-cancel jarvisd): 20 passed, including `settings.live.spec.ts` (recovery PIN set → toggle on → Waiting for your fingerprint → `approval.respond` with the PIN → on).
 
 ### M2 Settings and libraries
 

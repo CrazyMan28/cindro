@@ -63,6 +63,10 @@ export const qk = {
   coding: () => ["coding"] as const,
   desktop: () => ["desktop"] as const,
   onboarding: () => ["onboarding"] as const,
+  /** Core's settings (`settings.get`, S12); a security change applied reads them again. */
+  coreSettings: () => ["settings"] as const,
+  /** Core's status (`status.get`, S12): its version for About. */
+  coreStatus: () => ["status"] as const,
   auth: () => ["auth"] as const,
   phoneSettings: () => ["phone", "settings"] as const,
   /** Recent calls (`phone.calls.list`, S09); `phone.call.changed` reads them again. */

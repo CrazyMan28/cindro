@@ -43,4 +43,27 @@ for (const theme of ["dark", "light"] as const) {
     await page.evaluate(() => document.fonts.ready);
     await expect(page).toHaveScreenshot(`shell-${theme}-compact-sheet.png`);
   });
+
+  // S12: Settings in the sheet: the tiles (quiet bars until Core says), search, and a panel.
+  test(`shell ${theme} expanded, Cindro sheet on Connected`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.goto(`/home?theme=${theme}&sheet=connected`);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    const sheet = page.getByRole("dialog", { name: "Cindro" });
+    await expect(sheet.getByRole("region", { name: "Connected" })).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    await expect(page).toHaveScreenshot(`shell-${theme}-expanded-sheet-connected.png`);
+  });
+
+  test(`shell ${theme} expanded, Settings search`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.goto(`/home?theme=${theme}&sheet=you`);
+    const sheet = page.getByRole("dialog", { name: "Cindro" });
+    await sheet.getByRole("searchbox", { name: "Search settings" }).fill("phone");
+    await expect(sheet.getByRole("button", { name: /^Pair a phone/ })).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    await expect(page).toHaveScreenshot(`shell-${theme}-expanded-sheet-search.png`);
+  });
 }

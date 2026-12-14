@@ -500,6 +500,9 @@ export const sheetBottom = style({
   },
 });
 
+/** Compact (S12): the sheet takes the whole screen, still rising from the bottom. */
+export const sheetFull = style({ top: 0, maxHeight: "none", borderRadius: 0, paddingTop: `max(${vars.space.s5}, env(safe-area-inset-top))` });
+
 export const sheetHead = style({ display: "flex", alignItems: "center", gap: vars.space.s5 });
 
 export const iconButton = style({

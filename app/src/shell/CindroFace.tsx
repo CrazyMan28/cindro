@@ -4,12 +4,15 @@
  * face (MOTION §3.6), on the right on desktop and from the bottom on compact. Esc closes it.
  */
 import { AnimatePresence, motion as m } from "motion/react";
-import { type RefObject, useId, useRef } from "react";
+import { type KeyboardEvent, type RefObject, useId, useRef, useState } from "react";
 import { shell } from "../copy/strings";
 import { growFrom as GROW, motion } from "../design/motion";
 import { tokens } from "../design/tokens";
 import { Face } from "../face/Face";
-import { SHEETS, type Sheet } from "../routes/search";
+import type { Sheet } from "../routes/search";
+import { PanelFrame } from "../screens/settings/PanelFrame";
+import { SectionList } from "../screens/settings/SectionList";
+import { SettingsResults, SettingsSearchBox } from "../screens/settings/SettingsSearch";
 import { useDialog } from "./dialog";
 import { LayerPortal } from "./LayerPortal";
 import * as s from "./shell.css";
@@ -29,7 +32,19 @@ interface SheetProps {
 function CindroSheet({ active, compact, from, onClose, onPick }: SheetProps) {
   const id = useId();
   const ref = useRef<HTMLDivElement>(null);
-  const onKeyDown = useDialog({ ref, from, onClose, initial: () => ref.current?.querySelector<HTMLElement>("[aria-current='true']") ?? null });
+  const trap = useDialog({ ref, from, onClose, initial: () => ref.current?.querySelector<HTMLElement>("[aria-current='true']") ?? null });
+  const searchRef = useRef<HTMLInputElement>(null);
+  const [query, setQuery] = useState("");
+  const [focusRow, setFocusRow] = useState<string | undefined>(undefined);
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
+    if (e.key === "/" && !typing) {
+      e.preventDefault();
+      searchRef.current?.focus();
+      return;
+    }
+    trap(e);
+  };
   return (
     <>
       <m.div className={s.scrim} onClick={onClose} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={motion.card} />
@@ -38,7 +53,8 @@ function CindroSheet({ active, compact, from, onClose, onPick }: SheetProps) {
         role="dialog"
         aria-modal="true"
         aria-labelledby={id}
-        className={compact ? s.sheetBottom : s.sheet}
+        className={compact ? `${s.sheetBottom} ${s.sheetFull}` : s.sheet}
+        data-size={compact ? "full" : undefined}
         initial={GROW}
         animate={{ opacity: 1, scale: 1 }}
         exit={GROW}
@@ -54,14 +70,20 @@ function CindroSheet({ active, compact, from, onClose, onPick }: SheetProps) {
             </svg>
           </button>
         </div>
-        <div className={s.sheetTiles}>
-          {SHEETS.map((k) => (
-            <button key={k} type="button" className={s.tile} aria-current={k === active ? "true" : undefined} onClick={() => { onPick(k); }}>
-              <span className={s.tileTitle}>{shell.sheetTiles[k].title}</span>
-              <span className={s.tileHint}>{shell.sheetTiles[k].hint}</span>
-            </button>
-          ))}
-        </div>
+        <SettingsSearchBox ref={searchRef} query={query} onQuery={setQuery} />
+        <SectionList active={active} onPick={(t) => { setFocusRow(undefined); onPick(t); }} />
+        {query.trim() ? (
+          <SettingsResults
+            query={query}
+            onPick={(row) => {
+              setQuery("");
+              setFocusRow(row.id);
+              onPick(row.tile);
+            }}
+          />
+        ) : (
+          <PanelFrame key={active} tile={active} focusRow={focusRow} />
+        )}
       </m.div>
     </>
   );

@@ -68,6 +68,9 @@ const DECIDED: Record<Root, boolean> = {
   // at once, so they stay in memory.
   sessions: true,
   search: false,
+  // Settings (S12): a switch must show what Core says now. Core's version is fine from last time.
+  settings: false,
+  status: true,
 };
 const roots = (keep: boolean) => new Set(Object.entries(DECIDED).filter(([, v]) => v === keep).map(([k]) => k));
 /** The query key roots that are saved. Anything else stays in memory. */

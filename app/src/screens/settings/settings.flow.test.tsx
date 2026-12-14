@@ -77,10 +77,10 @@ describe("the four tiles", () => {
     const { history } = open("/home?sheet=you", c);
     const d = await sheet();
     const you = await within(d).findByRole("region", { name: "You" });
-    for (const name of ["Names", "Brain", "Voice", "Your team", "Morning briefing", "Routines"]) expect(within(you).getByRole("button", { name: new RegExp(`^${name}`) })).toBeInTheDocument();
+    for (const name of ["Names", "Brain", "Voice", "Team", "Morning briefing", "Routines"]) expect(within(you).getByRole("button", { name: new RegExp(`^${name}`) })).toBeInTheDocument();
     fireEvent.click(within(d).getByRole("button", { name: /^Connected/ }));
     const connected = await within(d).findByRole("region", { name: "Connected" });
-    for (const name of ["Accounts", "Your phone", "Devices", "Browser extension", "Phone calls", "Folders"]) expect(within(connected).getByRole("button", { name: new RegExp(`^${name}`) })).toBeInTheDocument();
+    for (const name of ["Accounts", "Pair a phone", "Devices", "Browser extension", "Phone calls", "Folders"]) expect(within(connected).getByRole("button", { name: new RegExp(`^${name}`) })).toBeInTheDocument();
     expect(within(d).queryByRole("region", { name: "You" })).toBeNull();
     expect(history.location.search).toMatch(/sheet=connected/);
     expect(within(d).getByRole("button", { name: /^Connected/ })).toHaveAttribute("aria-current", "true");
@@ -159,7 +159,7 @@ describe("host-only rows (X8)", () => {
     open("/home?sheet=connected", c, role);
     const connected = await within(await sheet()).findByRole("region", { name: "Connected" });
     expect(within(connected).queryByRole("button", { name: /^Browser extension/ })).toBeNull();
-    expect(within(connected).getByRole("button", { name: /^Your phone/ })).toBeInTheDocument();
+    expect(within(connected).getByRole("button", { name: /^Pair a phone/ })).toBeInTheDocument();
     expect(within(connected).getAllByRole("button", { name: "About this device" })).toHaveLength(1);
   });
 
