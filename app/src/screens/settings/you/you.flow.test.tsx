@@ -712,6 +712,37 @@ describe("What Cindro knows about you (P08)", () => {
     await waitFor(() => { expect(sent(t.c, "memory.life.set").at(-1)).toEqual({ text: "Learn Portuguese", kind: "goal" }); });
   });
 
+  it("Change and Add can be undone: Undo puts the old line back, or forgets the new one", async () => {
+    const t = withMemory(core());
+    t.c.handle("memory.remove", () => ({ ok: true }));
+    const { panel } = await you(t.c);
+    const sec = await section(panel, "What Cindro knows about you");
+    const row = (await within(sec).findByText("Likes oat milk")).closest("li") as HTMLElement;
+    fireEvent.click(within(row).getByRole("button", { name: "Change" }));
+    fireEvent.change(within(row).getByRole("textbox", { name: "What you like" }), { target: { value: "Likes soy milk" } });
+    fireEvent.click(within(row).getByRole("button", { name: "Save" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+    await waitFor(() => { expect(sent(t.c, "memory.life.set").at(-1)).toEqual({ text: "Likes oat milk", kind: "preference", replaces: "m9" }); });
+    fireEvent.click(within(sec).getByRole("button", { name: "Add to Your goals" }));
+    fireEvent.change(within(sec).getByRole("textbox", { name: "Your goals" }), { target: { value: "Learn Portuguese" } });
+    fireEvent.click(within(sec).getByRole("button", { name: "Add" }));
+    await waitFor(() => { expect(sent(t.c, "memory.life.set").at(-1)).toEqual({ text: "Learn Portuguese", kind: "goal" }); });
+    const undos = await screen.findAllByRole("button", { name: "Undo" });
+    fireEvent.click(undos.at(-1) as HTMLElement);
+    await waitFor(() => { expect(t.c.seen("memory.remove")).toEqual([{ id: "m9" }]); });
+  });
+
+  it("Never keep: Undo puts the words back as they were", async () => {
+    const t = withMemory(core());
+    const { panel } = await you(t.c);
+    const sec = await section(panel, "What Cindro knows about you");
+    const list = await within(sec).findByRole("list", { name: "Never keep" });
+    fireEvent.click(within(list).getByRole("button", { name: "Remove salary" }));
+    await waitFor(() => { expect(t.c.seen("memory.settings.set")).toEqual([{ never_store: [] }]); });
+    fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+    await waitFor(() => { expect(t.c.seen("memory.settings.set").at(-1)).toEqual({ never_store: ["salary"] }); });
+  });
+
   it("Forget what bots learned after: a shorter time says what goes, then sets retention_days", async () => {
     const t = withMemory(core());
     const { panel } = await you(t.c);

@@ -533,6 +533,51 @@ describe("Skills on the bot page", () => {
   });
 });
 
+describe("Undo after a change that can be taken back (BRIEF §4)", () => {
+  it("Add a memory: Undo forgets the one just added", async () => {
+    const { c } = open();
+    const mem = await region("Memory");
+    fireEvent.click(await within(mem).findByRole("button", { name: "Add a memory" }));
+    fireEvent.change(within(mem).getByRole("textbox", { name: "What to remember" }), { target: { value: "Ships on Fridays" } });
+    fireEvent.click(within(mem).getByRole("button", { name: "Remember" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+    await waitFor(() => { expect(c.seen("memory.remove")).toEqual([{ id: "mem_1" }]); });
+  });
+
+  it("Fix wording: Undo puts the old words back", async () => {
+    const { c } = open(core({ memories: [MEM("m1", "Likes oat milk")] }));
+    const mem = await region("Memory");
+    fireEvent.click(await within(mem).findByRole("button", { name: /Likes oat milk/ }));
+    fireEvent.click(within(mem).getByRole("button", { name: "Fix wording" }));
+    fireEvent.change(within(mem).getByRole("textbox", { name: "Memory" }), { target: { value: "Likes oat milk in coffee" } });
+    fireEvent.click(within(mem).getByRole("button", { name: "Save" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+    await waitFor(() => { expect(c.seen("memory.edit")).toEqual([{ id: "m1", text: "Likes oat milk in coffee" }, { id: "m1", text: "Likes oat milk" }]); });
+  });
+
+  it("New skill: Undo deletes the skill just made", async () => {
+    const { c } = open(core({ skills: [SKILL("planning")] }));
+    const skills = await region("Skills");
+    fireEvent.click(await within(skills).findByRole("button", { name: "New skill" }));
+    fireEvent.change(within(skills).getByRole("textbox", { name: "Name" }), { target: { value: "standup" } });
+    fireEvent.change(within(skills).getByRole("textbox", { name: "Skill" }), { target: { value: "Do it." } });
+    fireEvent.click(within(skills).getByRole("button", { name: "Create" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+    await waitFor(() => { expect(c.seen("skills.remove")).toEqual([{ name: "standup" }]); });
+  });
+
+  it("Add a / command: Undo removes it", async () => {
+    const { c } = open();
+    const cmds = await region("/ commands");
+    fireEvent.click(await within(cmds).findByRole("button", { name: "Add a / command" }));
+    fireEvent.change(within(cmds).getByRole("textbox", { name: "Name" }), { target: { value: "standup" } });
+    fireEvent.change(within(cmds).getByRole("textbox", { name: "What to send" }), { target: { value: "Write my standup" } });
+    fireEvent.click(within(cmds).getByRole("button", { name: "Create" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+    await waitFor(() => { expect(c.seen("command.remove")).toEqual([{ name: "standup" }]); });
+  });
+});
+
 describe("typing in the Library's forms", () => {
   it("New skill: each field keeps the focus while you type (the cursor never jumps back to Name)", async () => {
     open(core({ skills: [SKILL("planning")] }));

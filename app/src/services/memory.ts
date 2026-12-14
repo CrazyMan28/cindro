@@ -91,23 +91,42 @@ function useMemoryCall() {
   return { state, begin, done };
 }
 
+/** Runs an Undo's call; the lists are read again, or the toast says it couldn't. */
+function useUndo() {
+  const client = useQueryClient();
+  const { show } = useToasts();
+  return useCallback((label: string, call: () => Promise<unknown>) => {
+    show(label, {
+      label: t.undo,
+      run: () => {
+        call().then(
+          () => { void client.invalidateQueries({ queryKey: qk.memory() }); void client.invalidateQueries({ queryKey: qk.memoryMore() }); },
+          () => { show(t.undoFailed); },
+        );
+      },
+    });
+  }, [client, show]);
+}
+
 export function useAddMemory(botId: string) {
   const { link } = useServices();
   const client = useQueryClient();
+  const undo = useUndo();
   const { state, begin, done } = useMemoryCall();
   const add = useCallback(async (text: string): Promise<boolean> => {
     if (!link || !text.trim()) return false;
     begin();
     try {
-      await link.call("memory.add", { text: text.trim(), owner: botId });
+      const { id } = await link.call("memory.add", { text: text.trim(), owner: botId });
       void client.invalidateQueries({ queryKey: qk.memory() });
+      undo(t.remembered, () => link.call("memory.remove", { id }));
       done();
       return true;
     } catch (e) {
       done(memoryRefusal(e));
       return false;
     }
-  }, [link, botId, client, begin, done]);
+  }, [link, botId, client, begin, done, undo]);
   return { ...state, add };
 }
 
@@ -115,21 +134,24 @@ export function useAddMemory(botId: string) {
 export function useRewordMemory(kind: "edit" | "supersede") {
   const { link } = useServices();
   const client = useQueryClient();
+  const undo = useUndo();
   const { state, begin, done } = useMemoryCall();
-  const save = useCallback(async (id: string, text: string): Promise<boolean> => {
+  /** `before` is the wording now: Fix wording's Undo puts it back. (It's changed keeps it as an earlier version.) */
+  const save = useCallback(async (id: string, text: string, before: string): Promise<boolean> => {
     if (!link || !text.trim()) return false;
     begin();
     try {
       await (kind === "edit" ? link.call("memory.edit", { id, text: text.trim() }) : link.call("memory.supersede", { id, text: text.trim() }));
       void client.invalidateQueries({ queryKey: qk.memory() });
       void client.invalidateQueries({ queryKey: qk.memoryMore() });
+      if (kind === "edit") undo(t.reworded, () => link.call("memory.edit", { id, text: before }));
       done();
       return true;
     } catch (e) {
       done(memoryRefusal(e));
       return false;
     }
-  }, [link, kind, client, begin, done]);
+  }, [link, kind, client, begin, done, undo]);
   return { ...state, save };
 }
 
@@ -301,22 +323,26 @@ export function useLife(): { groups: Record<string, MemoryRow[]>; loaded: boolea
 export function useSetLife() {
   const { link } = useServices();
   const client = useQueryClient();
+  const undo = useUndo();
   const { state, begin, done } = useMemoryCall();
-  const save = useCallback(async (text: string, kind: string, replaces?: string): Promise<boolean> => {
+  /** Change (`replaces` the line whose words were `before`) or Add; Undo puts the old line back or forgets the new one. */
+  const save = useCallback(async (text: string, kind: string, replaces?: { id: string; before: string }): Promise<boolean> => {
     if (!link || !text.trim()) return false;
     begin();
     try {
-      await link.call("memory.life.set", { text: text.trim(), kind, ...(replaces ? { replaces } : {}) });
+      const { id } = await link.call("memory.life.set", { text: text.trim(), kind, ...(replaces ? { replaces: replaces.id } : {}) });
       // A replaced line sends no event.
       void client.invalidateQueries({ queryKey: qk.memoryMore() });
       void client.invalidateQueries({ queryKey: qk.memory() });
+      if (replaces) undo(t.lifeChanged, () => link.call("memory.life.set", { text: replaces.before, kind, replaces: id }));
+      else undo(t.lifeAdded, () => link.call("memory.remove", { id }));
       done();
       return true;
     } catch (e) {
       done(memoryRefusal(e));
       return false;
     }
-  }, [link, client, begin, done]);
+  }, [link, client, begin, done, undo]);
   return { ...state, save };
 }
 
@@ -324,8 +350,10 @@ export function useMemorySettings() {
   const { link } = useServices();
   const client = useQueryClient();
   const q = useCoreQuery(qk.memorySettings(), (l) => l.call("memory.settings.get", {}));
+  const { show } = useToasts();
   const { state, begin, done } = useMemoryCall();
-  const set = useCallback(async (patch: Partial<MemorySettings>): Promise<boolean> => {
+  /** `undo` (the settings as they were) offers an Undo toast: the Never keep words. */
+  const set = useCallback(async (patch: Partial<MemorySettings>, undo?: Partial<MemorySettings>): Promise<boolean> => {
     if (!link) return false;
     begin();
     try {
@@ -339,13 +367,24 @@ export function useMemorySettings() {
         void client.invalidateQueries({ queryKey: qk.memory() });
         void client.invalidateQueries({ queryKey: qk.memoryMore() });
       }
+      if (undo) {
+        show(t.neverKeepSaved, {
+          label: t.undo,
+          run: () => {
+            link.call("memory.settings.set", undo).then(
+              () => { client.setQueryData<MemorySettings>(qk.memorySettings(), (d) => (d ? { ...d, ...undo } : d)); },
+              () => { show(t.undoFailed); },
+            );
+          },
+        });
+      }
       done();
       return true;
     } catch {
       done(t.settingsFailed);
       return false;
     }
-  }, [link, client, begin, done]);
+  }, [link, client, begin, done, show]);
   return { settings: q.data, ...state, set };
 }
 

@@ -26,7 +26,7 @@ function Reword({ m, kind, onDone }: { m: MemoryRow; kind: "edit" | "supersede";
       onSubmit={(e) => {
         e.preventDefault();
         if (busy) return;
-        void save(m.id, text).then((ok) => { if (ok) onDone(); });
+        void save(m.id, text, m.text).then((ok) => { if (ok) onDone(); });
       }}
     >
       <textarea

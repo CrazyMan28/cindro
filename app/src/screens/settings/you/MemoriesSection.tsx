@@ -28,7 +28,7 @@ function LifeLine({ row, kind }: { row: MemoryRow; kind: string }) {
           className={s.line}
           onSubmit={(e) => {
             e.preventDefault();
-            if (!set.busy) void set.save(text, kind, row.id).then((ok) => { if (ok) setEditing(false); });
+            if (!set.busy) void set.save(text, kind, { id: row.id, before: row.text }).then((ok) => { if (ok) setEditing(false); });
           }}
         >
           <input className={s.input} aria-label={label} value={text} autoFocus onChange={(e) => { setText(e.target.value); }} />
@@ -143,7 +143,7 @@ function NeverKeep() {
           {words.map((x) => (
             <li key={x} className={s.rule}>
               <span>{x}</span>
-              <button type="button" className={s.small} aria-label={w.removeWord(x)} onClick={() => { if (!busy) void set({ never_store: words.filter((y) => y !== x) }); }}>{w.removeDo}</button>
+              <button type="button" className={s.small} aria-label={w.removeWord(x)} onClick={() => { if (!busy) void set({ never_store: words.filter((y) => y !== x) }, { never_store: words }); }}>{w.removeDo}</button>
             </li>
           ))}
         </ul>
@@ -154,7 +154,7 @@ function NeverKeep() {
           e.preventDefault();
           const x = word.trim();
           if (busy || !x || !settings) return;
-          void set({ never_store: words.includes(x) ? words : [...words, x] }).then((ok) => { if (ok) setWord(""); });
+          void set({ never_store: words.includes(x) ? words : [...words, x] }, { never_store: words }).then((ok) => { if (ok) setWord(""); });
         }}
       >
         <label className={s.label} htmlFor={fieldId}>{w.neverKeepField}</label>

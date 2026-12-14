@@ -141,8 +141,15 @@ export function useSkillActions() {
       setError(t.taken(had));
       return false;
     }
-    return run(() => write({ ...d, name, group: "self", tags: [] }), name);
-  }, [run, write]);
+    const ok = await run(() => write({ ...d, name, group: "self", tags: [] }), name);
+    if (ok && link) {
+      show(t.skillMade(name), {
+        label: t.undo,
+        run: () => { link.call("skills.remove", { name }).then(() => { reread(name); }, () => { show(t.undoFailed); }); },
+      });
+    }
+    return ok;
+  }, [run, write, link, show, reread]);
   const keep = useCallback((name: string, pinned: boolean) => run(() => (link ? link.call("skills.pin", { name, pinned }) : Promise.reject(new Error("no link")))), [run, link]);
   const remove = useCallback((name: string) => run(() => (link ? link.call("skills.remove", { name }) : Promise.reject(new Error("no link"))), name), [run, link]);
   const bringBack = useCallback(async (name: string) => {
@@ -178,6 +185,7 @@ export function useCommands(): { rows: CommandRow[]; loaded: boolean } {
 export function useCommandActions() {
   const { link } = useServices();
   const client = useQueryClient();
+  const { show } = useToasts();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
   const run = useCallback(async (call: () => Promise<unknown>): Promise<boolean> => {
@@ -196,7 +204,18 @@ export function useCommandActions() {
       setBusy(false);
     }
   }, [link, client]);
-  const create = useCallback((d: { name: string; description: string; body: string }) => run(() => (link ? link.call("command.create", { name: d.name.trim(), description: d.description.trim(), action_kind: "prompt", body: d.body }) : Promise.resolve())), [run, link]);
+  const create = useCallback(async (d: { name: string; description: string; body: string }) => {
+    const name = d.name.trim();
+    const ok = await run(() => (link ? link.call("command.create", { name, description: d.description.trim(), action_kind: "prompt", body: d.body }) : Promise.resolve()));
+    if (ok && link) {
+      // Core names the command by its slug; removing by the name typed finds it the same way.
+      show(t.commandMade(name), {
+        label: t.undo,
+        run: () => { link.call("command.remove", { name }).then(() => { void client.invalidateQueries({ queryKey: qk.commands() }); }, () => { show(t.undoFailed); }); },
+      });
+    }
+    return ok;
+  }, [run, link, show, client]);
   const remove = useCallback((name: string) => run(() => (link ? link.call("command.remove", { name }) : Promise.resolve())), [run, link]);
   const clear = useCallback(() => { setError(undefined); }, []);
   return { busy, error, clear, create, remove };
