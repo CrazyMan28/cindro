@@ -36,6 +36,8 @@ export const INVALIDATION: Readonly<Record<string, readonly QueryKeyName[]>> = {
   "notify.event": ["notify"],
   "inbox.message": ["inbox"],
   "inbox.delivered": ["inbox"],
+  // Core gave up delivering a teammate message for now; it stays in that bot's inbox.
+  "inbox.delivery.held": ["inbox"],
   "ui.manifest.changed": ["manifest"],
   "tui.layout.changed": ["tuiLayout"],
 };

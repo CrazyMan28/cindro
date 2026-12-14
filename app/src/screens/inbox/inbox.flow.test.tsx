@@ -713,7 +713,9 @@ describe("the team's threads are read again on open (Core sends nothing when a b
   it("going back to Messages shows a thread that started meanwhile", async () => {
     const c = core();
     const { history } = await open("/inbox/messages", c);
-    await within(main()).findByRole("heading", { name: "No messages yet" });
+    // (Captures from other tests may share All, so wait on Core, not on the empty state.)
+    await waitFor(() => { expect(c.seen("inbox.threads").length).toBeGreaterThan(0); });
+    expect(within(main()).queryByText("Tests are green.")).toBeNull();
     c.handle("inbox.threads", (p) => ({ threads: p.agent === "exec" ? [{ thread: "t-y", last_id: 6, messages: 1, queued: 0 }] : [] }));
     c.handle("inbox.thread", () => ({ messages: [{ id: 6, from: "forge", to_agent: "exec", kind: "msg", body: "Tests are green.", state: "queued", thread: "t-y", created: 9 }] }));
     const nav = within(main()).getByRole("navigation", { name: "Inbox" });

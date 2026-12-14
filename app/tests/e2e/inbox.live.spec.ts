@@ -90,8 +90,12 @@ test("@live a bot's message to another bot shows in Messages & calls as their th
   await core.callRaw("session.switch_brain", { session_id: sid, brain: "api", model: MOCK_MODEL });
   await core.callRaw("session.send", { session_id: sid, text: "TELL_EXEC: say CI is green" });
   await expect.poll(async () => JSON.stringify(await core.callRaw("inbox.list", { agent: "exec" })), { timeout: 30_000 }).toContain("CI is green again.");
-  // No reload: the open list picks the new team thread up live.
+  // Core tells the user nothing when a bot messages a bot (only once the delivery ends), so
+  // Messages reads the team's threads again when it is opened: go to Updates and back.
   const main = page.getByRole("main");
+  const segs = main.getByRole("navigation", { name: "Inbox" });
+  await segs.getByRole("link", { name: "Updates" }).click();
+  await segs.getByRole("link", { name: "Messages & calls" }).click();
   const row = main.locator('[data-row^="thread:"]').filter({ hasText: "CI is green again." });
   await expect(row).toBeVisible({ timeout: 20_000 });
   await expect(row).toContainText("Forge → Cindro");

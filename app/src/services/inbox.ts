@@ -379,7 +379,9 @@ export function useThreads(): ListState & { rows: ThreadRow[] } {
     return fn(link);
   }, [link]);
   const botIds = useMemo(() => (botRows ?? []).map((b) => b.id), [botRows]);
-  const lists = useQueries({ queries: botIds.map((id) => ({ queryKey: qk.inboxThreads(id), queryFn: call((l) => l.call("inbox.threads", { agent: id })), enabled: on })) });
+  // Core sends nothing to you when a bot messages a bot (only when the delivery ends), so the
+  // team's threads are read again each time Messages opens.
+  const lists = useQueries({ queries: botIds.map((id) => ({ queryKey: qk.inboxThreads(id), queryFn: call((l) => l.call("inbox.threads", { agent: id })), enabled: on, refetchOnMount: "always" as const })) });
   const mailbox = useMemo(() => {
     const by = new Map<string, ThreadRow>();
     // A message you sent yourself (an escalation copy) is not a thread from a bot.
@@ -405,7 +407,7 @@ export function useThreads(): ListState & { rows: ThreadRow[] } {
     for (const l of lists) for (const th of l.data?.threads ?? []) if (!mailbox.has(th.thread)) best.set(th.thread, Math.max(best.get(th.thread) ?? 0, th.last_id));
     return [...best.entries()].sort((a, b) => b[1] - a[1]).slice(0, TEAM_THREADS_MAX).map(([th]) => th);
   }, [lists, mailbox]);
-  const bodies = useQueries({ queries: teamIds.map((th) => ({ queryKey: qk.inboxThread(th), queryFn: call((l) => l.call("inbox.thread", { thread: th })), enabled: on })) });
+  const bodies = useQueries({ queries: teamIds.map((th) => ({ queryKey: qk.inboxThread(th), queryFn: call((l) => l.call("inbox.thread", { thread: th })), enabled: on, refetchOnMount: "always" as const })) });
   const rows = useMemo(() => {
     const team: ThreadRow[] = [];
     for (const b of bodies) {
