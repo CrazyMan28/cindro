@@ -40,8 +40,10 @@ describe("seed (every connect, F08 Outcome)", () => {
     s.app.getState().ingest({ type: "event", event: { event: "phone.call.changed", data: { call_id: "gone", bot_id: "exec", state: "active" } }, at: Date.now() });
     s.app.getState().ingest({ type: "event", event: { event: "approval.requested", data: { approval_id: "gone_ap", session_id: "", question: "Old?" } }, at: Date.now() });
     expect(Object.keys(s.app.getState().data.calls)).toEqual(["gone"]);
-    await seed(link, s.app);
+    await seed(link, s.app, s.query);
     expect(Object.keys(s.app.getState().data.calls)).toEqual([]);
+    // Team's bots query starts from the seed, so a connect reads bots.list once (S03).
+    expect(s.query.getQueryData(["bots"])).toEqual({ bots: [] });
     expect(Object.keys(s.app.getState().data.approvals)).toEqual([]);
     s.dispose();
     link.close();

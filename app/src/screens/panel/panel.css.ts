@@ -108,8 +108,9 @@ export const tabPill = style({
 });
 export const tabText = style({ position: "relative" });
 
-export const tabPanel = style({ minHeight: 0, borderRadius: vars.radius.r2, selectors: { "&:focus-visible": focusRing } });
-export const body = style({ display: "flex", flexDirection: "column", gap: vars.space.s6, minHeight: 0 });
+/** One grid cell: while the tab changes, the leaving body and the coming one overlap in it. */
+export const tabPanel = style({ display: "grid", minHeight: 0, borderRadius: vars.radius.r2, selectors: { "&:focus-visible": focusRing } });
+export const body = style({ gridArea: "1 / 1", display: "flex", flexDirection: "column", gap: vars.space.s6, minHeight: 0, minWidth: 0 });
 
 export const group = style({ display: "flex", flexDirection: "column", gap: vars.space.s3, margin: 0 });
 export const groupHead = style({ display: "flex", alignItems: "center", justifyContent: "space-between", gap: vars.space.s3, minHeight: vars.size.control });

@@ -181,7 +181,7 @@ describe("the head and tabs", () => {
   it("shows the face, name, role and the bot's line", async () => {
     open();
     const p = await panel();
-    expect(within(p).getByText("Fixes builds")).toBeInTheDocument();
+    expect(await within(p).findByText("Fixes builds")).toBeInTheDocument();
     expect(within(p).getByRole("img", { name: /Forge/ })).toBeInTheDocument();
     // The line: what it is doing, or that it is free.
     expect(within(p).getByText("Forge is free.")).toBeInTheDocument();
@@ -290,6 +290,7 @@ describe("Activity", () => {
     ];
     const { c } = open("/team/forge", core({ actions }));
     const p = await panel();
+    await within(p).findByText("Run the tests");
     const list = await within(p).findByRole("list", { name: "What Forge did" });
     expect(within(list).getByText("Run the tests").closest("li")).toHaveTextContent("Working on it");
     expect(within(list).getByText("Push to main").closest("li")).toHaveTextContent("Waiting for your OK");
@@ -652,6 +653,7 @@ describe("Activity (review fixes)", () => {
     const actions = Object.keys(words).map((status, i) => ({ action_id: `a${String(i)}`, status, tool: "t", label: `Step ${status}`, can_cancel: false, error: "", created_at: i }));
     open("/team/forge", core({ actions }));
     const p = await panel();
+    await within(p).findByText("Step requested");
     const list = await within(p).findByRole("list", { name: "What Forge did" });
     for (const [status, word] of Object.entries(words)) expect(within(list).getByText(`Step ${status}`).closest("li")).toHaveTextContent(word);
   });

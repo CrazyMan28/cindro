@@ -5,7 +5,8 @@
  */
 import { describe, expect, it } from "vitest";
 import { ms } from "../../design/motion";
-import { beatAt, bootLines, WAKE_MAX_MS, WAKE_MIN_MS, wakeBeats, wakeFace } from "./timeline";
+import { faceSpec } from "../../face/spec";
+import { beatAt, bootLines, hintAt, reducedDoneAt, WAKE_MAX_MS, WAKE_MIN_MS, wakeBeats, wakeFace, wakeLines } from "./timeline";
 
 describe("wakeBeats", () => {
   it("plays the point of light, two breaths, the swell, eyes, blink and burst, the name, the lines, then the glide", () => {
@@ -115,5 +116,36 @@ describe("wakeFace", () => {
     expect(f.body).toBe("blob");
     expect(f.color).toMatch(/^#[0-9a-f]{6}$/i);
     expect(wakeFace({ executive: { name: "" } }).name).toBe("Cindro");
+  });
+});
+
+describe("the review fixes (S01 rework)", () => {
+  it("opens the eyes only after the face's look transition, so the one blink lands on open eyes (MOTION §2.1)", () => {
+    expect(ms("wakeEyes")).toBeGreaterThanOrEqual(faceSpec.interaction.lookTransitionMs);
+  });
+
+  it("breathes slowly enough to read as breathing, and still ends within 4 s", () => {
+    expect(ms("wakeBreath")).toBeGreaterThanOrEqual(650);
+    expect(wakeBeats(false).at(-1)?.at ?? 0).toBeLessThanOrEqual(WAKE_MAX_MS);
+  });
+
+  it("shows the skip hint once the face has swelled, not over the first point of light", () => {
+    const beats = wakeBeats(false);
+    const swell = beats.find((b) => b.beat === "swell")?.at ?? 0;
+    expect(hintAt(beats)).toBe(swell + ms("wakeSwell"));
+    expect(hintAt(wakeBeats(true))).toBe(0);
+  });
+
+  it("holds the reduced-motion wake until Core's lines can be read, never past its cap", () => {
+    expect(reducedDoneAt(undefined)).toBe(ms("wakeFade"));
+    expect(reducedDoneAt(100)).toBe(100 + ms("wakeReducedRead"));
+    expect(reducedDoneAt(ms("wakeReducedCap"))).toBe(ms("wakeReducedCap"));
+    expect(ms("wakeReducedCap")).toBeLessThanOrEqual(WAKE_MIN_MS);
+  });
+
+  it("ends with an amber line when no Cindro Core answers here (DESIGN §6.1)", () => {
+    expect(wakeLines({ bots_awake: 2 }, false)).toEqual([{ text: "2 bots awake", tone: "plain" }]);
+    expect(wakeLines(undefined, true)).toEqual([{ text: "No Cindro Core on this computer yet", tone: "amber" }]);
+    expect(wakeLines({ needs_you: 1 }, true).at(-1)).toEqual({ text: "No Cindro Core on this computer yet", tone: "amber" });
   });
 });

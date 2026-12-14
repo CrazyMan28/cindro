@@ -30,6 +30,11 @@ export function saveBytes(bytes: Uint8Array<ArrayBuffer>, name: string, mime = "
   const a = document.createElement("a");
   a.href = url;
   a.download = name;
+  // In the document while clicked, and the URL kept a while: some engines start the download
+  // only after the click returns, and drop it when the URL is already gone (S04).
+  a.hidden = true;
+  document.body.append(a);
   a.click();
-  setTimeout(() => { URL.revokeObjectURL(url); }, wait("revokeUrl"));
+  a.remove();
+  setTimeout(() => { URL.revokeObjectURL(url); }, wait("downloadRevoke"));
 }

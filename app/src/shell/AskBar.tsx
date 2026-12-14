@@ -1,6 +1,7 @@
 /**
  * The ask bar (BRIEF §3): find or do anything from anywhere. Ctrl+K opens it on desktop; on
- * compact it floats above the bottom bar, under the Now pill. It lives in `?ask=` (ARCHITECTURE
+ * compact it floats above the bottom bar (the Now pill is in the top strip, S07, so it never
+ * covers a chat's composer). It lives in `?ask=` (ARCHITECTURE
  * 5.3), so Back closes it. The dialog grows from the bar that opened it (MOTION §3.6). F09 builds
  * the frame (bar, dialog, focus, Esc); S10 wires search and sending.
  */
@@ -10,7 +11,6 @@ import { shell } from "../copy/strings";
 import { growFrom as GROW, motion } from "../design/motion";
 import { useDialog } from "./dialog";
 import { LayerPortal } from "./LayerPortal";
-import { NowPill } from "./NowPill";
 import * as s from "./shell.css";
 import { useUrlLayer } from "./urlLayer";
 
@@ -92,9 +92,6 @@ export function AskBar({ floating, short = false }: { floating: boolean; short?:
     <>
       {floating ? (
         <div className={s.askFloat} data-region="ask">
-          <div className={s.floatItem}>
-            <NowPill />
-          </div>
           {button}
         </div>
       ) : (

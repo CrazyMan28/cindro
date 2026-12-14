@@ -63,6 +63,8 @@ export const vars = createGlobalThemeContract({
   type: typeVars,
   curve: { ease: "ease", out: "out", soft: "soft" },
   pressScale: "press-scale",
+  /** Wide rows press less: a full-width row at the button scale would jolt. */
+  pressScaleWide: "press-scale-wide",
   duration: durationVars,
   tint: map(tokens.tint, (k) => `tint-${kebab(k)}`),
   elevation: elevationVars,

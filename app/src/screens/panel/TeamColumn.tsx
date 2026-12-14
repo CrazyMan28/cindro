@@ -29,7 +29,7 @@ function Member({ row }: { row: BotRow }) {
 }
 
 export function TeamColumn() {
-  const rows = useBotRows();
+  const rows = useBotRows().rows;
   if (!rows) return null;
   return (
     <nav className={s.team} aria-labelledby="team-column-title">

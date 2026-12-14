@@ -15,7 +15,7 @@ import * as s from "./panel.css";
 
 function Memory({ botId, name, query, onClear }: { botId: string; name: string; query: string; onClear: () => void }) {
   const memory = useBotMemory(botId);
-  const sid = useChatSession(botId, undefined);
+  const sid = useChatSession(botId, undefined).sid;
   const panel = useUrlLayer("panel");
   const q = query.trim().toLowerCase();
   const shown = q ? memory.rows.filter((m) => m.text.toLowerCase().includes(q)) : memory.rows;

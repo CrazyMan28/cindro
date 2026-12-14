@@ -149,7 +149,7 @@ function History({ botId, name, sid, onGiveTask }: { botId: string; name: string
 }
 
 export function ActivityTab({ botId, name, onGiveTask }: { botId: string; name: string; onGiveTask: () => void }) {
-  const sid = useChatSession(botId, undefined);
+  const sid = useChatSession(botId, undefined).sid;
   const read = usePanelRead(botId);
   return (
     <>

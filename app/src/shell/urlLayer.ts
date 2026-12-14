@@ -1,6 +1,7 @@
 /**
  * Overlays that live in the URL (ARCHITECTURE 5.3): `?sheet=` (the Cindro sheet), `?ask=` and
- * `?approval=` (S06), `?now=1` (S07), `?panel=` (S08: a bot's panel as a sheet).
+ * `?approval=` (S06), `?now=` (S07, the Now sheet; any value opens it), `?panel=` (S08: a bot's
+ * panel as a sheet).
  * Opening one pushes a history entry marked as that layer's, so closing it goes back and Back
  * afterwards never reopens it. Changing what an open layer shows (a sheet tile) replaces the
  * entry. A layer that arrived with the URL (a link, a reload) has no entry of its own and closes

@@ -375,7 +375,7 @@ export function useSkillRows(): ReadState & { rows: SkillRow[]; loaded: boolean 
  * (ARCHITECTURE 5.3). Not ready until Cindro's chat is known.
  */
 export function useAskCindro(inSheet: boolean): { ready: boolean; ask: (text: string) => void } {
-  const exec = useChatSession(EXEC_BOT, undefined);
+  const exec = useChatSession(EXEC_BOT, undefined).sid;
   const navigate = useNavigate();
   return {
     ready: !!exec,

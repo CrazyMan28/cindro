@@ -13,7 +13,7 @@ import { growFrom as GROW, motion } from "../../design/motion";
 import { tokens } from "../../design/tokens";
 import { Face, type FaceHandle } from "../../face/Face";
 import { clientFaceState } from "../../face/faceState";
-import { useActivityLine, useBotRows, usePinSaver, usePins } from "../../services/bots";
+import { useActivityLine, useBotRows, usePins } from "../../services/bots";
 import { useChatSession, useSession } from "../../services/chat";
 import { type PanelTab, useFocusHead, usePanel, usePanelTab } from "../../services/panel";
 import { useConnection, useToasts } from "../../services/services";
@@ -43,25 +43,27 @@ function CloseButton({ onClose }: { onClose: () => void }) {
 
 /** The head: face (a press plays a trick), name, role, line, and Pin/Unpin; on a sheet, Close. */
 function Head({ botId, name, headingId, onClose }: { botId: string; name: string; headingId: string; onClose?: () => void }) {
-  const row = useBotRows()?.find((r) => r.id === botId);
+  const rows = useBotRows().rows;
+  const row = rows?.find((r) => r.id === botId);
   const panel = usePanel(botId).data;
   const identity = (panel?.bot.identity ?? {}) as Record<string, unknown>;
   const role = typeof identity.personality === "string" ? identity.personality : "";
-  const sid = useChatSession(botId, undefined);
+  const sid = useChatSession(botId, undefined).sid;
   const working = useSession(sid)?.working === true;
   const { line } = useActivityLine(botId);
   const { state } = useConnection();
-  const pins = usePins();
-  const saver = usePinSaver();
+  // S07's pin engine (S03): shown at once, one save at a time, a refusal rolls back to Core's pins.
+  const pins = usePins(rows);
   const { show } = useToasts();
-  const pinned = pins.includes(botId);
+  const pinned = pins.pins?.includes(botId) === true;
   const face = useRef<FaceHandle>(null);
   const heading = useRef<HTMLHeadingElement>(null);
-  const retry = useRef(saver.retry);
-  useEffect(() => { retry.current = saver.retry; });
+  const retry = useRef(pins.retry);
+  useEffect(() => { retry.current = pins.retry; });
+  // Each refusal is a fresh `failure` (its own time), so each one says so once.
   useEffect(() => {
-    if (saver.failed) show(t.pinFailed, { label: t.tryAgain, run: () => { retry.current(); } });
-  }, [saver.failed, show]);
+    if (pins.failure) show(t.pinFailed, { label: t.tryAgain, run: () => { retry.current(); } });
+  }, [pins.failure, show]);
   // The sheet closed because the window grew: its focus moves here, not to the page.
   const { wanted, done } = useFocusHead();
   useEffect(() => {
@@ -89,7 +91,7 @@ function Head({ botId, name, headingId, onClose }: { botId: string; name: string
           type="button"
           className={s.pin}
           data-pinned={pinned}
-          onClick={() => { saver.save(pinned ? pins.filter((p) => p !== botId) : [...pins, botId]); }}
+          onClick={() => { pins.save((p) => (pinned ? p.filter((id) => id !== botId) : [...p, botId]), botId); }}
         >
           {pinned ? t.unpin : t.pin}
         </button>
@@ -148,7 +150,9 @@ export function PanelTabs({ botId, name }: { botId: string; name: string }) {
         </div>
       </div>
       <div role="tabpanel" id={`${id}-panel`} aria-labelledby={`${id}-${tab}`} tabIndex={0} className={s.tabPanel}>
-        <AnimatePresence mode="popLayout" initial={false}>
+        {/* The leaving body and the coming one share the panel's one grid cell (not the pop-layout mode: its
+            inline <style> is blocked by the CSP's style-src, S01). */}
+        <AnimatePresence initial={false}>
           <m.div
             key={tab}
             className={s.body}
@@ -169,7 +173,7 @@ export function PanelTabs({ botId, name }: { botId: string; name: string }) {
 
 /** The side slot on a bot's page. */
 export function BotPanel({ botId }: { botId: string }) {
-  const name = useBotRows()?.find((r) => r.id === botId)?.name ?? botId;
+  const name = useBotRows().rows?.find((r) => r.id === botId)?.name ?? botId;
   const id = useId();
   return (
     <section className={s.panel} aria-label={t.label(name)}>
@@ -196,7 +200,7 @@ function Sheet({ botId, compact, onClose }: { botId: string; compact: boolean; o
   const drag = useDragControls();
   // A drag on the handle ends in a click on it too: that click is not a toggle.
   const dragged = useRef(false);
-  const name = useBotRows()?.find((r) => r.id === botId)?.name ?? botId;
+  const name = useBotRows().rows?.find((r) => r.id === botId)?.name ?? botId;
   const onKeyDown = useDialog({ ref, from, onClose, initial: () => ref.current?.querySelector<HTMLElement>("[role='tab'][aria-selected='true']") ?? null });
   // A bottom sheet rises from the bottom edge; the side sheet grows from the face that opened it.
   const away = reduced ? { opacity: 0 } : compact ? { y: "100%" } : GROW;

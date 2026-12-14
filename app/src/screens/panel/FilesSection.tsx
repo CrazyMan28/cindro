@@ -117,7 +117,7 @@ export function FilesSection({ botId, name, query, onClear, askCindro }: {
 }) {
   const f = useFiles(botId);
   const input = useRef<HTMLInputElement>(null);
-  const sid = useChatSession(botId, undefined);
+  const sid = useChatSession(botId, undefined).sid;
   const panel = useUrlLayer("panel");
   const pick = () => { input.current?.click(); };
   // To the bot's own chat (closing the sheet over it), with `ask` started in the draft.

@@ -126,7 +126,7 @@ function Give({ botId, name, focus }: { botId: string; name: string; focus: numb
 }
 
 function List({ botId, name, onWrite }: { botId: string; name: string; onWrite: () => void }) {
-  const sid = useChatSession(botId, undefined);
+  const sid = useChatSession(botId, undefined).sid;
   const tasks = useBotTasks(botId, sid, true);
   const { cancel, busy } = useCancelTask();
   const now = useShownAt();
