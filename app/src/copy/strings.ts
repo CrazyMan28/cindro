@@ -1071,6 +1071,8 @@ export const howItWorks = {
     all: (n: number) => `All ${String(n)} routines`,
     fewer: "Show fewer",
     notScheduled: "Not scheduled",
+    /** Where a routine's results land (its report thread), after the when. */
+    reportsIn: (when: string, thread: string) => `${when} · Reports in ${thread}`,
     off: "Off",
     link: "Runs when its link is called",
     runNow: "Run now",

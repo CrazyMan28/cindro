@@ -85,7 +85,10 @@ function Row({ row }: { row: ScheduleRow }) {
   const name = row.name ?? copy.routines.unnamed;
   const linkRoutine = isLinkRoutine(row);
   const enabled = row.enabled !== false;
-  const sub = linkRoutine ? copy.routines.link : !enabled ? copy.routines.off : row.next_run ? (row.next_run_display ?? "") : copy.routines.notScheduled;
+  const when = linkRoutine ? copy.routines.link : !enabled ? copy.routines.off : row.next_run ? (row.next_run_display ?? "") : copy.routines.notScheduled;
+  // Where its results land; Core's `target` is a routing id, never words, so it is not shown.
+  const thread = routineField(row, "report_thread");
+  const sub = thread ? copy.routines.reportsIn(when, thread) : when;
   const items: MenuItem[] = [
     { label: enabled ? copy.routines.runNow : copy.routines.runOnce, run: () => { void routine.runNow(); } },
     ...(linkRoutine && host ? [{ label: copy.routines.copySecret(name), run: routine.copySecret }] : []),
