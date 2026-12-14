@@ -186,7 +186,7 @@ export function NewMode({ modes, onDone }: { modes: readonly ModeChoice[]; onDon
         />
       </div>
       <div className={s.field}>
-        <span id={ids.reach} className={s.label}>
+        <span id={ids.reach} className={s.question}>
           {t.reach}
         </span>
         <Segmented<ReachLevel> labelledBy={ids.reach} variant="chips" options={LEVELS} value={allow} onChange={setAllow} />

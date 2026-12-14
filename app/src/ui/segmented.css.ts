@@ -42,15 +42,27 @@ const base = style([
 export const seg = style([
   base,
   {
+    position: "relative",
     border: "none",
     background: "transparent",
     color: vars.color.mut,
     selectors: {
       "&:hover": { color: vars.color.fg },
-      "&[aria-checked='true']": chosen,
+      "&[aria-checked='true']": { color: chosen.color },
     },
   },
 ]);
+
+/** The chosen segment's ink pill, under its words; it slides between segments. */
+export const thumb = style({
+  position: "absolute",
+  inset: 0,
+  borderRadius: vars.radius.pill,
+  background: chosen.background,
+  boxShadow: chosen.boxShadow,
+});
+
+export const segText = style({ position: "relative" });
 
 /** Many or long options: separate chips that wrap, each with its own 3:1 edge. */
 export const chips = style({

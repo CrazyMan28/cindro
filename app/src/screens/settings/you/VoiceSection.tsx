@@ -328,7 +328,7 @@ export function VoiceSection() {
   return (
     <Section row="voice" title={settings.rows.voice.label} loading={!data} onRetry={retry} lines={3}>
       <div className={s.field}>
-        <span id={labelId} className={s.label}>
+        <span id={labelId} className={s.question}>
           {t.speaksWith(who)}
         </span>
         <div ref={group} role="radiogroup" aria-labelledby={labelId} className={s.voices}>

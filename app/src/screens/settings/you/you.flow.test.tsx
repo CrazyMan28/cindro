@@ -355,6 +355,18 @@ describe("Look (ui.prefs)", () => {
     });
   });
 
+  it("Match device says which theme the device is on right now", async () => {
+    const t = core();
+    t.setPrefs({ theme: "system" });
+    const { panel } = await you(t.c);
+    const look = await section(panel, "Look");
+    await waitFor(() => {
+      expect(within(look).getByRole("radio", { name: "Match device" })).toBeChecked();
+    });
+    const dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+    expect(within(look).getByText(dark ? "Your device is dark right now." : "Your device is light right now.")).toBeInTheDocument();
+  });
+
   it("rolls back and says why, next to the theme, when Core refuses", async () => {
     const t = core();
     t.c.handle("ui.prefs.set", () => ({ error: { code: "bad_request", message: "Choose Dark, Light or System." } }));
@@ -879,6 +891,10 @@ describe("Quiet hours (modes)", () => {
     fireEvent.click(within(times).getByRole("button", { name: /^Remove Sleep · Mon–Fri/ }));
     await waitFor(() => {
       expect(t.c.seen("mode.rules.remove")[0]).toEqual({ id: "r1" });
+    });
+    // Focus moves to the time that is left, not out of the sheet.
+    await waitFor(() => {
+      expect(within(times).getByRole("button", { name: "Remove Focus · when your phone says driving" })).toHaveFocus();
     });
     fireEvent.click(await undoToast(/Sleep · Mon–Fri/));
     await waitFor(() => {

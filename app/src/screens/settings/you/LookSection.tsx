@@ -5,7 +5,7 @@
 import { useId } from "react";
 import { settings, you as t } from "../../../copy/strings";
 import { noteThemeOrigin } from "../../../design/themeSwitch";
-import { usePrefsQuery, useSetLook, type Theme } from "../../../services/you";
+import { useDeviceDark, usePrefsQuery, useSetLook, type Theme } from "../../../services/you";
 import { Segmented } from "../../../ui/Segmented";
 import { Refusal } from "./Refusal";
 import { Section } from "./Section";
@@ -18,6 +18,7 @@ export function LookSection() {
   const prefs = q.data;
   const { set, error } = useSetLook();
   const id = useId();
+  const deviceDark = useDeviceDark();
   return (
     <Section row="look" title={settings.rows.look.label} loading={!prefs} onRetry={() => void q.refetch()} lines={1}>
       <div
@@ -37,6 +38,7 @@ export function LookSection() {
             set({ theme });
           }}
         />
+        {prefs?.theme === "system" && <p className={s.note}>{t.deviceTheme(deviceDark)}</p>}
         {error && <Refusal text={error} />}
       </div>
     </Section>

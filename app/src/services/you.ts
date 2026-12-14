@@ -4,7 +4,7 @@
  * to Core and shows Core's answer; a refusal shows Core's own words.
  */
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { z } from "zod";
 import type { activeMode } from "../protocol/contractA/methods/status";
 import type { modeRule, modeRulesSet } from "../protocol/contractA/methods/you";
@@ -48,6 +48,21 @@ export function usePrefsQuery() {
 
 export function usePrefs() {
   return usePrefsQuery().data;
+}
+
+const DARK_QUERY = "(prefers-color-scheme: dark)";
+const darkMedia = () => (typeof window.matchMedia === "function" ? window.matchMedia(DARK_QUERY) : undefined);
+
+/** Whether the device itself is dark right now (what "Match device" resolves to), following changes. */
+export function useDeviceDark(): boolean {
+  return useSyncExternalStore(
+    (on) => {
+      const q = darkMedia();
+      q?.addEventListener("change", on);
+      return () => q?.removeEventListener("change", on);
+    },
+    () => darkMedia()?.matches ?? true,
+  );
 }
 
 /** A look change: shown at once, sent to Core, rolled back with Core's words if it says no. */

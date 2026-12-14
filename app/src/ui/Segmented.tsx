@@ -5,7 +5,9 @@
  * notification level): the arrows move focus only, and Space or Enter picks. `variant="chips"`
  * lays long or many options out as separate chips that wrap cleanly instead of one pill track.
  */
-import { useState, type FocusEvent, type KeyboardEvent } from "react";
+import { motion as m } from "motion/react";
+import { useId, useState, type FocusEvent, type KeyboardEvent } from "react";
+import { motion } from "../design/motion";
 import { rovingTarget } from "./roving";
 import * as s from "./segmented.css";
 
@@ -36,6 +38,7 @@ export function Segmented<T extends string>({
   commit = "follow",
   variant = "track",
 }: SegmentedProps<T>) {
+  const thumbId = useId();
   const chosen = options.findIndex((o) => o.id === value);
   // Where focus is while it moves without picking (explicit); undefined when the group isn't focused.
   const [focused, setFocused] = useState<number | undefined>(undefined);
@@ -77,7 +80,11 @@ export function Segmented<T extends string>({
           }}
           onKeyDown={onKey(i)}
         >
-          {o.label}
+          {variant === "track" && i === chosen && (
+            // The ink thumb slides to the chosen segment (MOTION: say where it went).
+            <m.span layoutId={thumbId} className={s.thumb} transition={motion.tap} aria-hidden="true" />
+          )}
+          <span className={s.segText}>{o.label}</span>
         </button>
       ))}
     </div>

@@ -913,6 +913,7 @@ export const you = {
   nameSaved: (n: string) => `Saved “${n}”`,
   theme: "Theme",
   themes: { dark: "Dark", light: "Light", system: "Match device" },
+  deviceTheme: (dark: boolean) => `Your device is ${dark ? "dark" : "light"} right now.`,
   detail: "Detail",
   details: { simple: "Simple", detailed: "Detailed" },
   detailWhy: "Detailed shows each step your bots take.",
