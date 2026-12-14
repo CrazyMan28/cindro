@@ -235,6 +235,97 @@ describe("sessions slice: the thread's rows (S04)", () => {
     expect(more.sessions.s1?.rows).toHaveLength(70);
   });
 
+  it("a late row a replay fills in (below the cursor, not held) joins the thread without replaying the turn", () => {
+    const s = run([
+      sessionEvent("s1", 3, { kind: "message", role: "user", text: "go" }, 300),
+      sessionEvent("s1", 5, { kind: "final" }, 500),
+      // Replayed after a gap: 4 was never seen, 5 was.
+      sessionEvent("s1", 4, { kind: "message", role: "assistant", text: "the missing reply" }, 400),
+      sessionEvent("s1", 5, { kind: "final" }, 500),
+    ]);
+    const v = s.sessions.s1;
+    expect(v?.rows.map((r) => r.seq)).toEqual([3, 4, 5]);
+    expect(v?.messages.map((m) => m.text)).toEqual(["go", "the missing reply"]);
+    expect(v?.lastSeq).toBe(5);
+    expect(v?.working).toBe(false);
+  });
+
+  it("trusts Core's has_more over the page's length", () => {
+    const page = (n: number, from: number) => Array.from({ length: n }, (_, i) => ({ seq: from + i, ts: 1, ev: { kind: "message", role: "user", text: String(i) } }));
+    // A full first page that starts at seq 0: nothing is older.
+    const all = run([rpc("session.history", { session_id: "s1", limit: 60 }, { session: { id: "s1" }, events: page(60, 0), has_more: false, oldest_seq: 0, last_seq: 59 })]);
+    expect(all.sessions.s1?.hasOlder).toBe(false);
+    // A short page (Core folded thinking runs) that still has more before it.
+    const short = run([rpc("session.history", { session_id: "s1", limit: 60 }, { session: { id: "s1" }, events: page(30, 100), has_more: true, oldest_seq: 100, last_seq: 160 })]);
+    expect(short.sessions.s1?.hasOlder).toBe(true);
+  });
+
+  it("says whether there is more from the first page even when older rows were already held", () => {
+    // A resume replay brought rows 5..7 before the first page (90..149) landed.
+    const s = run([
+      sessionEvent("s1", 5, { kind: "message", role: "user", text: "replayed" }, 50),
+      rpc("session.history", { session_id: "s1", limit: 60 }, {
+        session: { id: "s1" },
+        events: Array.from({ length: 60 }, (_, i) => ({ seq: 90 + i, ts: 1, ev: { kind: "message", role: "user", text: String(i) } })),
+        has_more: true,
+        last_seq: 149,
+      }),
+    ]);
+    expect(s.sessions.s1?.hasOlder).toBe(true);
+  });
+
+  it("drops held thinking chunks a compact page folded into one row, so the text is not doubled", () => {
+    const s = run([
+      sessionEvent("s1", 10, { kind: "thinking", text: "Let me " }, 100),
+      sessionEvent("s1", 11, { kind: "thinking", text: "look at " }, 110),
+      sessionEvent("s1", 12, { kind: "thinking", text: "the logs" }, 120),
+      rpc("session.history", { session_id: "s1", limit: 60 }, {
+        session: { id: "s1", state: "idle" },
+        events: [
+          { seq: 9, ts: 90, ev: { kind: "turn_started" } },
+          { seq: 10, ts: 100, ev: { kind: "thinking", text: "Let me look at the logs" } },
+          { seq: 13, ts: 130, ev: { kind: "message", role: "assistant", text: "Found it" } },
+        ],
+        last_seq: 13,
+      }),
+    ]);
+    const rows = s.sessions.s1?.rows ?? [];
+    expect(rows.map((r) => r.seq)).toEqual([9, 10, 13]);
+    expect(rows[1]?.ev.text).toBe("Let me look at the logs");
+  });
+
+  it("keeps when this app heard each live row, for live counters on one clock", () => {
+    const s = run([
+      sessionEvent("s1", 1, { kind: "thinking", text: "hm" }, 999_999, 5_000),
+      rpc("session.history", { session_id: "s1" }, { session: { id: "s1" }, events: [{ seq: 0, ts: 10, ev: { kind: "turn_started" } }], last_seq: 1 }),
+    ]);
+    expect(s.sessions.s1?.rows).toEqual([
+      { seq: 0, ts: 10, ev: { kind: "turn_started" } },
+      { seq: 1, ts: 999_999, at: 5_000, ev: { kind: "thinking", text: "hm" } },
+    ]);
+  });
+
+  it("freezes the turn as Stopping… once Core accepts session.cancel, until the turn ends", () => {
+    const running = run([sessionEvent("s1", 1, { kind: "turn_started" })]);
+    const stopping = run([rpc("session.cancel", { session_id: "s1" }, {})], running);
+    expect(stopping.sessions.s1?.stopping).toBe(true);
+    const ended = run([sessionEvent("s1", 2, { kind: "final", cancelled: true })], stopping);
+    expect(ended.sessions.s1?.stopping).toBeUndefined();
+    // Nothing running: an accepted cancel freezes nothing.
+    expect(run([rpc("session.cancel", { session_id: "s2" }, {})]).sessions.s2).toBeUndefined();
+  });
+
+  it("keeps the text that was streaming when a turn is stopped, under the stop's seq", () => {
+    const s = run([
+      sessionEvent("s1", 1, { kind: "turn_started" }),
+      sessionEvent("s1", undefined, { kind: "message_delta", text: "Here are the " }),
+      sessionEvent("s1", undefined, { kind: "message_delta", text: "release notes" }),
+      sessionEvent("s1", 2, { kind: "final", cancelled: true }),
+    ]);
+    expect(s.sessions.s1?.streaming).toBe("");
+    expect(s.sessions.s1?.partials).toEqual({ 2: "Here are the release notes" });
+  });
+
   it("keeps the session's model and state from history for the model chip", () => {
     const s = run([rpc("session.history", { session_id: "s1" }, { session: { id: "s1", model: "m-2", brain: "api", state: "idle" }, events: [] })]);
     expect(s.sessions.s1?.model).toBe("m-2");

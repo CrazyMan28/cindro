@@ -188,7 +188,7 @@ describe("Talking while a turn runs (S05 fixes, P.talk-while-working)", () => {
     await waitFor(() => { expect(thread).toHaveTextContent("Will send after this step"); });
     type(f, "and this too");
     enter(f);
-    fireEvent.click(await screen.findByRole("button", { name: "Stop", exact: true } as never));
+    fireEvent.click(await screen.findByRole("button", { name: "Stop this reply" }));
     act(() => { finalRow(c, 2, { cancelled: true }); });
     await waitFor(() => { expect(thread).not.toHaveTextContent("Will send after this step"); });
     expect(statuses(thread)).toEqual(["stopped", "stopped"]);
@@ -216,7 +216,7 @@ describe("Talking while a turn runs (S05 fixes, P.talk-while-working)", () => {
     const buzz = vi.spyOn(haptics, "haptic");
     const { c } = open("/team/forge", core({ events: running, state: "running" }));
     await field();
-    fireEvent.click(await screen.findByRole("button", { name: "Stop", exact: true } as never));
+    fireEvent.click(await screen.findByRole("button", { name: "Stop this reply" }));
     await waitFor(() => { expect(c.seen("session.cancel")).toHaveLength(1); });
     expect(buzz).not.toHaveBeenCalled();
   });

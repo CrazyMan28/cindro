@@ -84,14 +84,15 @@ export class Sender {
 
   readonly snapshot = (): SenderSnapshot => this.snap;
 
-  /** Sends now, or holds it while a message before it in this chat hasn't landed. */
-  send(sid: string, text: string, images: readonly BubbleImage[], fromChip: boolean): void {
+  /** Sends now, or holds it while a message before it in this chat hasn't landed. Returns its id. */
+  send(sid: string, text: string, images: readonly BubbleImage[], fromChip: boolean): string {
     haptic("send");
     const mine = this.entries.filter((e) => e.sid === sid);
     const entry: Entry = { id: crypto.randomUUID(), sid, text, images, after: this.lastSeq(sid), fromChip, phase: "held", stopped: false, order: ++this.order };
     this.entries = [...this.entries, entry];
     if (mustHold(mine, this.failedIds())) this.changed();
     else this.toOutbox(entry);
+    return entry.id;
   }
 
   /** Retry: a refused message goes again with its request_id; a stopped one is sent anew. */

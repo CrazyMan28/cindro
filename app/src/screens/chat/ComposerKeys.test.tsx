@@ -242,7 +242,7 @@ describe("Keys the composer leaves alone (S05 fixes)", () => {
   it("Esc in the field never stops a running turn", async () => {
     const { c } = open("/team/forge", core({ events: running, state: "running" }));
     const f = await field();
-    await screen.findByRole("button", { name: "Stop", exact: true } as never);
+    await screen.findByRole("button", { name: "Stop this reply" });
     fireEvent.keyDown(f, { key: "Escape" });
     type(f, "words");
     fireEvent.keyDown(f, { key: "Escape" });

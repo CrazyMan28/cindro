@@ -49,19 +49,36 @@ const savedDraft = (sid: string): string => {
 };
 
 /**
- * This chat's draft, saved per session. Before the session is known nothing is saved (so it
- * can't show up in another chat); what you typed then carries over once it is.
+ * This chat's draft, saved per session. Before the session is known it is saved under `early`
+ * (`bot:<id>` for a bot's one chat, which is that chat whatever Core names it), else not at all,
+ * so it can't show up in another chat; what you typed then carries over once the session is known.
  */
-export function useDraft(sid: string | undefined): [string, (text: string) => void] {
-  const [state, setState] = useState(() => ({ key: sid, text: sid ? savedDraft(sid) : "" }));
+export function useDraft(sid: string | undefined, early?: string): [string, (text: string) => void] {
+  const key = sid ?? early;
+  const [state, setState] = useState(() => ({ key, text: readDraft(sid, early) }));
   let text = state.text;
-  if (state.key !== sid) text = state.key === undefined && state.text ? state.text : sid ? savedDraft(sid) : "";
+  const carried = state.key !== key && (state.key === undefined || state.key === early) && state.text !== "";
+  if (state.key !== key) text = carried ? state.text : readDraft(sid, early);
+  useEffect(() => {
+    if (!carried || !sid) return;
+    saveDraft(sid, text);
+    if (early) saveDraft(early, "");
+  }, [carried, sid, early, text]);
   const set = useCallback((next: string) => {
-    if (sid) saveDraft(sid, next);
-    setState({ key: sid, text: next });
-  }, [sid]);
+    if (sid) {
+      saveDraft(sid, next);
+      if (early) saveDraft(early, "");
+    } else if (early) {
+      saveDraft(early, next);
+    }
+    setState({ key, text: next });
+  }, [sid, early, key]);
   return [text, set];
 }
+
+/** The session's own draft, else (for a bot's one chat) what was typed before it was known. */
+const readDraft = (sid: string | undefined, early: string | undefined): string =>
+  (sid ? savedDraft(sid) : "") || (early ? savedDraft(early) : "");
 
 // ------------------------------------------------------------------ sends and their bubbles
 
@@ -133,6 +150,31 @@ export function useSendMessage(sid: string | undefined): (text: string, images?:
   }, [sender, sid]);
 }
 
+/**
+ * Sends a tapped reply chip (S04): it shows as your bubble while on its way, but one Core refuses
+ * doesn't stay as your message. Its bubble goes, the chips come back, and a toast offers Try again.
+ */
+export function useSendReply(sid: string | undefined): (text: string) => void {
+  const sender = useSender();
+  const { show } = useToasts();
+  return useCallback(function reply(text: string) {
+    if (!sender || !sid) return;
+    const id = sender.send(sid, text, [], true);
+    const off = sender.subscribe(() => {
+      const { entries, items } = sender.snapshot();
+      if (!entries.some((e) => e.id === id)) {
+        off();
+        return;
+      }
+      if (items.some((i) => i.request_id === id && i.failed)) {
+        off();
+        sender.remove(id);
+        show(pages.chat.sendFailed, { label: pages.chat.tryAgain, run: () => { reply(text); } });
+      }
+    });
+  }, [sender, sid, show]);
+}
+
 // ------------------------------------------------------------------ the / menu
 
 const NO_SOURCES: SlashSources = { manifest: [], commands: [], skills: [], agents: [], bots: [], brains: undefined };
@@ -145,7 +187,7 @@ export function useSlashSources(): SlashSources {
   const skills = useCoreQuery(qk.skills(), (l) => l.call("skills.list", {}));
   const agents = useCoreQuery(qk.agentDefs(), (l) => l.call("agents.list", {}));
   const brains = useCoreQuery(qk.brains(), (l) => l.call("model.list", {}));
-  const bots = useBotRows();
+  const bots = useBotRows().rows;
   return useMemo(() => {
     if (!manifest.data && !commands.data && !skills.data && !agents.data && !brains.data && !bots) return NO_SOURCES;
     return {
@@ -271,22 +313,32 @@ export function useSwitchBrain(sid: string | undefined): (brain: string, model: 
 /**
  * Stop, Ctrl+. and `/stop` freeze the turn (DESIGN §8.2): "Stopping…" until Core's `final`, one
  * `session.cancel` however often you press, and Stop again if no final comes within stopWait.
+ * `held` is the store's word that Core already took a stop for this turn (S04): it reads
+ * Stopping… too, say on a chat reopened mid-stop, under the same stopWait.
  */
-export function useStopping(working: boolean, stop: () => void): { stopping: boolean; stop: () => void } {
+export function useStopping(working: boolean, stop: () => void, held = false): { stopping: boolean; stop: () => void } {
   const [asked, setAsked] = useState(false);
+  const [lapsed, setLapsed] = useState(false);
   // The turn ended: the next one starts with a plain Stop.
-  if (asked && !working) setAsked(false);
-  const stopping = asked && working;
+  if ((asked || lapsed) && !working) {
+    setAsked(false);
+    setLapsed(false);
+  }
+  const stopping = working && !lapsed && (asked || held);
   useEffect(() => {
-    if (!asked) return undefined;
-    const t = setTimeout(() => { setAsked(false); }, wait("stopWait"));
+    if (!stopping) return undefined;
+    const t = setTimeout(() => {
+      setAsked(false);
+      setLapsed(true);
+    }, wait("stopWait"));
     return () => { clearTimeout(t); };
-  }, [asked]);
+  }, [stopping]);
   const busy = useRef(false);
   useEffect(() => { busy.current = stopping; }, [stopping]);
   const freeze = useCallback(() => {
     if (busy.current) return;
     busy.current = true;
+    setLapsed(false);
     setAsked(true);
     stop();
   }, [stop]);

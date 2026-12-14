@@ -130,7 +130,7 @@ test.describe("layout (desktop)", () => {
       const core = new ScriptedCore({ rows: runningRows(), state: "running", plan: { restricted: true, source: "settings" } });
       await core.open(page, "/team/forge");
       const send = page.getByRole("button", { name: "Queue" });
-      const stop = page.getByRole("button", { name: "Stop", exact: true });
+      const stop = page.getByRole("button", { name: "Stop this reply" });
       await expect(send).toBeVisible({ timeout: 15_000 });
       const [a, b] = [await box(stop), await box(send)];
       expect(Math.abs(a.y + a.height / 2 - (b.y + b.height / 2)), `same row at ${String(width)}`).toBeLessThan(2);
@@ -153,7 +153,7 @@ test.describe("layout (desktop)", () => {
       await expect(send).toBeVisible({ timeout: 15_000 });
       const row = await centre(send);
       const others = [page.getByRole("button", { name: "Co-worker" }), page.getByRole("button", { name: "Add an image" }), page.getByRole("button", { name: "Commands" })];
-      if (running) others.push(page.getByRole("button", { name: "Stop", exact: true }));
+      if (running) others.push(page.getByRole("button", { name: "Stop this reply" }));
       for (const o of others) expect(Math.abs((await centre(o)) - row), `one row${running ? " while running" : ""}`).toBeLessThan(2);
       await page.unrouteAll({ behavior: "ignoreErrors" });
     }

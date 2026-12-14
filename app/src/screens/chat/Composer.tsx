@@ -37,6 +37,8 @@ import { SlashMenu } from "./SlashMenu";
 interface Props {
   sid: string | undefined;
   botId: string;
+  /** This is the bot's one chat (no session in the URL): its draft is kept before Core names it. */
+  oneChat?: boolean;
   name: string;
   /** A turn is running: Send reads Queue and Stop shows. */
   working: boolean;
@@ -55,11 +57,11 @@ interface Menu { only?: "brains"; visionFirst?: boolean }
 /** Whether this webview sizes a field to its content (WebKitGTK builds may not). */
 const sizesItself = () => typeof CSS !== "undefined" && CSS.supports("field-sizing", "content");
 
-export function Composer({ sid, botId, name, working, stopping, model, lastMine, stop }: Props) {
+export function Composer({ sid, botId, oneChat = false, name, working, stopping, model, lastMine, stop }: Props) {
   const t = pages.chat.composer;
   const navigate = useNavigate();
   const { show } = useToasts();
-  const [text, setText] = useDraft(sid);
+  const [text, setText] = useDraft(sid, oneChat ? `bot:${botId}` : undefined);
   const [images, setImages] = useState<readonly PreparedImage[]>([]);
   const [preparing, setPreparing] = useState(0);
   const [forced, setForced] = useState<Menu | undefined>(undefined);
@@ -189,11 +191,12 @@ export function Composer({ sid, botId, name, working, stopping, model, lastMine,
 
   // ---- send
   const submit = () => {
-    if (!sid || running) return;
+    if (running) return;
     const body = textRef.current.trim();
     const pics = imagesRef.current;
-    // A picture still being read goes with this message: send once it is ready.
-    if (preparingRef.current > 0) {
+    // Nothing sends before the chat knows its session (Core's bots.standing, a moment after it
+    // opens) or while a picture is still being read: Enter then sends once both are ready.
+    if (!sid || preparingRef.current > 0) {
       sendWhenReady.current = true;
       return;
     }
@@ -222,6 +225,14 @@ export function Composer({ sid, botId, name, working, stopping, model, lastMine,
       if (ok && textRef.current.trim() === body) clear();
     });
   };
+
+  const submitRef = useRef(submit);
+  useEffect(() => { submitRef.current = submit; });
+  useEffect(() => {
+    if (!sid || preparingRef.current > 0 || !sendWhenReady.current) return;
+    sendWhenReady.current = false;
+    submitRef.current();
+  }, [sid]);
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     // An IME owns every key while it composes (arrows pick candidates, Esc cancels, Enter commits).
@@ -288,7 +299,8 @@ export function Composer({ sid, botId, name, working, stopping, model, lastMine,
         setPreparing(preparingRef.current);
         if (preparingRef.current === 0 && sendWhenReady.current) {
           sendWhenReady.current = false;
-          submit();
+          // The latest render's submit: the session may have become known since this picture came.
+          submitRef.current();
         }
       };
       prepareImage(f).then(
@@ -436,35 +448,49 @@ export function Composer({ sid, botId, name, working, stopping, model, lastMine,
           <div className={s.composerActions}>
             <AnimatePresence initial={false}>
               {working && (
-                <m.button key="stop" type="button" className={s.stopTurn} onClick={stopTurn} disabled={stopping} {...pop}>
+                <m.button
+                  key="stop"
+                  type="button"
+                  className={s.stopTurn}
+                  // Named for this reply, apart from the top bar's STOP that stops everything (S04).
+                  aria-label={stopping ? pages.chat.stopping : pages.chat.stopReply}
+                  aria-keyshortcuts="Control+."
+                  onClick={stopTurn}
+                  disabled={stopping}
+                  {...pop}
+                >
                   <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><rect width="12" height="12" rx="2.5" fill="currentColor" /></svg>
                   <span className={s.actionWord}>{stopping ? pages.chat.stopping : pages.chat.stop}</span>
                 </m.button>
               )}
             </AnimatePresence>
             <m.button layout={!calm} type="button" className={s.send} aria-label={busyLabel} onClick={submit} disabled={!sid} transition={reduced(motion.card, calm)}>
-              <AnimatePresence mode="popLayout" initial={false}>
-                <m.span
-                  key={working ? "queue" : "send"}
-                  className={s.sendFace}
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  exit={{ opacity: 0 }}
-                  transition={motion.fade}
-                >
-                  {working ? (
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-                      <circle cx="12" cy="12" r="8.5" />
-                      <path d="M12 7.5V12l3 2" />
-                    </svg>
-                  ) : (
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <path d="M12 19V5M6 11l6-6 6 6" />
-                    </svg>
-                  )}
-                  <span className={s.actionWord} aria-hidden="true">{busyLabel}</span>
-                </m.span>
-              </AnimatePresence>
+              {/* Send and Queue cross-fade in one grid cell: the leaving face overlaps the new one in
+                  place, with no inline <style> for the strict style-src to block (S04's CSP rule). */}
+              <span className={s.sendStack}>
+                <AnimatePresence initial={false}>
+                  <m.span
+                    key={working ? "queue" : "send"}
+                    className={s.sendFace}
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0 }}
+                    transition={motion.fade}
+                  >
+                    {working ? (
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                        <circle cx="12" cy="12" r="8.5" />
+                        <path d="M12 7.5V12l3 2" />
+                      </svg>
+                    ) : (
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="M12 19V5M6 11l6-6 6 6" />
+                      </svg>
+                    )}
+                    <span className={s.actionWord} aria-hidden="true">{busyLabel}</span>
+                  </m.span>
+                </AnimatePresence>
+              </span>
             </m.button>
           </div>
         </div>
@@ -518,10 +544,10 @@ function ModePill({
   const navigate = useNavigate();
   const disabled = !sid || plan.busy;
   return (
-    <div role="group" aria-label={t.modes} className={s.modes}>
+    <div role="group" aria-label={t.modes} className={s.chatModes}>
       <button
         type="button"
-        className={s.mode}
+        className={s.chatMode}
         aria-pressed={plan.mode === "chat"}
         disabled={disabled || plan.everywhere}
         onClick={() => { if (plan.mode !== "chat") plan.set("chat"); }}
@@ -530,7 +556,7 @@ function ModePill({
       </button>
       <button
         type="button"
-        className={s.mode}
+        className={s.chatMode}
         aria-pressed={plan.mode === "plan"}
         disabled={disabled}
         onClick={() => { if (plan.mode !== "plan") plan.set("plan"); }}
@@ -540,7 +566,7 @@ function ModePill({
       {hasDesktop() && (
         <button
           type="button"
-          className={s.mode}
+          className={s.chatMode}
           disabled={coworker.starting}
           onClick={() => {
             coworker.start((sessionId) => { void navigate({ to: "/team/$botId/s/$sessionId", params: { botId, sessionId } }); });

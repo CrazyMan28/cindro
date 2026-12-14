@@ -47,6 +47,23 @@ export class Cursor {
     if (moved) this.changed();
   }
 
+  /**
+   * A caller holds exactly up to these seqs (a page it loaded): set each cursor there, back or
+   * forward, so the next subscribe asks Core to replay what came after. A row that landed while
+   * the caller was not yet subscribed is then sent again; what it already had is a duplicate its
+   * store drops.
+   */
+  replayFrom(seen: SeqMap) {
+    let moved = false;
+    for (const [sid, seq] of Object.entries(seen)) {
+      if (this.seqs.get(sid) !== seq) {
+        this.seqs.set(sid, seq);
+        moved = true;
+      }
+    }
+    if (moved) this.changed();
+  }
+
   lastSeq(): SeqMap {
     return Object.fromEntries(this.seqs);
   }

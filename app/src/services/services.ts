@@ -13,6 +13,7 @@ import { ms } from "../design/motion";
 import type { CoreLink } from "../protocol/link/CoreLink";
 import { createQueryClient } from "../query/client";
 import { attachInvalidation } from "../query/invalidation";
+import { qk } from "../query/keys";
 import { persistQueryCache, type PersistStore, restoreQueryCache } from "../query/persist";
 import { createConnectionStore, type ConnectionState } from "../store/connection";
 import { type AppState, type AppStore, createAppStore } from "../store/ingest";
@@ -31,14 +32,21 @@ export const SEED_CALLS = [
   ["phone.calls.list", {}],
 ] as const;
 
+/** A toast's one action: Undo for a reversible change (BRIEF §4), or a failure's Try again. */
+export interface ToastAction {
+  label: string;
+  run: () => void;
+}
+
 export interface Toast {
   id: number;
   text: string;
+  action?: ToastAction;
 }
 
 interface ToastStore {
   toasts: Toast[];
-  show(text: string): void;
+  show(text: string, action?: ToastAction): void;
   dismiss(id: number): void;
 }
 
@@ -68,9 +76,9 @@ function createToasts(): StoreApi<ToastStore> {
   let next = 1;
   const store = createStore<ToastStore>()((set, get) => ({
     toasts: [],
-    show(text) {
+    show(text, action) {
       const id = next++;
-      set({ toasts: [...get().toasts, { id, text }] });
+      set({ toasts: [...get().toasts, action ? { id, text, action } : { id, text }] });
       setTimeout(() => { get().dismiss(id); }, TOAST_MS);
     },
     dismiss(id) {
@@ -108,7 +116,7 @@ export function createServices(link: CoreLink | null, opts: { persist?: PersistS
         if (seeding) return;
         seeding = true;
         const gen = generation;
-        void seed(link, app).then(() => {
+        void seed(link, app, query).then(() => {
           if (gen === generation) seeded.setState({ seeded: true });
         });
       };
@@ -145,12 +153,16 @@ export function createServices(link: CoreLink | null, opts: { persist?: PersistS
   };
 }
 
-export async function seed(link: CoreLink, app: StoreApi<AppStore>): Promise<void> {
+/** Seeds the stores; `bots.list` also starts Team's bots query, so a connect reads it once. */
+export async function seed(link: CoreLink, app: StoreApi<AppStore>, query?: QueryClient): Promise<void> {
   await Promise.all(
     SEED_CALLS.map(async ([method, params]) => {
       try {
         const result = await link.callRaw(method, { ...params });
         app.getState().applyResult(method, params, result);
+        if (query && method === "bots.list" && typeof result === "object" && result !== null && Array.isArray((result as { bots?: unknown }).bots)) {
+          query.setQueryData(qk.bots(), result);
+        }
       } catch {
         // A missing or refused list leaves its slice as it was; the next connect tries again.
       }
@@ -171,16 +183,22 @@ export function useAppData<T>(select: (d: AppState) => T): T {
   return useStore(useServices().app, (s) => select(s.data));
 }
 
-const NO_LINK: Pick<ConnectionState, "state" | "nextRetryAt" | "waiting"> = { state: "idle", nextRetryAt: undefined, waiting: 0 };
+const NO_LINK: Pick<ConnectionState, "state" | "nextRetryAt" | "waiting" | "blockedReason"> = { state: "idle", nextRetryAt: undefined, waiting: 0, blockedReason: undefined };
 const noLinkStore = createStore(() => NO_LINK);
 
 /** The link's state for the pill; `none` when this build has no link at all. */
-export function useConnection(): { state: ConnectionState["state"] | "none"; nextRetryAt: number | undefined; waiting: number } {
+export function useConnection(): {
+  state: ConnectionState["state"] | "none";
+  nextRetryAt: number | undefined;
+  waiting: number;
+  blockedReason: string | undefined;
+} {
   const { connection } = useServices();
   const state = useStore(connection ?? noLinkStore, (s) => s.state);
   const nextRetryAt = useStore(connection ?? noLinkStore, (s) => s.nextRetryAt);
   const waiting = useStore(connection ?? noLinkStore, (s) => s.waiting);
-  return { state: connection ? state : "none", nextRetryAt, waiting };
+  const blockedReason = useStore(connection ?? noLinkStore, (s) => s.blockedReason);
+  return { state: connection ? state : "none", nextRetryAt, waiting, blockedReason };
 }
 
 /**
@@ -217,7 +235,7 @@ export function useStopEverything(): () => Promise<void> {
   };
 }
 
-export function useToasts(): { toasts: Toast[]; show: (text: string) => void; dismiss: (id: number) => void } {
+export function useToasts(): { toasts: Toast[]; show: (text: string, action?: ToastAction) => void; dismiss: (id: number) => void } {
   const { toasts } = useServices();
   return useStore(toasts);
 }

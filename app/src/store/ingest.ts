@@ -31,7 +31,10 @@ export interface ToolNow {
 /** One sequenced session event as Core stored it (session.event / session.history rows). */
 export interface Row {
   seq: number;
+  /** Core's timestamp (display, and differences between two Core times). */
   ts: number;
+  /** When this app heard a live row (its own clock): live counters use it, never Core's ts. */
+  at?: number;
   ev: Obj;
 }
 
@@ -75,6 +78,13 @@ export interface SessionView {
   finishedAt?: number;
   /** When this app saw the last turn stopped (final{cancelled:true}; live only). */
   stoppedAt?: number;
+  /** Core accepted session.cancel and the turn has not ended yet: shown as "Stopping…". */
+  stopping?: true;
+  /**
+   * What was streaming when a turn was stopped, by the stop's seq: Core keeps no deltas, so
+   * this is the only copy of the reply the user was reading (live only, memory only).
+   */
+  partials?: Record<number, string>;
   error?: string;
 }
 
@@ -235,6 +245,7 @@ function applyEvent(next: SessionView, ev: Obj, seq: number | undefined, ts: num
       delete next.error;
       delete next.finishedAt;
       delete next.stoppedAt;
+      delete next.stopping;
       next.turnStartedAt = at;
       return true;
     case "thinking":
@@ -267,6 +278,9 @@ function applyEvent(next: SessionView, ev: Obj, seq: number | undefined, ts: num
       delete next.tool;
       return true;
     case "final":
+      if (!replay && ev.cancelled === true && next.streaming && seq !== undefined) {
+        next.partials = { ...next.partials, [seq]: next.streaming };
+      }
       endTurn(next);
       if (!replay) {
         // Stop publishes final{cancelled:true}; a turn that had an error did not finish well.
@@ -289,14 +303,45 @@ function endTurn(next: SessionView): void {
   next.thinking = false;
   next.streaming = "";
   delete next.tool;
+  delete next.stopping;
+}
+
+/** Whether `rows` (in seq order) holds `seq`: a binary search. */
+function holds(rows: readonly Row[], seq: number): boolean {
+  let lo = 0;
+  let hi = rows.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const at = rows[mid]?.seq ?? 0;
+    if (at === seq) return true;
+    if (at < seq) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return false;
+}
+
+/**
+ * A row below the cursor that is not held: a replay filled a gap (it landed before this app was
+ * subscribed). It joins the thread and the messages in seq order; the turn state, already past
+ * it, is not replayed.
+ */
+function lateRow(s: SessionView, ev: Obj, seq: number, ts: number | undefined, at: number): SessionView {
+  if (holds(s.rows, seq)) return s;
+  const next: SessionView = { ...s, rows: mergeRows(s.rows, [{ seq, ts: ts ?? at, at, ev }]) };
+  if (str(ev.kind) === "message") {
+    const m = toMessage(ev, seq, ts);
+    if (m) next.messages = mergeBySeq(s.messages, [m]);
+  }
+  if (next.oldestSeq === undefined || seq < next.oldestSeq) next.oldestSeq = seq;
+  return next;
 }
 
 /** One live brain event into one session. Returns the same object when nothing changed. */
 function sessionStep(s: SessionView, ev: Obj, seq: number | undefined, ts: number | undefined, at: number): SessionView {
-  if (seq !== undefined && seq <= s.lastSeq) return s;
+  if (seq !== undefined && seq <= s.lastSeq) return lateRow(s, ev, seq, ts, at);
   const next: SessionView = { ...s };
   if (seq !== undefined && s.paged && s.hole === undefined && seq > s.lastSeq + 1) next.hole = s.lastSeq + 1;
-  if (seq !== undefined) next.rows = mergeRows(s.rows, [{ seq, ts: ts ?? at, ev }]);
+  if (seq !== undefined) next.rows = mergeRows(s.rows, [{ seq, ts: ts ?? at, at, ev }]);
   if (next.oldestSeq === undefined && seq !== undefined) next.oldestSeq = seq;
   return applyEvent(next, ev, seq, ts, at, false) ? next : s;
 }
@@ -346,13 +391,16 @@ function sessionHistory(st: AppState, params: unknown, result: unknown, at: numb
   const next: SessionView = { ...live, messages: mergeBySeq(live.messages, older) };
   const sequenced: Row[] = [];
   for (const r of rows) if (r.seq !== undefined) sequenced.push({ seq: r.seq, ts: r.ts ?? 0, ev: r.ev });
-  next.rows = mergeRows(live.rows, sequenced);
-  const pageOldest = sequenced.reduce<number | undefined>((m, r) => (m === undefined || r.seq < m ? r.seq : m), undefined);
-  // A page that reaches further back than what is held says whether there is more before it.
-  if (pageOldest !== undefined && (live.oldestSeq === undefined || pageOldest <= live.oldestSeq)) {
+  sequenced.sort((a, b) => a.seq - b.seq);
+  next.rows = mergeRows(foldedThinking(live.rows, sequenced, num(result.last_seq)), sequenced);
+  const pageOldest = sequenced[0]?.seq;
+  const firstPage = !isObj(params) || params.before_seq === undefined;
+  // A page that reaches further back than what is held (or the first page, when nothing has said
+  // yet) says whether there is more before it: Core's has_more, else whether it came back full.
+  if (pageOldest !== undefined && (live.oldestSeq === undefined || pageOldest <= live.oldestSeq || (firstPage && live.hasOlder === undefined))) {
     const limit = isObj(params) ? num(params.limit) : undefined;
-    next.hasOlder = limit !== undefined && rows.length >= limit;
-  } else if (sequenced.length === 0 && isObj(params) && params.before_seq !== undefined) {
+    next.hasOlder = typeof result.has_more === "boolean" ? result.has_more : limit !== undefined && rows.length >= limit;
+  } else if (sequenced.length === 0 && !firstPage) {
     next.hasOlder = false;
   }
   const first = next.rows[0]?.seq;
@@ -374,6 +422,25 @@ function sessionHistory(st: AppState, params: unknown, result: unknown, at: numb
   const state = str(sess.state);
   if (state !== undefined && !RUNNING_STATES.has(state) && histLast >= live.lastSeq && next.working) endTurn(next);
   return slice(out, "sessions", put(out.sessions, sid, next));
+}
+
+/**
+ * Held rows without the thinking chunks a compact page folded: Core merges a run of thinking
+ * chunks into one row at the run's first seq, with the whole text. Held thinking rows from that
+ * seq up to the page's next row (or its last_seq, for the page's newest row) are covered by it;
+ * the page's row replaces them, so the text is not doubled.
+ */
+function foldedThinking(held: readonly Row[], page: readonly Row[], lastSeq: number | undefined): readonly Row[] {
+  const spans: [number, number][] = [];
+  page.forEach((r, i) => {
+    if (str(r.ev.kind) !== "thinking") return;
+    const end = page[i + 1]?.seq ?? (lastSeq === undefined ? r.seq : lastSeq + 1);
+    spans.push([r.seq, end]);
+  });
+  if (spans.length === 0) return held;
+  const covered = (seq: number) => spans.some(([from, to]) => seq >= from && seq < to);
+  const out = held.filter((r) => str(r.ev.kind) !== "thinking" || !covered(r.seq));
+  return out.length === held.length ? held : out;
 }
 
 /**
@@ -648,6 +715,13 @@ function onResult(st: AppState, method: string, params: unknown, result: unknown
   switch (method) {
     case "session.history":
       return sessionHistory(st, params, result, at);
+    case "session.cancel": {
+      // Core took the stop; its final{cancelled} follows. Freeze the turn meanwhile.
+      const sid = isObj(params) ? str(params.session_id) : undefined;
+      const cur = sid ? st.sessions[sid] : undefined;
+      if (!sid || !cur?.working || cur.stopping) return st;
+      return slice(st, "sessions", put(st.sessions, sid, { ...cur, stopping: true }));
+    }
     case "bots.list":
       return botsList(st, result);
     case "jobs.list":

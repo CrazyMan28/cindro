@@ -36,12 +36,38 @@ export const app = style({
 const at = (cls: string) => `${app}[data-size='${cls}'] &`;
 const wide = `${at("expanded")}, ${at("large")}`;
 
+/** Compact: what floats over the page's foot (the Now pill over the ask bar, with their padding). */
+const floatClearance = `calc(${vars.space.s7} + ${vars.size.chip} + ${vars.space.s3} + ${vars.size.control} + ${vars.space.s5} + env(safe-area-inset-bottom))`;
+
 export const column = styleVariants({
   chatList: { flex: "none", borderRight: `${vars.size.hairline} solid ${vars.color.line}`, overflow: "auto" },
-  center: { flex: "none", minWidth: 0, overflow: "auto", display: "flex", justifyContent: "center" },
+  // flex-start: the page grows with its content and the column scrolls it (S02 UI 5).
+  center: {
+    flex: "none",
+    minWidth: 0,
+    overflow: "auto",
+    display: "flex",
+    justifyContent: "center",
+    alignItems: "flex-start",
+    selectors: {
+      // The page's last row (Team's Hire a bot) can always scroll clear of the floating bars, and
+      // a focused row is never left under them.
+      [at("compact")]: { paddingBottom: floatClearance, scrollPaddingBottom: floatClearance },
+      // The chat scrolls its own thread and keeps that room under its last row itself (S04
+      // chat.css endSpace), so the column adds none there: the thread runs to the screen's foot.
+      [`${app}[data-size='compact'][data-screen='bot'] &`]: { paddingBottom: 0, scrollPaddingBottom: 0 },
+      // Scrolled content slides under the top bar through a short fade (S02 UI 22).
+      "&[data-scrolled='true']": {
+        maskImage: `linear-gradient(to bottom, transparent, black ${vars.space.s5})`,
+        WebkitMaskImage: `linear-gradient(to bottom, transparent, black ${vars.space.s5})`,
+      },
+    },
+  },
   side: {
     flex: "none",
     overflow: "auto",
+    // A hairline edge, so the rail reads as its own column (S02 UI 20).
+    borderInlineStart: `${vars.size.hairline} solid ${vars.color.line}`,
     transition: `width ${vars.duration.card} ${vars.curve.soft}`,
   },
 });
@@ -50,14 +76,17 @@ export const page = style({
   width: "100%",
   maxWidth: vars.size.page,
   padding: `${vars.space.s7} ${vars.space.s8} ${vars.space.s9}`,
+  // As tall as what it holds (not stretched to the column), so the column's scroll reaches
+  // past its last row and the bottom padding.
+  alignSelf: "flex-start",
   display: "flex",
   flexDirection: "column",
   gap: vars.space.s3,
   selectors: {
-    // Room under the last section for the floating ask bar (compact).
-    [at("compact")]: {
-      padding: `${vars.space.s5} ${vars.space.s6} calc(${vars.size.control} + ${vars.space.s5} * 3)`,
-    },
+    // Compact: the room for the floating ask bar is the scroll column's (column.center).
+    [at("compact")]: { padding: `${vars.space.s5} ${vars.space.s6}` },
+    // Large windows: a wider page, so the gap to the rail matches the outer margins (S02 UI 20).
+    [at("large")]: { maxWidth: vars.size.pageWide },
   },
 });
 
@@ -87,6 +116,20 @@ export const lede = style({
   fontSize: vars.type.body.size,
   lineHeight: vars.type.body.line,
   textWrap: "pretty",
+});
+
+/** Offline over a kept view: its age and Retry, quiet (Ready `kept`). */
+export const staleNote = style({ display: "flex", alignItems: "center", gap: vars.space.s4, margin: 0, fontSize: vars.type.small.size, color: vars.color.mut });
+
+export const staleRetry = style({
+  border: "none",
+  padding: 0,
+  background: "transparent",
+  color: vars.color.fg,
+  font: "inherit",
+  textDecoration: "underline",
+  cursor: "pointer",
+  selectors: { "&:focus-visible": { outline: `${vars.size.focus} solid ${vars.color.focus}`, outlineOffset: vars.size.focusGap } },
 });
 
 /** The page's sections, a clear step below the heading. */
@@ -216,8 +259,20 @@ export const right = style({
   minWidth: 0,
   display: "flex",
   alignItems: "center",
-  gap: vars.space.s3,
+  gap: vars.space.s4,
 });
+
+/** One group of the status (S01): the mode; STOP with the face. Gone when it holds nothing. */
+export const statusGroup = style({
+  flex: "none",
+  display: "flex",
+  alignItems: "center",
+  gap: vars.space.s3,
+  selectors: { "&:empty": { display: "none" } },
+});
+
+/** The devices with the connection: the pill in it is what gives way. */
+export const linkGroup = style([statusGroup, { flex: "0 1 auto", minWidth: 0 }]);
 
 export const fixed = style({ flexShrink: 0 });
 
@@ -528,6 +583,23 @@ export const toast = style({
   fontSize: vars.type.small.size,
   fontWeight: vars.weight.medium,
   boxShadow: vars.elevation.e3.shadow,
+  display: "flex",
+  alignItems: "center",
+  gap: vars.space.s5,
+});
+
+/** A toast's one action (Undo, or a failure's Try again): a quiet link in the toast's own ink. */
+export const toastAction = style({
+  border: "none",
+  background: "transparent",
+  padding: 0,
+  color: "inherit",
+  font: "inherit",
+  fontWeight: vars.weight.semibold,
+  textDecoration: "underline",
+  textUnderlineOffset: vars.size.underline,
+  cursor: "pointer",
+  selectors: { "&:focus-visible": focusRing },
 });
 
 export const section = style({
@@ -538,6 +610,10 @@ export const section = style({
   borderRadius: vars.radius.card,
   background: vars.color.s1,
   boxShadow: vars.elevation.e1.shadow,
+  selectors: {
+    // The phone keeps the text wide (S02 UI 6).
+    [at("compact")]: { padding: vars.space.s5 },
+  },
 });
 
 export const sectionTitle = style({
@@ -631,20 +707,8 @@ export const tileTitle = style({
 
 export const tileHint = style({ fontSize: vars.type.small.size, lineHeight: vars.type.small.line, color: vars.color.mut });
 
-/** The side column: one quiet placeholder card until live work fills it. */
+/** The activity rail (S02): its parts, one under another. */
 export const sidePanel = style({ display: "flex", flexDirection: "column", gap: vars.space.s7, padding: vars.space.s7 });
-
-export const sidePlaceholder = style({
-  display: "flex",
-  flexDirection: "column",
-  gap: vars.space.s3,
-  padding: vars.space.s6,
-  borderRadius: vars.radius.card,
-  border: `${vars.size.hairline} dashed ${vars.color.line2}`,
-  color: vars.color.mut,
-  fontSize: vars.type.small.size,
-  lineHeight: vars.type.small.line,
-});
 
 /** Text only screen readers get. */
 export const srOnly = style({
@@ -659,7 +723,39 @@ export const srOnly = style({
 /** A row of page actions (Connect). */
 export const actions = style({ display: "flex", flexWrap: "wrap", gap: vars.space.s3 });
 
-// ── S01: device dots, latency, mode chip ─────────────────────────────────────
+// ── S01: devices, latency, mode chip, their popovers ─────────────────────────
+
+/** The devices: a glyph and the dots, one quiet pill beside the connection. */
+export const deviceGroup = style({
+  flex: "none",
+  display: "inline-flex",
+  alignItems: "center",
+  gap: vars.space.s3,
+  height: vars.size.chip,
+  padding: `0 ${vars.space.s4} 0 ${vars.space.s2}`,
+  borderRadius: vars.radius.pill,
+  background: vars.color.s1,
+  boxShadow: vars.elevation.e1.shadow,
+  cursor: "pointer",
+  transition: `background-color ${vars.duration.tap} ${vars.curve.out}`,
+  selectors: { "&:hover": { background: vars.color.s1Hover } },
+});
+
+export const deviceButton = style({
+  display: "grid",
+  placeItems: "center",
+  width: vars.size.pillAction,
+  height: vars.size.pillAction,
+  padding: 0,
+  border: "none",
+  borderRadius: vars.radius.pill,
+  background: "transparent",
+  color: vars.color.softFg,
+  cursor: "pointer",
+  selectors: { "&:focus-visible": focusRing },
+});
+
+export const deviceIcon = style({ width: vars.size.iconSm, height: vars.size.iconSm });
 
 export const deviceDots = style({
   display: "inline-flex",
@@ -670,26 +766,29 @@ export const deviceDots = style({
   listStyle: "none",
 });
 
+const deviceDotBase = { flex: "none", width: vars.size.deviceDot, height: vars.size.deviceDot, borderRadius: vars.radius.pill } as const;
+/** Online a filled green dot; offline a hollow ring, never a grey that reads as "loading". */
 export const deviceDot = styleVariants({
-  on: { ...dotBase, background: vars.color.green },
-  off: { ...dotBase, background: vars.color.mut },
+  on: { ...deviceDotBase, background: vars.color.green },
+  off: { ...deviceDotBase, background: "transparent", boxShadow: `inset 0 0 0 ${vars.size.deviceRing} ${vars.color.mut}` },
 });
 
-export const latency = style({
-  fontSize: vars.type.status.size,
-  fontWeight: vars.type.status.weight,
-  color: vars.color.mut,
-  fontVariantNumeric: vars.type.timer.numeric,
-  whiteSpace: "nowrap",
-});
+export const deviceList = style({ display: "flex", flexDirection: "column", gap: vars.space.s3, margin: 0, padding: 0, listStyle: "none" });
 
-export const modeWrap = style({ position: "relative", flex: "none" });
+export const deviceRow = style({ display: "flex", alignItems: "center", gap: vars.space.s3, fontSize: vars.type.small.size, color: vars.color.fg });
+
+/** The round trip inside the pill, after its words. */
+export const pillSep = style({ color: vars.color.mut });
+
+export const latency = style({ color: vars.color.mut, fontVariantNumeric: vars.type.timer.numeric });
 
 export const modeChip = style({
+  flex: "none",
   display: "inline-flex",
   alignItems: "center",
+  gap: vars.space.s2,
   height: vars.size.chip,
-  padding: `0 ${vars.space.s5}`,
+  padding: `0 ${vars.space.s5} 0 ${vars.space.s4}`,
   borderRadius: vars.radius.pill,
   border: "none",
   background: vars.color.s1,
@@ -701,20 +800,36 @@ export const modeChip = style({
   whiteSpace: "nowrap",
   cursor: "pointer",
   transition: `background-color ${vars.duration.tap} ${vars.curve.out}`,
-  selectors: { "&:hover": { background: vars.color.s4Hover }, "&:focus-visible": focusRing },
+  selectors: { "&:hover": { background: vars.color.s1Hover }, "&:focus-visible": focusRing },
 });
 
-export const modePopover = style({
-  position: "absolute",
-  top: `calc(100% + ${vars.space.s2})`,
-  right: 0,
+/** The mode's icon: the one tint that says this is a mode, not the connection. */
+export const modeIcon = style({ flex: "none", width: vars.size.iconSm, height: vars.size.iconSm, color: vars.color.terraText });
+
+/** A top-bar popover: a small card under its control, in the layer host. */
+export const statusPopover = style({
+  position: "fixed",
   zIndex: Z.overlay,
+  marginTop: vars.space.s2,
   display: "flex",
   flexDirection: "column",
+  alignItems: "flex-start",
   gap: vars.space.s3,
-  padding: vars.space.s4,
+  width: "max-content",
+  maxWidth: `min(${vars.size.popover}, calc(100vw - ${vars.space.s5} * 2))`,
+  padding: vars.space.s5,
   borderRadius: vars.radius.card,
-  background: vars.color.s2,
-  boxShadow: vars.elevation.e2.shadow,
-  whiteSpace: "nowrap",
+  background: vars.elevation.e3.bg,
+  border: `${vars.size.hairline} solid ${vars.elevation.e3.border}`,
+  boxShadow: vars.elevation.e3.shadow,
+  selectors: { "&:focus": { outline: "none" } },
 });
+
+export const popoverTitle = style({ margin: 0, fontSize: vars.type.body.size, fontWeight: vars.weight.semibold, lineHeight: vars.type.body.line, color: vars.color.fg });
+
+export const popoverHint = style({ margin: 0, fontSize: vars.type.small.size, lineHeight: vars.type.small.line, color: vars.color.mut });
+
+export const popoverAction = style([pillAction, { marginTop: vars.space.s1 }]);
+
+/** The Cindro face's own box, exactly the face: the wake's face lands on it (S01). */
+export const faceLanding = style({ display: "inline-flex", lineHeight: 0 });

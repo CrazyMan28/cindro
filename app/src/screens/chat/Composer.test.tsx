@@ -62,25 +62,25 @@ describe("Composer (S05)", () => {
     await field();
     const queue = await screen.findByRole("button", { name: "Queue" });
     expect(sendBtn()).toBe(queue);
-    const stop = screen.getByRole("button", { name: "Stop", exact: true } as never);
+    const stop = screen.getByRole("button", { name: "Stop this reply" });
     expect(queue.parentElement).toBe(stop.parentElement);
     const busyClass = queue.className;
     act(() => { c.emit("session.event", { session_id: "s_forge", seq: 2, ts: 2_000, ev: { kind: "final" } }); });
     await waitFor(() => { expect(screen.getByRole("button", { name: "Send" })).toBeInTheDocument(); });
-    expect(screen.queryByRole("button", { name: "Stop", exact: true } as never)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Stop this reply" })).toBeNull();
     expect(screen.getByRole("button", { name: "Send" }).className).toBe(busyClass);
   });
 
   it("Stop and Ctrl+. both stop the turn", async () => {
     const { c } = open("/team/forge", core({ events: running, state: "running" }));
     await field();
-    fireEvent.click(await screen.findByRole("button", { name: "Stop", exact: true } as never));
+    fireEvent.click(await screen.findByRole("button", { name: "Stop this reply" }));
     await waitFor(() => { expect(c.seen("session.cancel")).toHaveLength(1); });
     // Core ends that turn and starts another: Ctrl+. stops this one too.
     act(() => { c.emit("session.event", { session_id: "s_forge", seq: 2, ts: 2_000, ev: { kind: "final", cancelled: true } }); });
     act(() => { c.emit("session.event", { session_id: "s_forge", seq: 3, ts: 2_100, ev: { kind: "message", role: "user", text: "again" } }); });
     act(() => { c.emit("session.event", { session_id: "s_forge", seq: 4, ts: 2_200, ev: { kind: "turn_started" } }); });
-    await screen.findByRole("button", { name: "Stop", exact: true } as never);
+    await screen.findByRole("button", { name: "Stop this reply" });
     fireEvent.keyDown(document.body, { key: ".", ctrlKey: true });
     await waitFor(() => { expect(c.seen("session.cancel")).toHaveLength(2); });
   });

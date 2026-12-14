@@ -210,6 +210,20 @@ describe("TauriLink: watching and the outbox (F06)", () => {
     link.close();
   });
 
+  it("sends what watchers hold even when the union is unchanged, the lowest seq when two say so in one tick", async () => {
+    const r = recorder();
+    const link = new TauriLink(r.ipc);
+    const off = link.watchSessions(["s"]);
+    await link.connect();
+    off();
+    link.watchSessions(["s"], { s: 5 });
+    link.watchSessions(["s"], { s: 3 });
+    await tick(10);
+    const sent = r.calls.filter((c) => c.cmd === "link_watch").map((c) => c.args);
+    expect(sent.at(-1)).toEqual({ ids: ["s"], seen: { s: 3 } });
+    link.close();
+  });
+
   it("a late link_outbox snapshot never overwrites newer link://outbox items", async () => {
     const r = recorder();
     r.hold("link_outbox");

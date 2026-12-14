@@ -238,6 +238,22 @@ export const stateTitle = style({
 
 export const stateBody = style({ margin: 0, fontSize: vars.type.small.size, lineHeight: vars.type.small.line, color: vars.color.mut });
 
+/** An empty state as one line inside a card: the words, then a quiet action. */
+export const stateInline = style({ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: vars.space.s3 });
+
+export const stateInlineText = style({
+  margin: 0,
+  display: "inline-flex",
+  alignItems: "center",
+  gap: vars.space.s3,
+  color: vars.color.mut,
+  fontSize: vars.type.body.size,
+  lineHeight: vars.type.body.line,
+});
+
+/** The quiet action sits on the card's edge: its padding bleeds out so its words line up. */
+export const stateInlineAction = style({ marginInlineEnd: `calc(-1 * ${vars.space.s4})` });
+
 const shimmer = keyframes({ from: { backgroundPosition: "200% 0" }, to: { backgroundPosition: "-200% 0" } });
 
 export const skeleton = style({ display: "flex", flexDirection: "column", gap: vars.space.s3, width: "100%", minWidth: 0 });

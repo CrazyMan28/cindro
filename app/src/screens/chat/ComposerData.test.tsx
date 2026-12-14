@@ -122,7 +122,7 @@ describe("Stopping… (S05 fixes, DESIGN §8.2)", () => {
     await field();
     const thread = await log();
     await waitFor(() => { expect(thread).toHaveTextContent("Working on"); });
-    fireEvent.click(await screen.findByRole("button", { name: "Stop", exact: true } as never));
+    fireEvent.click(await screen.findByRole("button", { name: "Stop this reply" }));
     const stopping = await screen.findByRole("button", { name: "Stopping…" });
     expect(stopping).toBeDisabled();
     expect(thread.querySelector("[aria-busy='true'][data-stopping='true']")).not.toBeNull();

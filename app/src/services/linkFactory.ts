@@ -1,6 +1,8 @@
 /**
- * Which link the app runs on (PLAN F09, ARCHITECTURE 9). In Tauri it is always the TauriLink:
- * Rust holds the admin key and the socket. A browser build has no link at all, except a
+ * Which link the app runs on (PLAN F09, ARCHITECTURE 9). In Tauri it is the TauriLink to this
+ * computer's Core (Rust holds the admin key and the socket), or, once this app is paired with
+ * another computer's Core (S01), the TauriDeviceLink to it (Rust holds the device key, the pin
+ * and the socket). A browser build has no link at all, except a
  * VITE_DEV_LINK=1 build (tests and local dev), which reads `#core=…&key=…` once and wipes it
  * from the address bar at once so the key never lands in history. Any fragment with a key is
  * wiped, read or refused, at start and on every later hashchange.
@@ -16,6 +18,8 @@ import {
 import type { CoreLink } from "../protocol/link/CoreLink";
 import { TauriLink, type TauriIpc } from "../protocol/link/TauriLink";
 import { WsLink } from "../protocol/link/WsLink";
+import { browserStore } from "../protocol/outbox";
+import type { Platform } from "../screens/connect/machine";
 
 export interface DevLink {
   url: string;
@@ -57,12 +61,26 @@ const tauriIpc: TauriIpc = {
   listen: (event, fn) => listen(event, fn),
 };
 
+/** Where a dev-link WsLink keeps its outbox and resume cursor (F06 Outcome: S01 wires it). */
+export const OUTBOX_KEY = "cindro.outbox";
+
 export function createLink(env: LinkEnv): CoreLink | null {
   if (env.tauri) return new TauriLink(tauriIpc);
   if (!env.devLink) return null;
   const dev = readDevLink(env.hash);
   if (hasKey(env.hash)) env.clearHash();
-  return dev ? new WsLink({ url: dev.url, token: dev.key }) : null;
+  return dev ? new WsLink({ url: dev.url, token: dev.key, outbox: browserStore(OUTBOX_KEY, localStorage) }) : null;
+}
+
+/**
+ * The link the app starts on (S01): in Tauri, the paired Core's device link when Rust has a saved
+ * pairing (`device_saved`), else this computer's Core. A pairing that can't be read starts local.
+ */
+export async function startLink(env: LinkEnv, ipc: TauriIpc = tauriIpc, platform: Platform = "linux"): Promise<CoreLink | null> {
+  if (!env.tauri) return createLink(env);
+  const saved = await ipc.invoke("device_saved", {}).catch(() => null);
+  const native = tauriConnect(ipc, platform, "");
+  return (saved ? native.remoteLink() : native.localLink()) ?? new TauriLink(ipc);
 }
 
 /**
@@ -124,4 +142,36 @@ export function createConnectNative(
         platform === "android" ? "Android phone" : "Cindro app",
       )
     : browserConnect(platform);
+}
+
+/** Search params a deep link or another window opens the app with (routes/search.ts, native/deepLinks.ts). */
+const PLACE_PARAMS = ["unlock", "voice", "preview", "sheet", "ask", "card", "panel", "confirm"];
+
+export interface StartEnv {
+  tauri: boolean;
+  pathname: string;
+  search: string;
+  /** The Tauri window's label (`main` for the app's window); undefined in a browser. */
+  windowLabel: string | undefined;
+}
+
+/**
+ * Whether this start plays the wake (S01, PLAN S01 build notes): once per app start, in the
+ * app's main window, on a plain start. A window a deep link opened (a place in the path or in
+ * the search), a pop-out or summon window, and `?nowake` skip it. A browser build (dev, e2e)
+ * plays it only when asked with `?wake`, so specs land straight on their page.
+ */
+export function wakeOnStart(env: StartEnv): boolean {
+  const q = new URLSearchParams(env.search);
+  if (!env.tauri) return q.has("wake");
+  if (q.has("nowake") || env.windowLabel !== "main") return false;
+  if (env.pathname !== "/" && env.pathname !== "/home") return false;
+  return !PLACE_PARAMS.some((p) => q.has(p));
+}
+
+/** The Tauri window this page runs in (Tauri puts it in the page's internals), if any. */
+export function tauriWindowLabel(): string | undefined {
+  const meta = (window as { __TAURI_INTERNALS__?: { metadata?: { currentWindow?: { label?: unknown } } } }).__TAURI_INTERNALS__?.metadata;
+  const label = meta?.currentWindow?.label;
+  return typeof label === "string" ? label : undefined;
 }
