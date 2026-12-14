@@ -5,13 +5,14 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useCallback, useState } from "react";
-import { settings as copy, ui } from "../copy/strings";
+import { connected as connectedCopy, settings as copy, ui } from "../copy/strings";
 import { CoreError } from "../protocol/contractA/errors";
 import { qk } from "../query/keys";
 import type { Sheet } from "../routes/search";
 import type { Toggle3Value } from "../ui/Toggle3";
 import { useBotRows } from "./bots";
 import { useChatSession } from "./chat";
+import { useConnectedNeeds } from "./connected";
 import { setDraft } from "./composer";
 import { useCoreQuery } from "./coreQuery";
 import { useOnboarding } from "./onboarding";
@@ -47,9 +48,12 @@ export function useTileSummaries(): Record<Sheet, string | undefined> {
   const objectives = onboarding?.objectives;
   const youOpen = openSteps(objectives, "you");
   const connectedOpen = openSteps(objectives, "connected");
+  // P03: what needs you (an account to sign in again, a tool to OK) comes before "All connected".
+  const needs = useConnectedNeeds();
   const you = [name, youOpen ? copy.toSetUp(youOpen) : undefined].filter(Boolean).join(" · ");
   let connected: string | undefined;
-  if (connectedOpen !== undefined) connected = connectedOpen > 0 ? copy.toSetUp(connectedOpen) : copy.allConnected;
+  if (needs) connected = connectedCopy.needYou(needs);
+  else if (connectedOpen !== undefined) connected = connectedOpen > 0 ? copy.toSetUp(connectedOpen) : copy.allConnected;
   let safety: string | undefined;
   if (core) safety = core.let_jarvis_use_computer === true ? copy.canUsePc : copy.cantUsePc;
   return {

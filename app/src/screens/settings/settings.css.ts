@@ -1,5 +1,5 @@
 /** Settings in the Cindro sheet (S12): tiles with summaries, search, the panel and its rows. */
-import { style } from "@vanilla-extract/css";
+import { globalStyle, style } from "@vanilla-extract/css";
 import { vars } from "../../design/theme.css";
 import * as ui from "../../ui/ui.css";
 
@@ -39,6 +39,8 @@ export const tile = style({
 export const tileTitle = style(text("title"));
 
 export const tileSummary = style({ ...text("small"), color: vars.color.mut });
+// P03: a tile whose summary says something needs you reads in terracotta.
+globalStyle(`[data-tone="needs"] ${tileSummary}`, { color: vars.color.terraText, fontWeight: vars.weight.medium });
 
 /** A quiet bar while Core hasn't said: never a made-up value (F02's skeleton bar). */
 export const summaryWait = style([ui.skeletonBarLast]);

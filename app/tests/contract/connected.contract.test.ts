@@ -51,7 +51,7 @@ async function phone(): Promise<WsLink> {
     ws.once("open", ok);
     ws.once("error", fail);
   });
-  const first = new Promise<unknown>((r) => ws.once("message", (m: Buffer) => { r(JSON.parse(m.toString())); }));
+  const first = new Promise<Record<string, unknown>>((r) => ws.once("message", (m: Buffer) => { r(JSON.parse(m.toString()) as Record<string, unknown>); }));
   ws.send(JSON.stringify(pairHello(signer, { ...info, pairCode: started.code })));
   const ack = await acceptPairAck(await first, { expectedFp: qr?.fp ?? null, role: "phone" });
   ws.close();

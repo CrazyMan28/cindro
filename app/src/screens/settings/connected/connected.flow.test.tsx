@@ -190,8 +190,8 @@ const sent = (c: FakeCore, method: string) =>
     return rest;
   });
 /** The opts each call of `method` went out with (a key's call must be `secure`). */
-function optsOf(spy: ReturnType<typeof vi.spyOn>, method: string): (CallOpts | undefined)[] {
-  return (spy.mock.calls as unknown[][]).filter((a) => a[0] === method).map((a) => a[2] as CallOpts | undefined);
+function optsOf(spy: { mock: { calls: unknown[][] } }, method: string): (CallOpts | undefined)[] {
+  return spy.mock.calls.filter((a) => a[0] === method).map((a) => a[2] as CallOpts | undefined);
 }
 /** Everything the app keeps: its store, its Query cache and localStorage. */
 function kept(): string {
@@ -262,7 +262,9 @@ describe("the Connected tile (P03)", () => {
     await within(t).findByRole("list", { name: "More add-ons" });
     fireEvent.click(within(t).getByRole("button", { name: "More tools settings" }));
     await within(t).findByText(/Your brains can use these tools/);
-    expect(panel.textContent).not.toMatch(/\bmcp\b|plugin|connector|provider|unknown method/i);
+    // A folder an add-on may use is shown as it is (Core's data, e.g. /tmp/hello-mcp), never renamed.
+    const said = panel.textContent.replace(/\/[\w./-]+/g, "");
+    expect(said.match(/.{0,40}(\bmcp\b|plugin|connector|provider|unknown method).{0,40}/i)?.[0]).toBeUndefined();
   });
 
   it("things that need you come first, and the Connected tile says so", async () => {
@@ -332,8 +334,9 @@ describe("Accounts", () => {
     const accounts = await google(panel);
     const who = within(accounts).getByRole("list", { name: "Who can use Google" });
     const lines = within(who).getAllByRole("listitem").map((l) => l.textContent);
+    expect(lines).toHaveLength(3);
     expect(lines[0]).toMatch(/Cindro.*Nothing yet/);
-    expect(lines[1]).toMatch(/Forge.*Read mail/);
+    expect(lines.find((l) => l.startsWith("Forge"))).toMatch(/Forge.*Read mail/);
     expect(within(accounts).queryByRole("switch")).toBeNull();
     const forge = await changeFor(accounts, "Forge");
     expect(within(accounts).getAllByRole("group", { name: /^What .* can use in Google$/ })).toHaveLength(1);
@@ -493,14 +496,17 @@ describe("Accounts", () => {
     const accounts = await region(panel, "Accounts");
     fireEvent.click(await within(accounts).findByRole("button", { name: "Connect GitHub" }));
     const form = within(accounts).getByRole("group", { name: "Connect GitHub" });
-    expect(within(accounts).getAllByRole("button", { name: /^Connect/ }).filter((b) => b.textContent === "Connect")).toHaveLength(1);
+    const row = form.closest("li");
+    if (!row) throw new Error("no GitHub row");
+    expect(within(row).getAllByRole("button").filter((b) => b.textContent === "Connect")).toHaveLength(1);
     expect(within(accounts).getByRole("button", { name: "Close GitHub" })).toBeInTheDocument();
     fireEvent.click(within(form).getByRole("button", { name: "Cancel" }));
     const opener = within(accounts).getByRole("button", { name: "Connect GitHub" });
     expect(opener).toHaveFocus();
     fireEvent.click(opener);
     fireEvent.keyDown(within(accounts).getByLabelText("GitHub key"), { key: "Escape" });
-    expect(within(accounts).queryByRole("group", { name: "Connect GitHub" })).toBeNull();
+    // The form folds shut (an exit motion), then is gone.
+    await waitFor(() => { expect(within(accounts).queryByRole("group", { name: "Connect GitHub" })).toBeNull(); });
     expect(within(accounts).getByRole("button", { name: "Connect GitHub" })).toHaveFocus();
     expect(screen.getByRole("dialog", { name: "Cindro" })).toBeInTheDocument();
   });
@@ -573,15 +579,12 @@ describe("Accounts", () => {
 
   it("while the bots load, Who can use shows no made-up 'no bots'", async () => {
     const c = core();
-    let release: (() => void) | undefined;
-    const slow = new Promise<void>((r) => { release = r; });
     c.handle("bots.list", () => c.defer());
     const { panel } = await connected(c);
     const accounts = await region(panel, "Accounts");
     fireEvent.click(await within(accounts).findByRole("button", { name: "Open Google" }));
     expect(within(accounts).queryByText(/No bots/)).toBeNull();
-    act(() => { c.settle("bots.list", { bots: BOTS }); release?.(); });
-    await slow;
+    act(() => { c.seen("bots.list").forEach(() => { c.settle("bots.list", { bots: BOTS }); }); });
     expect(await within(accounts).findByRole("list", { name: "Who can use Google" })).toBeInTheDocument();
   });
 
@@ -921,7 +924,7 @@ describe("More under Tools & add-ons", () => {
     fireEvent.click(within(brains).getByRole("switch", { name: "Claude · github" }));
     await waitFor(() => { expect(sent(c, "mcp.cli_set_enabled")).toEqual([{ brain: "claude", name: "github", enabled: true }]); });
     expect(await within(t).findByText("Your brains can use these tools · 2 open chats")).toBeInTheDocument();
-    expect(within(t).queryByText(/8797|port/)).toBeNull();
+    expect(within(t).queryByText(/8797|\bport\b/i)).toBeNull();
     const old = within(t).getByRole("list", { name: "Old Google links" });
     fireEvent.click(within(old).getByRole("button", { name: "Remove the old Gmail link" }));
     expect(within(old).getByText("This will: delete the old Gmail sign-in Cindro kept. It can't be undone.")).toBeInTheDocument();

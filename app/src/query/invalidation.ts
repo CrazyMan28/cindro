@@ -31,6 +31,8 @@ export const INVALIDATION: Readonly<Record<string, readonly QueryKeyName[]>> = {
   "desktop.changed": ["desktop"],
   "onboarding.changed": ["onboarding"],
   "security.configuration_applied": ["coreSettings", "connected"],
+  // A phone gets no security.configuration_applied: an allowed change lands with approval.resolved.
+  "approval.resolved": ["connected"],
   "auth.health": ["auth"],
   "phone.calls.settings.changed": ["phoneSettings"],
   "phone.call.changed": ["calls"],
