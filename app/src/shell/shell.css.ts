@@ -64,6 +64,9 @@ export const page = style({
   width: "100%",
   maxWidth: vars.size.page,
   padding: `${vars.space.s7} ${vars.space.s8} ${vars.space.s9}`,
+  // As tall as what it holds (not stretched to the column), so the column's scroll reaches
+  // past its last row and the bottom padding.
+  alignSelf: "flex-start",
   display: "flex",
   flexDirection: "column",
   gap: vars.space.s3,
@@ -101,7 +104,6 @@ export const lede = style({
   textWrap: "pretty",
 });
 
-/** The page's sections, a clear step below the heading. */
 /** Offline over a kept view: its age and Retry, quiet (Ready `kept`). */
 export const staleNote = style({ display: "flex", alignItems: "center", gap: vars.space.s4, margin: 0, fontSize: vars.type.small.size, color: vars.color.mut });
 
@@ -116,6 +118,7 @@ export const staleRetry = style({
   selectors: { "&:focus-visible": { outline: `${vars.size.focus} solid ${vars.color.focus}`, outlineOffset: vars.size.focusGap } },
 });
 
+/** The page's sections, a clear step below the heading. */
 export const sections = style({ display: "flex", flexDirection: "column", gap: vars.space.s5, marginTop: vars.space.s7 });
 
 // ── bars ─────────────────────────────────────────────────────────────────────
