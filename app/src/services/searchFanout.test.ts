@@ -120,6 +120,14 @@ describe("buildGroups (S10)", () => {
     expect(buildGroups("vault", SRC, {}).find((g) => g.key === "settings")?.hits[0]?.pick).toEqual({ kind: "sheet", tile: "safety" });
   });
 
+  // S12 review (plan M8): the sheet's rows, after its tiles, with the row to focus.
+  it("finds the Cindro sheet's rows too, and hides host-only rows on a phone", () => {
+    const settings = (q: string, role?: "admin" | "phone") => buildGroups(q, role ? { ...SRC, role } : SRC, {}).find((g) => g.key === "settings")?.hits ?? [];
+    expect(settings("voice").find((h) => h.title === "Voice")).toMatchObject({ detail: "You", pick: { kind: "sheet", tile: "you", row: "voice" } });
+    expect(settings("browser extension").map((h) => h.title)).toContain("Browser extension");
+    expect(settings("browser extension", "phone").map((h) => h.title)).not.toContain("Browser extension");
+  });
+
   it("ranks a match at a word's start first and keeps five rows a group", () => {
     const many: Sources = { ...SRC, notes: Array.from({ length: 8 }, (_, i) => ({ id: `n${String(i)}`, title: i === 7 ? "Pear tart" : `Spear ${String(i)}` })) };
     const notes = buildGroups("pear", many, {}).find((g) => g.key === "notes")?.hits ?? [];

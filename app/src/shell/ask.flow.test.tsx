@@ -165,6 +165,17 @@ describe("the Ask dialog (S10)", () => {
     expect(await screen.findByRole("dialog", { name: "Cindro" })).toBeInTheDocument();
   });
 
+  // S12 review (plan M8): Ctrl+K reaches a Settings row, not just its tile.
+  it("finds a Settings row and opens its tile with the row focused", async () => {
+    const { dialog, type, history } = await open();
+    type("pair a");
+    fireEvent.click(await within(await results(dialog)).findByRole("option", { name: /^Pair a phone/ }));
+    await waitFor(() => { expect(history.location.search).toContain("sheet=connected"); });
+    const sheet = await screen.findByRole("dialog", { name: "Cindro" });
+    const connected = await within(sheet).findByRole("region", { name: "Connected" });
+    await waitFor(() => { expect(within(connected).getByRole("button", { name: /^Pair a phone/ })).toHaveFocus(); });
+  });
+
   it("shows the keys for ?", async () => {
     const { dialog, type } = await open();
     type("?");

@@ -15,7 +15,7 @@ import { memoryStore } from "../../protocol/outbox";
 
 type Obj = Record<string, unknown>;
 
-function core(opts: { computer?: boolean; set?: (p: Obj) => unknown } = {}) {
+function core(opts: { computer?: boolean; set?: (p: Obj) => unknown; status?: () => unknown; version?: string } = {}) {
   let computer = opts.computer ?? false;
   const c = new FakeCore();
   c.handle("ping", () => ({ pong: true }));
@@ -27,9 +27,10 @@ function core(opts: { computer?: boolean; set?: (p: Obj) => unknown } = {}) {
   c.handle("approval.pending", () => ({ approvals: [] }));
   c.handle("question.list", () => ({ questions: [] }));
   c.handle("phone.calls.list", () => ({ live: [] }));
-  c.handle("status.get", () => ({ version: "1.4.2", uptime_s: 10 }));
+  c.handle("status.get", opts.status ?? (() => ({ version: "1.4.2", uptime_s: 10 })));
   c.handle("onboarding.get", () => ({ version: 2, phase: "completed", done: true, objectives: { identity: "addressed", preferences: "open", connections: "open", devices: "addressed" } }));
-  c.handle("settings.get", () => ({ api_keys_set: {}, let_jarvis_use_computer: computer }));
+  c.handle("settings.get", () => ({ api_keys_set: {}, let_jarvis_use_computer: computer, ...(opts.version ? { version: opts.version } : {}) }));
+  c.handle("session.history", (p) => ({ events: [], session: { id: p.session_id, model: "m", brain: "api", state: "idle" }, last_seq: -1 }));
   c.handle("settings.set", (p) => {
     if (opts.set) return opts.set(p);
     const patch = p.patch as Obj;
@@ -93,8 +94,81 @@ describe("the four tiles", () => {
   it("About shows Core's version", async () => {
     const { c } = core();
     open("/home?sheet=about", c);
+    const d = await sheet();
+    const about = await within(d).findByRole("region", { name: "About" });
+    await within(about).findByText(/Cindro Core 1\.4\.2/);
+    await waitFor(() => { expect(within(d).getByRole("button", { name: /^About/ })).toHaveAccessibleName(/Cindro Core 1\.4\.2/); });
+  });
+
+  // M3: status.get is not on DeviceServer's list; settings.get carries the version too.
+  it.each(["phone", "client"] as const)("About on a %s reads Core's version from its settings", async (role) => {
+    const { c } = core({ status: () => ({ error: { code: "forbidden", message: "not allowed" } }), version: "1.4.2" });
+    open("/home?sheet=about", c, role);
     const about = await within(await sheet()).findByRole("region", { name: "About" });
-    await within(about).findByText(/1\.4\.2/);
+    await within(about).findByText(/Cindro Core 1\.4\.2/);
+  });
+
+  it("About says when it couldn't read Core, with a way to try again", async () => {
+    const { c } = core({ status: () => ({ error: { code: "forbidden", message: "not allowed" } }) });
+    open("/home?sheet=about", c, "phone");
+    const about = await within(await sheet()).findByRole("region", { name: "About" });
+    expect(await within(about).findByText("Couldn't read Cindro Core's version.")).toBeInTheDocument();
+    expect(within(about).getByRole("button", { name: "Try again" })).toBeInTheDocument();
+  });
+
+  it("offline, the tiles say so instead of loading forever, and the panel offers a retry", async () => {
+    const { c } = core();
+    c.refuseKeys();
+    open("/home?sheet=safety", c);
+    const d = await sheet();
+    await waitFor(() => { expect(within(d).getByRole("button", { name: /^Safety/ })).toHaveAccessibleName(/Not connected/); });
+    const safety = await within(d).findByRole("region", { name: "Safety" });
+    expect(within(safety).getByText("cindro-core isn't reachable")).toBeInTheDocument();
+    expect(within(safety).getByRole("button", { name: "Retry" })).toBeInTheDocument();
+  });
+});
+
+describe("rows", () => {
+  // BRIEF §5: a row is not a bare word. It names itself, says Core's state or what it is, and says
+  // where pressing it goes.
+  it("each row says what it is, or Core's state: an open step says Set up", async () => {
+    const { c } = core();
+    open("/home?sheet=connected", c);
+    const connected = await within(await sheet()).findByRole("region", { name: "Connected" });
+    const accounts = within(connected).getByRole("button", { name: /^Accounts/ });
+    await waitFor(() => { expect(accounts).toHaveAccessibleName(/Set up/); });
+    expect(accounts).toHaveAttribute("data-tone", "needs");
+    const devices = within(connected).getByRole("button", { name: /^Devices/ });
+    expect(devices).not.toHaveAccessibleName(/Set up/);
+    expect(devices).toHaveAccessibleName(/Devices .+/);
+  });
+
+  it("a row that hands off to Cindro says so", async () => {
+    const { c } = core();
+    open("/home?sheet=you", c);
+    const you = await within(await sheet()).findByRole("region", { name: "You" });
+    expect(within(you).getByRole("button", { name: /^Voice/ })).toHaveAccessibleDescription("Opens a chat with Cindro");
+  });
+
+  // BRIEF §3: bots are hired on Team, so the Team row opens it.
+  it("the Team row opens Team", async () => {
+    const { c } = core();
+    const { history } = open("/home?sheet=you", c);
+    const you = await within(await sheet()).findByRole("region", { name: "You" });
+    const team = within(you).getByRole("button", { name: /^Team/ });
+    expect(team).toHaveAccessibleDescription("Opens Team");
+    fireEvent.click(team);
+    await waitFor(() => { expect(history.location.pathname).toBe("/team"); });
+    await waitFor(() => { expect(screen.queryByRole("dialog", { name: "Cindro" })).toBeNull(); });
+  });
+
+  // BRIEF §2 rule 2: a bot's memory lives on its page (S08's Library › Memory).
+  it("nothing about one bot's memory sits in the sheet", async () => {
+    const { c } = core();
+    open("/home?sheet=you", c);
+    const you = await within(await sheet()).findByRole("region", { name: "You" });
+    expect(within(you).queryByRole("button", { name: /^Things to remember/ })).toBeNull();
+    expect(within(you).queryByRole("button", { name: /^Look over memories/ })).toBeNull();
   });
 });
 
@@ -119,7 +193,7 @@ describe("search", () => {
     open("/home?sheet=you", c);
     const d = await sheet();
     fireEvent.change(within(d).getByRole("searchbox", { name: "Search settings" }), { target: { value: "zzqx" } });
-    expect(await within(d).findByText(/Nothing in Settings matches/)).toBeInTheDocument();
+    expect(await within(d).findByText("Nothing here matches “zzqx”.")).toBeInTheDocument();
     expect(within(d).getByRole("button", { name: "Ask Cindro instead" })).toBeInTheDocument();
   });
 
@@ -133,6 +207,179 @@ describe("search", () => {
   });
 });
 
+describe("search keys and focus", () => {
+  const box = (d: HTMLElement) => within(d).getByRole("searchbox", { name: "Search settings" });
+
+  it("typing / in the search box types it; Ctrl+/ does nothing", async () => {
+    const { c } = core();
+    open("/home?sheet=you", c);
+    const d = await sheet();
+    await within(d).findByRole("region", { name: "You" });
+    expect(fireEvent.keyDown(box(d), { key: "/" })).toBe(true);
+    const you = within(d).getByRole("button", { name: /^You/ });
+    you.focus();
+    expect(fireEvent.keyDown(you, { key: "/", ctrlKey: true })).toBe(true);
+    expect(you).toHaveFocus();
+  });
+
+  it("/ from a row focuses search", async () => {
+    const { c } = core();
+    open("/home?sheet=you", c);
+    const d = await sheet();
+    const you = await within(d).findByRole("region", { name: "You" });
+    const voice = within(you).getByRole("button", { name: /^Voice/ });
+    voice.focus();
+    fireEvent.keyDown(voice, { key: "/" });
+    expect(box(d)).toHaveFocus();
+  });
+
+  it("while searching, the tiles step aside; the hits are counted, ArrowDown reaches them and Enter picks the first", async () => {
+    const { c } = core();
+    const { history } = open("/home?sheet=you", c);
+    const d = await sheet();
+    await within(d).findByRole("region", { name: "You" });
+    box(d).focus();
+    fireEvent.change(box(d), { target: { value: "phone" } });
+    await within(d).findByText("2 settings");
+    expect(within(d).queryByRole("button", { name: /^Connected/ })).toBeNull();
+    fireEvent.keyDown(box(d), { key: "ArrowDown" });
+    const first = within(d).getAllByRole("button", { name: / · / })[0];
+    expect(first).toHaveFocus();
+    box(d).focus();
+    fireEvent.keyDown(box(d), { key: "Enter" });
+    await waitFor(() => { expect(history.location.search).toMatch(/sheet=connected/); });
+  });
+
+  it("Esc in a filled search box clears it; the next Esc closes the sheet and returns focus to the face", async () => {
+    const { c } = core();
+    open("/home?sheet=you", c);
+    const d = await sheet();
+    await within(d).findByRole("region", { name: "You" });
+    box(d).focus();
+    fireEvent.change(box(d), { target: { value: "voi" } });
+    fireEvent.keyDown(box(d), { key: "Escape" });
+    expect(box(d)).toHaveValue("");
+    expect(screen.getByRole("dialog", { name: "Cindro" })).toBeInTheDocument();
+    act(() => { fireEvent.keyDown(box(d), { key: "Escape" }); });
+    await waitFor(() => { expect(screen.queryByRole("dialog", { name: "Cindro" })).toBeNull(); });
+  });
+
+  // M4: a picked hit's focus is used once.
+  it("a later search keeps focus in the search box", async () => {
+    const { c } = core();
+    open("/home?sheet=you", c);
+    const d = await sheet();
+    fireEvent.change(box(d), { target: { value: "voi" } });
+    fireEvent.click(await within(d).findByRole("button", { name: /^Voice · / }));
+    const you = await within(d).findByRole("region", { name: "You" });
+    await waitFor(() => { expect(within(you).getByRole("button", { name: /^Voice/ })).toHaveFocus(); });
+    box(d).focus();
+    fireEvent.change(box(d), { target: { value: "x" } });
+    fireEvent.change(box(d), { target: { value: "" } });
+    await within(d).findByRole("region", { name: "You" });
+    expect(box(d)).toHaveFocus();
+  });
+
+  // M5: the computer row's switch carries its row id.
+  it("the computer hit focuses its switch, inside the sheet", async () => {
+    const { c } = core();
+    open("/home?sheet=you", c);
+    const d = await sheet();
+    fireEvent.change(box(d), { target: { value: "computer" } });
+    fireEvent.click(await within(d).findByRole("button", { name: /^Use of this computer · / }));
+    const safety = await within(d).findByRole("region", { name: "Safety" });
+    await waitFor(() => { expect(within(safety).getByRole("switch", { name: "Let Cindro use this computer" })).toHaveFocus(); });
+  });
+
+  it("a hit in another tile keeps focus inside the sheet all the way", async () => {
+    const { c } = core();
+    open("/home?sheet=you", c);
+    const d = await sheet();
+    fireEvent.change(box(d), { target: { value: "folders" } });
+    fireEvent.click(await within(d).findByRole("button", { name: /^Folders · / }));
+    expect(d.contains(document.activeElement)).toBe(true);
+    const connected = await within(d).findByRole("region", { name: "Connected" });
+    await waitFor(() => { expect(within(connected).getByRole("button", { name: /^Folders/ })).toHaveFocus(); });
+  });
+
+  it("a hit found by a row's words shows the word that matched", async () => {
+    const { c } = core();
+    open("/home?sheet=you", c);
+    const d = await sheet();
+    fireEvent.change(box(d), { target: { value: "gmail" } });
+    const hit = await within(d).findByRole("button", { name: /^Accounts · / });
+    expect(hit.querySelector("mark")?.textContent).toBe("gmail");
+  });
+});
+
+describe("keyboard", () => {
+  it("arrows move between the tiles in their grid; Home and End; Enter picks; modifiers are left alone", async () => {
+    const { c } = core();
+    open("/home?sheet=you", c);
+    const d = await sheet();
+    await within(d).findByRole("region", { name: "You" });
+    const tile = (n: RegExp) => within(d).getByRole("button", { name: n });
+    tile(/^You/).focus();
+    fireEvent.keyDown(tile(/^You/), { key: "ArrowRight" });
+    expect(tile(/^Connected/)).toHaveFocus();
+    expect(tile(/^You/)).toHaveAttribute("aria-current", "true");
+    fireEvent.keyDown(tile(/^Connected/), { key: "ArrowDown" });
+    expect(tile(/^About/)).toHaveFocus();
+    fireEvent.keyDown(tile(/^About/), { key: "Home" });
+    expect(tile(/^You/)).toHaveFocus();
+    fireEvent.keyDown(tile(/^You/), { key: "ArrowLeft" });
+    expect(tile(/^About/)).toHaveFocus();
+    fireEvent.keyDown(tile(/^About/), { key: "End" });
+    expect(tile(/^About/)).toHaveFocus();
+    fireEvent.keyDown(tile(/^About/), { key: "ArrowUp" });
+    expect(tile(/^Connected/)).toHaveFocus();
+    expect(fireEvent.keyDown(tile(/^Connected/), { key: "ArrowRight", altKey: true })).toBe(true);
+    expect(tile(/^Connected/)).toHaveFocus();
+  });
+
+  it("arrows move through a panel's rows", async () => {
+    const { c } = core();
+    open("/home?sheet=you", c);
+    const you = await within(await sheet()).findByRole("region", { name: "You" });
+    const names = within(you).getByRole("button", { name: /^Names/ });
+    names.focus();
+    fireEvent.keyDown(names, { key: "ArrowDown" });
+    expect(within(you).getByRole("button", { name: /^Brain/ })).toHaveFocus();
+    fireEvent.keyDown(within(you).getByRole("button", { name: /^Brain/ }), { key: "ArrowUp" });
+    expect(names).toHaveFocus();
+  });
+
+  it("Tab and Shift+Tab stay inside the sheet, through search, tiles, rows and the switch", async () => {
+    const { c } = core();
+    open("/home?sheet=safety", c);
+    const d = await sheet();
+    const safety = await within(d).findByRole("region", { name: "Safety" });
+    await within(safety).findByRole("switch", { name: "Let Cindro use this computer" });
+    const all = [...d.querySelectorAll<HTMLElement>("button:not([disabled]), input:not([disabled])")];
+    const last = all.at(-1);
+    const first = all[0];
+    last?.focus();
+    fireEvent.keyDown(last as HTMLElement, { key: "Tab" });
+    expect(first).toHaveFocus();
+    fireEvent.keyDown(first as HTMLElement, { key: "Tab", shiftKey: true });
+    expect(last).toHaveFocus();
+    expect(all.some((el) => el.getAttribute("role") === "searchbox" || el.getAttribute("type") === "search")).toBe(true);
+  });
+
+  it("Esc from the empty search box closes the sheet and returns focus to the face", async () => {
+    const { c } = core();
+    open("/home", c);
+    const face = await screen.findByRole("button", { name: "Cindro" });
+    fireEvent.click(face);
+    const d = await sheet();
+    const searchBox = within(d).getByRole("searchbox", { name: "Search settings" });
+    searchBox.focus();
+    act(() => { fireEvent.keyDown(searchBox, { key: "Escape" }); });
+    await waitFor(() => { expect(screen.queryByRole("dialog", { name: "Cindro" })).toBeNull(); });
+    await waitFor(() => { expect(face).toHaveFocus(); });
+  });
+});
+
 describe("Ask Cindro instead", () => {
   it("ends every panel: it closes the sheet and pre-fills Cindro's composer", async () => {
     const { c } = core();
@@ -143,17 +390,44 @@ describe("Ask Cindro instead", () => {
     await waitFor(() => { expect(history.location.pathname).toBe("/team/exec"); });
     await waitFor(() => { expect(screen.queryByRole("dialog", { name: "Cindro" })).toBeNull(); });
     const box = await screen.findByRole("combobox", { name: /Message/ });
-    await waitFor(() => { expect(box).toHaveValue("Help me with Safety: "); });
+    await waitFor(() => { expect(box).toHaveValue("Help me with my Safety settings"); });
   });
 
-  it("a row asks Cindro about itself", async () => {
+  it("a row asks Cindro about itself, in a sentence, with the composer focused", async () => {
     const { c } = core();
     const { history } = open("/home?sheet=you", c);
     const you = await within(await sheet()).findByRole("region", { name: "You" });
     fireEvent.click(within(you).getByRole("button", { name: /^Voice/ }));
     await waitFor(() => { expect(history.location.pathname).toBe("/team/exec"); });
     const box = await screen.findByRole("combobox", { name: /Message/ });
-    await waitFor(() => { expect(box).toHaveValue("Help me with Voice: "); });
+    await waitFor(() => { expect(box).toHaveValue("Help me change your voice"); });
+    await waitFor(() => { expect(box).toHaveFocus(); });
+  });
+
+  // M6: a half-written message stays; the ask goes on a new line.
+  it("keeps what you were writing to Cindro", async () => {
+    const { c } = core();
+    const { history } = open("/team/exec", c);
+    const box = await screen.findByRole("combobox", { name: /Message/ });
+    fireEvent.change(box, { target: { value: "half a thought" } });
+    act(() => { history.push("/team/exec?sheet=safety"); });
+    const safety = await within(await sheet()).findByRole("region", { name: "Safety" });
+    fireEvent.click(within(safety).getByRole("button", { name: "Ask Cindro instead" }));
+    await waitFor(() => { expect(screen.queryByRole("dialog", { name: "Cindro" })).toBeNull(); });
+    const after = await screen.findByRole("combobox", { name: /Message/ });
+    await waitFor(() => { expect(after).toHaveValue("half a thought\nHelp me with my Safety settings"); });
+  });
+
+  it("before Cindro's chat is known, the words wait for it", async () => {
+    const { c } = core();
+    c.handle("bots.standing", () => c.defer());
+    const { history } = open("/home?sheet=you", c);
+    const you = await within(await sheet()).findByRole("region", { name: "You" });
+    fireEvent.click(within(you).getByRole("button", { name: /^Voice/ }));
+    await waitFor(() => { expect(history.location.pathname).toBe("/team/exec"); });
+    act(() => { c.settle("bots.standing", { bot_id: "exec", session_id: "s_exec" }); });
+    const box = await screen.findByRole("combobox", { name: /Message/ });
+    await waitFor(() => { expect(box).toHaveValue("Help me change your voice"); });
   });
 });
 
