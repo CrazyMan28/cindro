@@ -1,5 +1,8 @@
 export type ThemeChoice = "dark" | "light" | "system";
 
+/** This device's copy of the last theme Core gave (PrefsSync writes it, main.tsx reads it first). */
+export const THEME_KEY = "cindro.theme";
+
 const choices: readonly string[] = ["dark", "light", "system"] satisfies ThemeChoice[];
 export const isChoice = (v: unknown): v is ThemeChoice => typeof v === "string" && choices.includes(v);
 

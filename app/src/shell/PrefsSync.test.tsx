@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { App } from "../app";
 import { FakeCore, FakeLink } from "../protocol/link/FakeLink";
 import { memoryStore } from "../protocol/outbox";
-import { THEME_KEY } from "./PrefsSync";
+import { THEME_KEY } from "../design/applyTheme";
 
 type Obj = Record<string, unknown>;
 

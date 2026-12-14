@@ -7,12 +7,9 @@
  * device, so the next launch starts in it before Core answers (main.tsx).
  */
 import { useEffect, useState } from "react";
-import { isChoice, launchTheme } from "../design/applyTheme";
+import { isChoice, launchTheme, THEME_KEY } from "../design/applyTheme";
 import { switchTheme } from "../design/themeSwitch";
 import { usePrefs } from "../services/you";
-
-/** This device's copy of the last theme Core gave (read by main.tsx before the first frame). */
-export const THEME_KEY = "cindro.theme";
 
 export function PrefsSync() {
   const prefs = usePrefs();
