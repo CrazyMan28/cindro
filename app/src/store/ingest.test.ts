@@ -431,3 +431,55 @@ describe("the app store", () => {
     expect(fns.size).toBe(0);
   });
 });
+
+describe("S06: resolved approvals, answered questions and actions", () => {
+  it("a resolved approval leaves the pending slice and is kept as a receipt with its question", () => {
+    const s = run([e(ev.approval_requested, 10_000), e(ev.approval_resolved, 12_000)]);
+    expect(s.approvals).toEqual({});
+    expect(s.resolved.ap_1).toEqual({ approval_id: "ap_1", session_id: "s_exec", question: "Run rm -rf build?", decision: "allow", by: "admin", at: 12_000, seenAt: 10_000 });
+  });
+
+  it("a withdrawal is a cancel by policy, kept as a receipt", () => {
+    const s = run([e(ev.approval_requested), e({ event: "approval.resolved", data: { approval_id: "ap_1", decision: "cancelled", by_device: "policy", session_id: "s_exec" } })]);
+    expect(s.resolved.ap_1).toMatchObject({ decision: "cancelled", by: "policy" });
+  });
+
+  it("an approval resolved before this app saw it is still a receipt (no question known)", () => {
+    const s = run([e(ev.approval_resolved, 12_000)]);
+    expect(s.resolved.ap_1).toMatchObject({ approval_id: "ap_1", session_id: "s_exec", question: "", decision: "allow", seenAt: 12_000 });
+  });
+
+  it("approval.status that says it is over resolves it; pending changes nothing", () => {
+    const s0 = run([e(ev.approval_requested)]);
+    expect(ingest(s0, rpc("approval.status", { approval_id: "ap_1" }, { approval_id: "ap_1", state: "pending" }))).toBe(s0);
+    const s1 = ingest(s0, rpc("approval.status", { approval_id: "ap_1" }, { approval_id: "ap_1", state: "deny" }, 30_000));
+    expect(s1.approvals).toEqual({});
+    expect(s1.resolved.ap_1).toMatchObject({ decision: "deny", by: "", at: 30_000 });
+  });
+
+  it("keeps only the newest receipts", () => {
+    let s = emptyState();
+    for (let i = 0; i < KEEP.resolvedApprovals + 5; i++) {
+      s = ingest(s, e({ event: "approval.resolved", data: { approval_id: `ap_${String(i)}`, decision: "allow", by_device: "admin", session_id: "s" } }, 1_000 + i));
+    }
+    expect(Object.keys(s.resolved)).toHaveLength(KEEP.resolvedApprovals);
+    expect(s.resolved.ap_0).toBeUndefined();
+  });
+
+  it("a question's answer is kept with the resolve, so the card can say what was answered", () => {
+    const s = run([e(ev.question_asked), e(ev.question_resolved, 13_000)]);
+    expect(s.questions).toEqual({});
+    expect(s.answered["q-1"]).toMatchObject({ question_id: "q-1", session_id: "s_exec", question: "Which folder?", reason: "answered", at: 13_000, job_id: "job_1" });
+  });
+
+  it("action.updated keeps managed actions by id, newest wins", () => {
+    const a = { action_id: "act_1", approval_id: "ap_9", session_id: "s_exec", status: "awaiting_approval", label: "Delete old logs", approval_required: true };
+    const s = run([e({ event: "action.updated", data: a }), e({ event: "action.updated", data: { ...a, status: "executing" } }, 11_000)]);
+    expect(s.actions.act_1).toMatchObject({ action_id: "act_1", approval_id: "ap_9", status: "executing", label: "Delete old logs" });
+  });
+
+  it("ignores an action without an id", () => {
+    const s = emptyState();
+    expect(ingest(s, e({ event: "action.updated", data: { status: "queued" } }))).toBe(s);
+  });
+});

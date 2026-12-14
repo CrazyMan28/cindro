@@ -89,8 +89,26 @@ export interface Job extends Obj {
   since: number;
 }
 
+/** PolicyEngine's card on an approval (S06). Its `title` is machine words, never shown. */
+export interface ApprovalCardInfo {
+  title?: string;
+  why?: string;
+  what?: string;
+  target?: string;
+  risk?: string;
+  rule_ids?: string[];
+  safer?: string[];
+  detail?: { kind?: string; text?: string };
+  choices?: string[];
+  bot_id?: string;
+}
+
 export interface Approval extends Obj {
   approval_id: string;
+  kind?: string;
+  card?: ApprovalCardInfo;
+  /** What may be approved: `once`, `task`, `standing`. */
+  challenge?: { scopes?: string[] };
   /** Empty for asks with no chat (security, installs): those belong to the exec bot, as in Core's face. */
   session_id: string;
   question: string;
@@ -109,6 +127,40 @@ export interface Question extends Obj {
   question: string;
   options: string[];
   job_id?: string;
+  /** The job's title, for "From <bot>'s task: <title>". */
+  title?: string;
+  seenAt: number;
+}
+
+/** A resolved approval, kept so its card collapses into a receipt (S06). */
+export interface Resolved {
+  approval_id: string;
+  session_id: string;
+  question: string;
+  decision: string;
+  /** Core's `by_device`: `admin`, `device:<id>`, `policy`, or "" when read from approval.status. */
+  by: string;
+  at: number;
+  seenAt: number;
+}
+
+/** A resolved question, kept so its card says how it ended (S06). */
+export interface Answered {
+  question_id: string;
+  session_id: string;
+  question: string;
+  reason: string;
+  at: number;
+  job_id?: string;
+}
+
+/** A managed action (`action.updated`), for the ghost approval (S06). */
+export interface Action extends Obj {
+  action_id: string;
+  approval_id?: string;
+  session_id: string;
+  status: string;
+  label?: string;
   seenAt: number;
 }
 
@@ -144,10 +196,13 @@ export interface AppState {
   questions: Record<string, Question>;
   calls: Record<string, Call>;
   security: Record<string, SecurityChange>;
+  resolved: Record<string, Resolved>;
+  answered: Record<string, Answered>;
+  actions: Record<string, Action>;
 }
 
 /** How many ended records each slice keeps; the oldest go first. Live ones are never dropped. */
-export const KEEP = { endedCalls: 20, endedJobs: 50, settledSecurity: 20 } as const;
+export const KEEP = { endedCalls: 20, endedJobs: 50, settledSecurity: 20, resolvedApprovals: 50 } as const;
 
 export type Input =
   | { type: "event"; event: CoreEvent; at: number }
@@ -161,6 +216,9 @@ export const emptyState = (): AppState => ({
   questions: {},
   calls: {},
   security: {},
+  resolved: {},
+  answered: {},
+  actions: {},
 });
 
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);

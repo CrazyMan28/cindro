@@ -5,3 +5,4 @@ import "./home";
 import "./bots";
 import "./chat";
 import "./composer";
+import "./approvals";

@@ -1,0 +1,64 @@
+/**
+ * Approvals, the recovery PIN and questions (S06). Shapes as a live jarvisd answers them
+ * (ControlServer approval.respond/status/cancel, recovery_pin.status/set, question.answer).
+ * `approval.respond` answers `{}`; the card changes only on `approval.resolved`. No request_id:
+ * Core answers a repeat with `stale`, and the app then reads `approval.status`.
+ */
+import { z } from "zod";
+import { defineMethod } from "../registry";
+
+/** The app's own limits (Core took an 8001-character note; the question tool caps answers). */
+export const NOTE_MAX = 0;
+export const ANSWER_MAX = 0;
+/** Core's `recovery_pin.set` and `approval.respond` take 6 to 12 digits. */
+export const PIN_PATTERN = /$^/;
+
+export const approvalRespond = defineMethod(
+  "approval.respond",
+  z
+    .object({
+      session_id: z.string(),
+      approval_id: z.string(),
+      decision: z.enum(["allow", "deny"]),
+      scope: z.string().optional(),
+      note: z.string().optional(),
+      recovery_pin: z.string().optional(),
+    })
+    .loose(),
+  z.object({}).loose(),
+);
+export const approvalStatus = defineMethod(
+  "approval.status",
+  z.object({ approval_id: z.string() }).loose(),
+  z.object({ approval_id: z.string(), state: z.string() }).loose(),
+);
+export const approvalCancel = defineMethod("approval.cancel", z.object({ approval_id: z.string() }).loose(), z.object({}).loose());
+export const recoveryPinStatus = defineMethod(
+  "recovery_pin.status",
+  z.object({}).loose(),
+  z
+    .object({
+      set: z.boolean(),
+      locked_until: z.number().default(0),
+      usable: z.boolean().default(true),
+      approval_phones: z.array(z.string()).default([]),
+    })
+    .loose(),
+);
+export const recoveryPinSet = defineMethod("recovery_pin.set", z.object({ pin: z.string() }).loose(), z.object({}).loose());
+export const questionAnswer = defineMethod(
+  "question.answer",
+  z.object({ question_id: z.string(), answer: z.string() }).loose(),
+  z.object({ answered: z.boolean(), question_id: z.string().optional() }).loose(),
+);
+
+declare module "../registry" {
+  interface Methods {
+    "approval.respond": typeof approvalRespond;
+    "approval.status": typeof approvalStatus;
+    "approval.cancel": typeof approvalCancel;
+    "recovery_pin.status": typeof recoveryPinStatus;
+    "recovery_pin.set": typeof recoveryPinSet;
+    "question.answer": typeof questionAnswer;
+  }
+}
