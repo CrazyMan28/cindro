@@ -666,6 +666,14 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Tests first: the fan-out over `session.search`, `memory.search`, `skills.list`, `task.list`, `notes.list`, manifest pages and settings rows; the honest coverage line; keyboard navigation; `?` shortcut list.
 - Live test: e2e `@live`: seed a chat and a memory → both found.
 - DoD: results appear within 150 ms for local sources, with remote groups streaming in.
+- Build notes (2026-12-14, from a live jarvisd probe):
+  - Shapes: `session.search {q (required, else bad_request), limit?}` → `{hits[{session_id, session_title, seq, ts, score, ev{kind, role, text}}]}` (substring match); `memory.search {q, limit?}` → `{memories[{id, text, kind, owner, pinned, score, ...}]}`; `session.list` → `{sessions[{id, title, standing_bot_id, ...}]}`; `skills.list`, `task.list`, `notes.list`, `ui.manifest.get` (also `pages[{id, title, kind, config, order}]`, `settings_sections`) as already declared.
+  - The input is a combobox over one listbox of groups, in this order: Chats, Bots, Memories, Skills, Tasks, Notes, Pages, Commands, Settings, then "Ask Cindro" (always last; sends the words to Cindro's chat and opens it). Arrow keys move the active row (`aria-activedescendant`, wraps), Enter picks it, Esc closes (F09).
+  - Local now: bots (`bots.list`), session titles (`session.list`), skills, tasks, notes, app pages (Home, Team, Inbox and its segments), manifest pages and commands, and the Cindro sheet's tiles (You, Connected, Safety, About, matched on their hints) are filtered in memory from cached reads, so they show on the first keystroke. Remote: `session.search` and `memory.search` run after a short pause (`timing.searchWait`) and their groups stream in; a source that fails drops out of the coverage line ("Couldn't search memories").
+  - Coverage line: "Searching chats, memories, skills, tasks and notes" plus "Not searched yet: inbox and files" (the `search.*` Core gap).
+  - Picks: a chat opens `/team/<standing bot or exec>/s/<id>`; a bot opens `/team/<id>`; a memory, task or note opens its bot's panel (`?panel=`); a skill or a session command puts `/<name> ` in Cindro's composer; a navigate command or app page goes there; a settings tile opens `?sheet=<tile>`; a manifest page (rendered later by L08) asks Cindro to show it.
+  - `?` as the whole query shows the DESIGN §3.5 keys table instead of results.
+  - Under two characters only local groups show; nothing remote is called.
 
 **S11 Onboarding (Stage mode) and setup cards**
 - Features: A.onboarding, P.first-chat-setup, P.setup-card-kinds, P.pick-brain-signin, P.secure-key-cards, P.connector-cards (cards), A.models-signin (sign-in), A.vault-browser-profiles (secure card), A.connectors (cards), N.google-oauth-loopback (UI).
