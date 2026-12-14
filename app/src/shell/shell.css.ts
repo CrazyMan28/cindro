@@ -53,6 +53,9 @@ export const column = styleVariants({
       // The page's last row (Team's Hire a bot) can always scroll clear of the floating bars, and
       // a focused row is never left under them.
       [at("compact")]: { paddingBottom: floatClearance, scrollPaddingBottom: floatClearance },
+      // The chat scrolls its own thread and keeps that room under its last row itself (S04
+      // chat.css endSpace), so the column adds none there: the thread runs to the screen's foot.
+      [`${app}[data-size='compact'][data-screen='bot'] &`]: { paddingBottom: 0, scrollPaddingBottom: 0 },
       // Scrolled content slides under the top bar through a short fade (S02 UI 22).
       "&[data-scrolled='true']": {
         maskImage: `linear-gradient(to bottom, transparent, black ${vars.space.s5})`,
