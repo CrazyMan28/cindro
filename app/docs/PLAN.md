@@ -605,7 +605,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
     - Each change sends `proactive.changed {what}`. Items are the user's only; agents get `forbidden`.
   - Reviews:
     - `review.list {state?}` (default pending) → `{proposals[{id, kind (memory|skill|calendar), by, session_id, payload, state, created}]}`.
-    - `review.approve|reject {id}`. Approving applies exactly what was proposed, as the bot; a proposal not pending is `not_found` "no pending proposal". Core sends no review event, so the list is read again on `proactive.changed` and on open.
+    - `review.approve|reject {id}`. Approving applies exactly what was proposed, as the bot; a proposal not pending is `not_found` "no pending proposal". Core sends no review event, so the list is read again on `proactive.changed`, on open, after an answer, and every 30 s while shown.
   - Bot messages:
     - `inbox.list {}` is what bots sent the user → `{messages[{id, from, to_agent, kind, body, state, thread, created, wake, sender_name, conversation_bot_id}]}`. `inbox.list {agent}` is a bot's own inbox.
     - `inbox.thread {thread}` → `{messages}`. `inbox.send {to, body, thread?, kind?}` → `{id, thread, wake}`; `body` is required, and `to` is a bot id or "user".
@@ -613,8 +613,8 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
     - Events: `inbox.message` (the row) and `inbox.delivered`.
   - Calls: `phone.calls.list` → `{bots, live, recent, reachable}`. `recent` is empty with no phone server.
 - **Design:**
-  - **Layout:** a segmented control (Needs you · Updates · Messages & calls), a filter row of chips, and the list. Each row has a face, a source line ("Forge · Approval", "Cindro · Brief"), a title, a time and an amber dot while it is new. Rows ease in with the stagger. A row that is acted on leaves at once and comes back with Core's words if Core refuses.
-  - **Needs you:** filter by bot. An approval row opens its sheet (`?approval=`). A question row goes to its bot's chat.
+  - **Layout:** a segmented control (Needs you · Updates · Messages & calls), a filter row of chips, and the list. Each row has a face, a source line ("Forge · Needs your OK", "Cindro · Brief"), a title, a time and an amber dot while it is new. Rows ease in with the stagger. A row that is acted on leaves at once and comes back with Core's words if Core refuses.
+  - **Needs you:** filter by bot. An approval row opens its card in place (S06's card, the same one the chat shows). A question row goes to its bot's chat, on its card.
   - **Updates:** filters Briefs · Alerts · Reviews.
     - A notification row expands in place to its body and acks it (`notify.ack`).
     - A proactive item has the chips Later · Done · Not important · Always tell me · Mute sender (`proactive.items.act`). Later, Done, Not important and Mute sender take the row away; Always tell me keeps it and says so.
@@ -628,36 +628,34 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
   - **Not in S09, with owners:**
     - L06 (Calls), with F13's AgentPhone client, which is not on this branch: the agent-phone message threads (priority badges, reply buttons, missed-call fallback cards, receipt cards), Red alert with its confirm sheet, and group chat and conference starters. FEATURES M.phone-inbox-messages and M.war-room-conference list L06.
     - A07: the Android share target into Captures.
-- **Outcome (2026-12-14):**
-  - **Built:** `src/screens/inbox/{InboxPage,NeedsYou,Updates,Messages,Row,Filters}.tsx` and `inbox.css.ts`, `src/services/inbox.ts`, and `methods/inbox.ts` (the 12 methods). Query roots are `notify`, `review` and `inbox` (saved), with `["proactive","items"]` and `["phone","calls"]` under existing roots. Invalidation adds `notify.event`, `inbox.message`, `inbox.delivered` and `phone.call.changed`. `?row=` is a new search param, and `InboxPage` replaces the F09 frame (router imports it from the screen).
-  - **Needs you:** live approvals and questions from the store, newest first. The bot filter appears once two or more bots wait. The source line reads "<Bot> · Needs your OK" rather than "· Approval", because the glossary lint (DESIGN §9) forbids "approval" in copy.
-  - **Updates:** notifications that are sent or acked (a queued brief is hidden until it is due), items in state `told` or `new`, and pending reviews. Alerts holds proactive items as well as alert, reminder and other notification kinds; Briefs holds brief, recap, digest and prep kinds.
-    - Chips act at once and roll back with Core's words. Always tell me, Mute sender and Later confirm with a toast. An item with no sender has no sender chips, and Dismiss is not offered.
-    - A row acted on leaves the list, but the "Nothing new" empty state only follows Core's own lists, so the last row acted on leaves an empty list behind until Core reads again.
-    - Reviews are read again every 30 s while shown, because Core sends no event for them.
-  - **Messages & calls:**
-    - **Messages:** one row per thread, newest message first. Opening a thread acks its unread messages (from `inbox.list`, not the thread) and shows it once `inbox.thread` answers. Reply sends `inbox.send {to, body, thread}` and shows the reply at once.
-    - **Calls:** recent calls open in place to their transcript. With no phone server (`reachable:false`), Calls offers "Set up phone calls", which opens `?sheet=connected`.
-    - **Captures:**
-      - Kept in localStorage (`cindro.captures.v1`, names and where each went, 50 at most). The bytes are kept in memory for this run only, so Send again and Send to… show only while they are there.
-      - What can be sent: an image (up to 16 MiB, scaled by `prepareImage`) goes as an image; a text file up to 64 KiB goes inline. Anything else gets "too big to send from here".
-      - Waiting or Sent follows the outbox. Files can be dropped on the Captures box or added with the file picker.
-  - **Deep link:** a row whose key matches `?row=` (`notify:<id>`, `item:<id>`, `review:<id>`, `approval:<id>`, `question:<id>`, `thread:<id>`, `call:<id>`, `capture:<id>`) is scrolled into view and pulses twice (amber ring, `duration.big`).
-  - **A list Core can't give counts as empty** (an older Core without `notify.list`), so the segment still ends in its empty state and next step.
-  - **Test changes after the red commit:** the plan's "phases end red/green with no test edits" was not met here.
-    - The flow test's `open()` now awaits the app shell (it queried `main` before the app mounted).
-    - The thread fixture uses `slice` for strict indexing.
-    - "Forge · Approval" became "Forge · Needs your OK" (DESIGN §9).
-    - The live bot-message tests were rewritten: Core refuses the engine token speaking for a bot, a talker has conversation tools only, and a mock worker has no tools (`inbox_send` → "unknown tool"). No harness path today lets a bot message the user.
-    - The contract now drives a user→bot thread (send, reply in thread, `inbox.thread`, the bot's mailbox, `inbox.ack`, empty body → `bad_request`).
-    - The e2e now covers the alert → ack path plus Calls → setup and a capture offered to Forge.
-    - Bot→user threads are covered by the component tests only.
+- **Outcome (2026-12-14, after the code, plan and UI reviews):**
+  - **Built:** `src/screens/inbox/{InboxPage,NeedsYou,Updates,Messages,Row,Filters}.tsx` and `inbox.css.ts`, `src/services/inbox.ts`, `src/services/listKeys.ts`, and `methods/inbox.ts` (13 methods, with `inbox.threads`). `?row=` is a search param; `InboxPage` replaces the F09 frame.
+  - **Nothing from the Inbox is saved.** The `calls`, `items`, `notify`, `review` and `inbox` roots are never persisted (email snippets, call transcripts and bot messages stay off disk), and the whole save is capped at 1,000,000 characters, dropping the biggest roots first, so an overflow can't freeze every other root. Captures keep names and where they went, never bytes.
+  - **Protocol:** `phone.calls.list` rows are Core's shape (`call_id`, `peer_label`, `outcome`, transcript lines as "Bot: …"/"Caller: …" strings). `proactive.items.act`, `inbox.send`, `review.approve` and `review.reject` carry a `request_id`, so a retry is answered from Core's cache. `proactive.changed` reads items and reviews again.
+  - **Every list says its error** with Core's words and Try again (only `unknown_method`, an older Core, counts as empty), shows content-shaped outlines while loading, and ends in an empty state with one next step, also when a filter matches nothing.
+  - **Needs you:** approvals and questions from the store, ordered and timed by Core's `created_at`; the bot filter. An approval opens its card in place; a question goes to its chat (side chats too), where its card rings. Waiting bots wear the glow behind their face; only the newest breathes. The empty state counts what was handled today, and **See what was handled** opens Updates, which lists today's handled asks (with a Handled filter).
+  - **Updates:** a notification about a review or a listed item is that row, shown once; only `told` items; urgent alerts read in the needs-you colour; a title that is just the bot's name gives way to the body. Source lines are plain words ("Cindro · Email · Dana"). Done and Later are in view, the rest under More. Chips and review answers wait out a 6 s Undo before Core hears them; a refusal brings the row back with a nudge, Core's words and Try again. A calendar Approve is never optimistic: Core may turn it into an approval, which then opens in Needs you. Acking marks the row read in the cache. Times tick each minute.
+  - **Messages & calls:** the user's mailbox threads plus the team's own threads (`inbox.threads` per standing bot, read-only "Forge → Cindro"). A reply goes to who wrote, and only to a bot; each bubble says who wrote when it isn't the row's bot; replies are matched by Core's id. Call transcripts say who said each line. Captures: "Didn't send" with Core's words, Retry and Discard; their own words for a type they can't send; Archive with Undo; shown under All; how they came in (dropped, picked); the chat's job state once sent; a file dropped anywhere on the Inbox becomes one.
+  - **Deep link (#10):** `cindro://notify/<id>` and `cindro://inbox/<segment>` map to the Inbox (`mapDeepLink`). The row the URL names scrolls into view (`auto` under reduced motion), rings twice with the shared amber ring (`pulseRing`, 2 × `duration.pulse`) once the scroll has settled, or holds a still ring under reduced motion, and then leaves the URL, so it rings once. On compact the page and rows keep clear of the ask bar, the Now pill and its gradient.
+  - **Motion and input:** rows leave with a fade while the rest glide up (`layout="position"`, AnimatePresence), opened content unfolds, new bubbles land, the chevron turns, the segment pill glides (`layoutId`). The whole card is the open target, with a hover lift and a press squeeze. Arrow keys, Home and End move through each list, which is one Tab stop. On touch every control is 48 px, and an item card swipes right for Done and left for Later. Toasts stack two at most. The Now pill says "N waiting on you" instead of "0 tasks running".
+  - **Tried and dropped:** hiding an item's chips until hover (UI M5) left an empty band under every item in the baselines and hid what the card can do; they stay in view as two quiet chips and More.
+  - **Tests:** the flow test, schema-bound method tests, persist and invalidation cases, `deepLinks.test.ts`, the contract (a classic bot on the mock brain messages the exec; `inbox.threads`, `inbox.thread` and `inbox.ack` read it through the app's schemas), `@live` e2e (alert → ack; a capture reaching Forge's chat; the bot↔bot thread live in Messages; the notification link ringing its row clear of the ask bar at 1280 and 390; whole-card open, the exit fade measured in the browser, 48 px touch targets) and `inbox.visual.spec.ts` (every segment and Captures, dark and light, compact and expanded, over a fake Core answered inside the page).
+  - **Test changes after a red commit, and why:**
+    - Exact `seen` expectations gained `request_id` once the four writes were marked mutating (Core's idempotency, code review m10).
+    - Queries on a list whose last row leaves moved from the old list to `main`, since the empty state replaces it; thread tests wait for the text (`findByText`) because the thread now renders a busy outline while it loads.
+    - Chip and review tests advance fake timers past the 6 s Undo (BRIEF §4) and open More for the rarer chips (BRIEF §2.4).
+    - "An approval opens its sheet" became "an approval opens in place" (UI B1: the sheet never opened from the Inbox).
+    - Capture tests scope their clicks to their own row, because captures outlive a test in module and localStorage state.
+    - The old deep-link test was strengthened (the scrolled element is the row; other rows don't ring).
+    - After a filter or an act, "gone" is awaited rather than checked in the same frame, because rows now leave through their exit.
+    - In this pass's own red tests: the exit test checks the leaving row is inert and goes a frame later (happy-dom can't finish a motion animation; the fade is measured in the live e2e), and the minute-tick test accepts 2 or 3 min because the clock ticks on the wall clock's minute.
   - **Not done, with owners:**
-    - L06: the agent-phone threads, missed-call cards, Red alert and conference starters.
-    - A07: the share target.
-    - A bot→user message live test, once the harness can run a worker with team tools (F07 harness).
-    - Captures of other file types (no Core attachment store; FEATURES Core gap).
-    - Rows animate in with the stagger but leave without motion (S09 polish pass).
+    - **Core gap, bots can't message the user:** native `inbox_send` takes only teammate ids and has no escalation kind, so the user's mailbox stays empty in practice (FEATURES Core gaps). Until Core adds it, Messages shows the team's threads.
+    - **Core gap, other file types in Captures:** no attachment store (FEATURES Core gaps); Android `file.push`/`file.get` and the share target are A07.
+    - L06: the agent-phone threads (priority badges, reply buttons, missed-call fallback, receipt cards), Red alert and conference starters (now in L06's Features, Files and Tests first).
+    - A03 (Android) and N01/N02 (desktop): their notification taps open `cindro://notify/<id>`; the mapping and the ring are built here.
+    - P05: Proxmox questions and folder conflicts in Needs you (DESIGN §2).
+    - The NowPill wording lives in S07's `NowPill.tsx`; S09 changed only the "nothing running, asks waiting" case.
 
 **S10 Ask (was Lens)**
 - Features: P.global-search, M.slash-palette-quick-switcher (Ctrl K), M.manifest-custom-pages (listing).
@@ -800,10 +798,10 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - DoD: all audio paths have typed equivalents.
 
 **L06 Calls**
-- Features: A.phone-calls (UI), C.phone-calls (UI), P.phone-calls, M.agent-phone-inapp-calls (UI), M.call-screening-live (UI), M.war-room-conference.
-- Files: `src/screens/call/{CallScreen,CallPill,ScreeningCard,Conference}.tsx`.
+- Features: A.phone-calls (UI), C.phone-calls (UI), P.phone-calls, M.agent-phone-inapp-calls (UI), M.call-screening-live (UI), M.war-room-conference, M.phone-inbox-messages (UI, Inbox › Messages & calls; from S09).
+- Files: `src/screens/call/{CallScreen,CallPill,ScreeningCard,Conference}.tsx`, `src/screens/inbox/*` (the agent-phone threads in Messages & calls).
 - Deps: F13 S09.
-- Tests first: call state labels; push to talk; transcript and live log; incoming accept/reject; screening take over/end; conference roster; the "On a call" ActivityLine rung; Call me with approval and quiet-hours copy.
+- Tests first: call state labels; push to talk; transcript and live log; incoming accept/reject; screening take over/end; conference roster; the "On a call" ActivityLine rung; Call me with approval and quiet-hours copy; agent-phone threads in the Inbox with priority badges (low/normal/urgent/critical), reply buttons, the missed-call fallback card (approve / deny / call again / mute 30 min) and receipt cards; the Red alert confirm sheet ("This will: wake every bot into a shared war room").
 - Live test: against a local agent-phone server on the self-hosted runner: dial ext 100 ↔ a test agent; screening events via a fake caller.
 - DoD: the desktop call pill window shares the link.
 
@@ -828,14 +826,14 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 **N01 Linux shell integration**
 - Features: N.window-modes-linux, N.single-instance-linux (full), N.desktop-notifications (Linux), N.reduced-motion (Linux), N.autostart-and-launcher (Linux), N.global-hotkey (Sway/KDE compatibility), N.scheduled-reminders (Linux).
 - Files: `src-tauri/src/desktop/{layer_shell.rs,window_modes.rs,notify.rs,reduced_motion.rs,autostart.rs}`.
-- Tests first: the window-mode state machine (toggle table); reduced-motion parsers (kdeglobals, gsettings output); notify-send argv construction (no shell); XDG autostart file content; reminders: a `notify.event` reminder passes F08's `ReminderDedupe` (128 ids per server fingerprint, persisted), shows one notification, then sends `notify.ack{id}`, and a repeated id shows nothing.
+- Tests first: the window-mode state machine (toggle table); reduced-motion parsers (kdeglobals, gsettings output); notify-send argv construction (no shell); XDG autostart file content; reminders: a `notify.event` reminder passes F08's `ReminderDedupe` (128 ids per server fingerprint, persisted), shows one notification, then sends `notify.ack{id}`, and a repeated id shows nothing; clicking a notification opens `cindro://notify/<id>` (S09 maps it to its Updates row, which rings).
 - Live test: on a wlroots compositor (Sway headless in CI), the Dock creates a layer surface with exclusive zone 540 (checked via `swaymsg -t get_tree`); `--toggle` cycles hidden → docked → hidden; a notification is delivered to a test notification daemon.
 - DoD: X11 or non-wlroots falls back to a normal right-edge window, with a test for the fallback.
 
 **N02 Windows shell integration**
 - Features: N.window-modes-windows, N.single-instance-windows (full), N.global-hotkey (Windows), N.tray-icon, N.desktop-notifications (Windows), N.reduced-motion (Windows), N.autostart-and-launcher (Windows), N.scheduled-reminders (balloons).
 - Files: `src-tauri/src/desktop/{hotkey.rs,tray.rs,notify.rs (win),window_modes.rs (win),autostart.rs (win)}`.
-- Tests first: combo parsing and validation (a bare key is refused); the placement persistence debounce; pipe command table; AUMID set at start; tray click mapping; reminders: a `notify.event` reminder passes F08's `ReminderDedupe`, shows one balloon, then sends `notify.ack{id}`, and a repeated id shows nothing.
+- Tests first: combo parsing and validation (a bare key is refused); the placement persistence debounce; pipe command table; AUMID set at start; tray click mapping; reminders: a `notify.event` reminder passes F08's `ReminderDedupe`, shows one balloon, then sends `notify.ack{id}`, and a repeated id shows nothing; clicking it opens `cindro://notify/<id>` (S09).
 - Live test: Windows runner: Win+Space opens Summon (or the fallback when taken); a second launch presents; the toast shows under "Cindro"; the tray tooltip equals `selectActivity`.
 - DoD: `jarvis-launch.vbs` works unchanged (`--present-if-running` exits 1 when not running).
 
@@ -912,7 +910,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Features: C.bg-connection-service, C.fcm-push, C.routed-notifications, C.lockscreen-approval (notification), C.deep-links, C.emergency-stop (Stop all), P.notifications.
 - Files: `plugins/tauri-plugin-cindro-{service,push}/*`.
 - Deps: A01.
-- Tests first: channel set; routing by `kind`; seen-set dedupe across live, FCM and replay; Later / Not important receivers; Stop all → `estop.trigger`; deep-link extras and referrer check; the ongoing notification text from `selectActivity`.
+- Tests first: channel set; routing by `kind`; seen-set dedupe across live, FCM and replay; Later / Not important receivers; Stop all → `estop.trigger`; deep-link extras and referrer check (a notification tap opens `cindro://notify/<id>`, which S09 maps to its Updates row); the ongoing notification text from `selectActivity`.
 - Live test: emulator: background the app → jarvisd `notify.send` → notification posted → tap → the right chat. An approval while locked → full-screen heads-up → Deny from the shade.
 - DoD: works with the FCM backend absent (logging stub), through the foreground service.
 
