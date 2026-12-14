@@ -2,10 +2,37 @@
 import { style } from "@vanilla-extract/css";
 import { vars } from "../../../design/theme.css";
 
-/** A vertical radio group: each step a row with a rung that fills up to the chosen one. */
-export const steps = style({ display: "flex", flexDirection: "column", gap: vars.space.s1, margin: 0, padding: 0, minWidth: 0 });
+/** The rung: bigger than a dot so it reads as a step, its edge 3:1 against the card. */
+const rungSize = `calc(${vars.size.dot} * 1.75)`;
+
+/**
+ * A vertical radio group on a rail: each step a row with a rung, filled up to the chosen one. The
+ * rail runs through the rungs' centres from the first to the last.
+ */
+export const steps = style({
+  position: "relative",
+  display: "flex",
+  flexDirection: "column",
+  gap: vars.space.s1,
+  margin: 0,
+  padding: 0,
+  minWidth: 0,
+  selectors: {
+    "&::before": {
+      content: "''",
+      position: "absolute",
+      insetInlineStart: `calc(${vars.space.s3} + ${vars.size.hairline} + (${rungSize} - ${vars.size.focus}) / 2)`,
+      top: `calc(${vars.size.control} / 2)`,
+      bottom: `calc(${vars.size.control} / 2)`,
+      width: vars.size.focus,
+      background: vars.color.line2,
+      pointerEvents: "none",
+    },
+  },
+});
 
 export const step = style({
+  position: "relative",
   display: "grid",
   gridTemplateColumns: "auto minmax(0, 1fr)",
   alignItems: "center",
@@ -15,27 +42,37 @@ export const step = style({
   borderRadius: vars.radius.r3,
   border: `${vars.size.hairline} solid transparent`,
   background: "transparent",
-  color: vars.color.mut,
+  color: vars.color.text,
   fontFamily: vars.type.small.family,
   fontSize: vars.type.small.size,
+  lineHeight: vars.type.small.line,
   textAlign: "left",
   cursor: "pointer",
   transition: `background-color ${vars.duration.tap} ${vars.curve.out}, color ${vars.duration.tap} ${vars.curve.out}`,
   selectors: {
     "&:hover": { color: vars.color.fg, background: vars.color.s2 },
-    "&[aria-checked='true']": { color: vars.color.fg, background: vars.color.s1, borderColor: vars.color.line, boxShadow: vars.elevation.e1.shadow },
+    "&[aria-checked='true']": {
+      color: vars.color.fg,
+      background: vars.color.s1,
+      borderColor: vars.color.line,
+      boxShadow: vars.elevation.e1.shadow,
+      fontSize: vars.type.body.size,
+      lineHeight: vars.type.body.line,
+      fontWeight: vars.weight.medium,
+    },
     "&:focus-visible": { outline: `${vars.size.focus} solid ${vars.color.focus}`, outlineOffset: vars.size.focusGap },
   },
 });
 
-/** The rung: hollow below the choice, filled at and above it. */
+/** The rung: hollow below the choice (over the rail), filled at and above it. */
 export const rung = style({
-  width: vars.size.dot,
-  height: vars.size.dot,
+  boxSizing: "border-box",
+  width: rungSize,
+  height: rungSize,
   borderRadius: vars.radius.pill,
-  border: `${vars.size.hairline} solid ${vars.color.line2}`,
-  background: "transparent",
-  transition: `background-color ${vars.duration.tap} ${vars.curve.out}`,
+  border: `${vars.size.focus} solid ${vars.color.controlLine}`,
+  background: vars.color.s1,
+  transition: `background-color ${vars.duration.card} ${vars.curve.soft}, border-color ${vars.duration.card} ${vars.curve.soft}`,
   selectors: { "&[data-on='true']": { background: vars.color.fg, borderColor: vars.color.fg } },
 });
 
@@ -49,7 +86,24 @@ export const example = style({
   lineHeight: vars.type.small.line,
 });
 
-/** Progress and waiting words: quiet, never an alarm colour. */
+/** A change waiting for your OK: a terra pill that says where to give it (never an alarm colour). */
+export const waitingPill = style({
+  display: "flex",
+  flexWrap: "wrap",
+  alignItems: "baseline",
+  columnGap: vars.space.s2,
+  margin: 0,
+  padding: `${vars.space.s1} ${vars.space.s3}`,
+  borderRadius: vars.radius.r3,
+  background: vars.color.terraDim,
+  color: vars.color.terraText,
+  fontSize: vars.type.small.size,
+  lineHeight: vars.type.small.line,
+  fontWeight: vars.weight.medium,
+});
+export const waitingWhere = style({ fontWeight: vars.weight.regular });
+
+/** Progress words: quiet, never an alarm colour. */
 export const progress = style({ margin: 0, color: vars.color.mut, fontSize: vars.type.small.size, lineHeight: vars.type.small.line });
 
 export const severity = style({
@@ -210,3 +264,8 @@ export const stripItem = style({
 
 /** More: the rarer sections, folded under one quiet button. */
 export const more = style({ display: "flex", flexDirection: "column", alignItems: "stretch", gap: vars.space.s4, minWidth: 0 });
+
+/** An Off switch row: the face, the words, the button; a row that is off turns red-dim. */
+export const switchItem = style({ selectors: { "&[data-off='true']": { background: vars.color.redDim, borderColor: "transparent" } } });
+export const switchHead = style({ display: "grid", gridTemplateColumns: "auto minmax(0, 1fr) auto", alignItems: "center", gap: vars.space.s3 });
+export const offChip = style([refused, { marginInlineStart: vars.space.s2 }]);

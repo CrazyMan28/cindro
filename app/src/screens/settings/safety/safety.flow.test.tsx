@@ -375,11 +375,13 @@ describe("Off switches", () => {
     const { panel } = await openSafety(c);
     const r = await open(panel, "Off switches");
     const list = await within(r).findByRole("list", { name: "Off switches" });
-    const [cindro, scout] = within(list).getAllByRole("listitem") as HTMLElement[];
-    expect(within(cindro as HTMLElement).getByRole("img", { name: /^Cindro/ })).toBeInTheDocument();
-    expect(within(scout as HTMLElement).getByRole("img", { name: /^Scout, Paused/ })).toBeInTheDocument();
+    const items = within(list).getAllByRole("listitem");
+    const cindro = items[0] as HTMLElement;
+    const scout = items[1] as HTMLElement;
+    expect(within(cindro).getByRole("img", { name: /^Cindro/ })).toBeInTheDocument();
+    expect(within(scout).getByRole("img", { name: /^Scout, Paused/ })).toBeInTheDocument();
     expect(scout).toHaveAttribute("data-off", "true");
-    expect(within(scout as HTMLElement).getByText("Off")).toBeInTheDocument();
+    expect(within(scout).getByText("Off")).toBeInTheDocument();
   });
 
   it("a device switch uses the device scope", async () => {

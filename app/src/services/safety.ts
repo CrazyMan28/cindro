@@ -93,6 +93,23 @@ export interface Teammate {
   always: boolean;
 }
 
+/** Each bot's face (body and colour, as its page draws it), by id, for rows that show it. */
+export interface BotLook {
+  body: string;
+  colour: string;
+}
+export function useBotLooks(): Record<string, BotLook> {
+  const bots = useCoreQuery(qk.bots(), (l) => l.call("bots.list", {})).data;
+  const looks: Record<string, BotLook> = {};
+  for (const b of (bots?.bots ?? []) as Obj[]) {
+    const id = (b.identity ?? {}) as Obj;
+    const face = (b.face ?? {}) as Obj;
+    const text = (v: unknown) => (typeof v === "string" ? v : "");
+    looks[text(b.id)] = { body: text(id.body) || text(face.body) || "blob", colour: text(id.colour) || text(face.colour) };
+  }
+  return looks;
+}
+
 /** Who `botId` may hand work to, and a way to change it (`team.links.*`, held like any change). */
 export function useTeammates(botId: string): { mates: Teammate[] | undefined; change: Change<"team.links.set"> } {
   const bots = useCoreQuery(qk.bots(), (l) => l.call("bots.list", {})).data;

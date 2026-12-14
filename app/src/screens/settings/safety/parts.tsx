@@ -176,20 +176,43 @@ export function Chips<T extends string>({ label, chips, value, onChange, disable
   );
 }
 
-const QUIET: ReadonlySet<Outcome["kind"]> = new Set(["saving", "waiting"]);
+/** A new line lands where it is; with reduced motion it only fades in. */
+const LANDS = { opacity: 0, y: tokens.space.s1 };
+const FADES = { opacity: 0 };
+const LANDED = { opacity: 1, y: 0 };
 
-/** How the last change went; Ask again after a withdrawn or expired ask. */
+/**
+ * How the last change went; Ask again after a withdrawn or expired ask. A change waiting for your
+ * OK is a terra pill that says where to give it; each new outcome lands in place of the last.
+ */
 export function Said({ outcome, onAgain, savedWords }: { outcome: Outcome; onAgain: () => void; savedWords?: string | undefined }) {
   const words = outcome.kind === "saved" && savedWords ? savedWords : outcomeWords(outcome);
   if (!words) return null;
+  const reduced = prefersReducedMotion();
   let cls = c.error;
-  if (QUIET.has(outcome.kind)) cls = s.progress;
+  if (outcome.kind === "waiting") cls = s.waitingPill;
+  else if (outcome.kind === "saving") cls = s.progress;
   else if (outcome.kind === "saved") cls = c.good;
   return (
     <div className={c.buttons}>
-      <p className={cls} role="status">
-        {words}
-      </p>
+      <m.p
+        key={outcome.kind}
+        className={cls}
+        role="status"
+        data-kind={outcome.kind}
+        initial={reduced ? FADES : LANDS}
+        animate={LANDED}
+        transition={reduced ? motion.fade : motion.land}
+      >
+        {outcome.kind === "waiting" ? (
+          <>
+            <span>{words}</span>
+            <span className={s.waitingWhere}>{copy.waitingWhere}</span>
+          </>
+        ) : (
+          words
+        )}
+      </m.p>
       {(outcome.kind === "withdrawn" || outcome.kind === "ranOut") && (
         <button type="button" className={c.small} onClick={onAgain}>
           {copy.askAgain}

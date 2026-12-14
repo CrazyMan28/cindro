@@ -1493,6 +1493,8 @@ export const safety = {
   saving: "Saving…",
   saved: "Saved",
   waiting: "Waiting for your OK",
+  /** Where a held change is OK'd, said beside the wait. */
+  waitingWhere: "OK it in Needs you or on your phone.",
   saidNo: "Not changed: you said no.",
   withdrawn: "Not changed: something else changed first.",
   ranOut: "This ask ran out.",

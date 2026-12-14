@@ -5,9 +5,11 @@
  * bot with its own step is one line here: its page holds the choice (BRIEF §2 rule 2).
  */
 import { useQueryClient } from "@tanstack/react-query";
+import { motion as m } from "motion/react";
 import { useState } from "react";
 import { safety as copy } from "../../../copy/strings";
 import type { PolicyBot } from "../../../protocol/contractA/methods/safety";
+import { motion } from "../../../design/motion";
 import { qk } from "../../../query/keys";
 import { useBotNames } from "../../../services/folders";
 import { botName, MODE_ORDER, useChange, useOpenBot, usePolicyMode, useReviewer } from "../../../services/safety";
@@ -19,6 +21,9 @@ import * as s from "./safety.css";
 
 const STEPS: readonly Step<string>[] = MODE_ORDER.map((id) => ({ id, label: copy.modes.words[id] ?? id }));
 const REREAD = [qk.policyMode(), qk.safety()] as const;
+/** The example cross-fades as the choice moves (a fade, so reduced motion needs nothing else). */
+const FADES = { opacity: 0 };
+const SHOWN = { opacity: 1 };
 
 export function ModesSection({ goTo }: { goTo: (row: string) => void }) {
   const data = usePolicyMode();
@@ -47,9 +52,9 @@ function Modes({ mode, bots, goTo }: { mode: string; bots: PolicyBot[]; goTo: (r
     <>
       <Steps label={copy.titles.modes} steps={STEPS} value={choice} disabled={change.busy} onChange={(id) => { if (!change.busy) setPicked(id); }} />
       {example && (
-        <p key={choice} className={s.example}>
+        <m.p key={example} className={s.example} initial={FADES} animate={SHOWN} transition={motion.fade}>
           {example}
-        </p>
+        </m.p>
       )}
       {(!same || change.busy) && (
         <div className={c.buttons}>

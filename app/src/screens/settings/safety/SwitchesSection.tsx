@@ -12,9 +12,12 @@ import { SWITCH_SCOPES } from "../../../protocol/contractA/methods/safety";
 import { qk } from "../../../query/keys";
 import { useDeviceList } from "../../../services/devices";
 import { useBotNames } from "../../../services/folders";
-import { capital, doingWords, useApprovers, useChange, useSwitches } from "../../../services/safety";
+import { tokens } from "../../../design/tokens";
+import { Face } from "../../../face/Face";
+import { type BotLook, capital, doingWords, useApprovers, useBotLooks, useChange, useSwitches } from "../../../services/safety";
 import * as c from "../connected/connected.css";
 import { Fold, Said } from "./parts";
+import * as s from "./safety.css";
 
 type Scope = (typeof SWITCH_SCOPES)[number];
 interface Target {
@@ -24,6 +27,8 @@ interface Target {
   kind: string;
   /** What turning it off costs, said before. */
   warn?: string;
+  /** A bot's face (it sleeps while the bot is off). */
+  look?: BotLook;
 }
 
 const REREAD = [qk.switches(), qk.safety()] as const;
@@ -42,6 +47,7 @@ export function SwitchesSection({ open, onToggle }: { open: boolean; onToggle: (
   const bots = useBotNames();
   const devices = useDeviceList() ?? [];
   const approvers = useApprovers();
+  const looks = useBotLooks();
   const client = useQueryClient();
   const off = useChange("killswitch.set", REREAD);
   const on = useChange("killswitch.clear", REREAD);
@@ -52,7 +58,10 @@ export function SwitchesSection({ open, onToggle }: { open: boolean; onToggle: (
     else line = sw.switches.length > 0 ? copy.switches.count(sw.switches.length) : copy.switches.allOn;
   }
   const targets: Target[] = [
-    ...bots.map((b) => ({ scope: "agent" as const, id: b.id, name: b.name, kind: copy.switches.bot, ...(b.id === "exec" ? { warn: copy.switches.execWarn } : {}) })),
+    ...bots.map((b) => {
+      const look = looks[b.id];
+      return { scope: "agent" as const, id: b.id, name: b.name, kind: copy.switches.bot, ...(look ? { look } : {}), ...(b.id === "exec" ? { warn: copy.switches.execWarn } : {}) };
+    }),
     ...devices.map((d) => ({ scope: "device" as const, id: d.id, name: d.name, kind: copy.switches.device, ...(approvers.has(d.id) ? { warn: copy.switches.phoneWarn } : {}) })),
   ];
   const shown = new Set(targets.map((t) => `${t.scope}:${t.id}`));
@@ -98,13 +107,18 @@ function Item({ target, off, busy, onOff, onOn }: { target: Target; off: boolean
     backOn.current?.focus();
   }, [off]);
   return (
-    <li className={c.item}>
-      <div className={c.itemHead}>
+    <li className={`${c.item} ${s.switchItem}`} data-off={off}>
+      <div className={s.switchHead}>
+        {target.look ? (
+          <Face name={target.name} body={target.look.body} color={target.look.colour || tokens.botPalette[0]} state={off ? "sleeping" : "idle"} size={tokens.size.faceSub} botId={target.id} />
+        ) : (
+          <span aria-hidden="true" />
+        )}
         <div className={c.itemText}>
           <h5 className={c.itemName}>{target.name}</h5>
           <span className={c.itemSub}>
             {target.kind}
-            {off ? ` · ${copy.switches.off}` : ""}
+            {off && <span className={s.offChip}>{copy.switches.off}</span>}
           </span>
         </div>
         {off ? (
