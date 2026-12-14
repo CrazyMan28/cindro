@@ -335,6 +335,7 @@ Totals: A 31 · C 35 · N 51 · P 48 · M 13 = **178 items**.
 | `search.*` | P.global-search | Fan out over the existing search and list RPCs; show coverage honestly |
 | `phone.capabilities` | P.phone-tools | `devices.lend.get/set` map |
 | `plugins.list` (desktop legacy name) | N.rpc-settings-and-catalog | Use `plugins.catalog` |
+| A job's step total (or a progress fraction) on `job.changed` | P.job-cards-stop (the card's progress ring) | An indeterminate hairline while the job runs (S07) |
 | Capture processing state | P.inbox-capture | Show "Sent to <bot>" plus the chat's job state |
 | Deterministic test brain (if ApiBrain cannot point at a local mock) | Testing (ARCHITECTURE.md §9) | See PLAN.md unit F07 |
 | A face personality id. Core's `face` is only `{body, colour, state}`, and `identity.personality` is free text (up to 240 characters, e.g. "Focused engineer who ships with tests"), not one of face-spec `personalities` (calm, zippy, curious, dramatic, shy, bouncy, steady) | P.bot-faces, P.bot-studio, C.bot-face-widget | The face falls back to `curious` for any name it does not know (`personality()` in `src/face/personality.ts`), so every Core bot moves alike until Core reports the id. Tricks, blinks and glances need nothing from Core: they are the face's own motion, never a state. |
