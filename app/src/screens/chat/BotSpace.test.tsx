@@ -167,13 +167,13 @@ describe("Chat thread (S04)", () => {
 
   it("shows Stop on reopen while Core says the turn still runs, and Stopped once it ends", async () => {
     const { c } = open("/team/forge", core({ session: { state: "running" }, events: { s_forge: [msg(0, "user", "build it"), { seq: 1, ts: 2_000, ev: { kind: "turn_started" } }] } }));
-    const stop = await screen.findByRole("button", { name: "Stop" });
+    const stop = await screen.findByRole("button", { name: "Stop this reply" });
     fireEvent.click(stop);
     await waitFor(() => { expect(c.seen("session.cancel")[0]).toMatchObject({ session_id: "s_forge" }); });
     act(() => { c.emit("session.event", { session_id: "s_forge", seq: 2, ts: 3_000, ev: { kind: "final", cancelled: true } }); });
     const log = await thread("Forge");
     await waitFor(() => { expect(log).toHaveTextContent("Stopped"); });
-    expect(screen.queryByRole("button", { name: "Stop" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Stop this reply" })).not.toBeInTheDocument();
   });
 
   it("copies a whole message, even past the 12k on-screen cap, and says it was cut", async () => {
@@ -338,9 +338,43 @@ describe("Chat thread (S04)", () => {
     expect(log).toHaveTextContent("Here are the release notes");
   });
 
+  it("names its Stop for this reply (not the top bar's STOP), with a stop glyph, and Ctrl+. stops the turn", async () => {
+    const { c } = open("/team/forge", core({ session: { state: "running" }, events: { s_forge: [{ seq: 0, ts: 1_000, ev: { kind: "turn_started" } }] } }));
+    const stop = await screen.findByRole("button", { name: "Stop this reply" });
+    expect(stop).toHaveAttribute("aria-keyshortcuts", "Control+.");
+    expect(stop.querySelector("svg")).not.toBeNull();
+    fireEvent.keyDown(window, { key: ".", ctrlKey: true });
+    await waitFor(() => { expect(c.seen("session.cancel")[0]).toMatchObject({ session_id: "s_forge" }); });
+  });
+
+  it("Ctrl+. does nothing while no turn runs", async () => {
+    const { c } = open("/team/forge", core({ events: { s_forge: [msg(0, "user", "hi")] } }));
+    await thread("Forge");
+    fireEvent.keyDown(window, { key: ".", ctrlKey: true });
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    expect(c.seen("session.cancel")).toHaveLength(0);
+  });
+
+  it("carries the bot's face as the shared element the Team face grows from (face:<botId>)", async () => {
+    open("/team/forge");
+    await thread("Forge");
+    const shared = document.querySelectorAll('[data-shared="face:forge"]');
+    expect(shared).toHaveLength(1);
+    expect(shared[0]?.closest("header")).toContainElement(screen.getByRole("heading", { name: "Forge" }));
+  });
+
+  it("on Team each bot's face is the shared element once: its pinned face when pinned, else its row's", async () => {
+    open("/team", core({ prefs: { pins: ["forge"] } }));
+    await screen.findByRole("link", { name: /Cindro/ });
+    await waitFor(() => { expect(document.querySelectorAll('[data-shared="face:forge"]')).toHaveLength(1); });
+    expect(document.querySelector('[data-shared="face:forge"]')?.closest('[role="toolbar"]')).not.toBeNull();
+    expect(document.querySelectorAll('[data-shared="face:exec"]')).toHaveLength(1);
+    expect(document.querySelector('[data-shared="face:exec"]')?.closest("a")).not.toBeNull();
+  });
+
   it("says Stopping… once Core takes the stop, until the turn ends", async () => {
     const { c } = open("/team/forge", core({ session: { state: "running" }, events: { s_forge: [{ seq: 0, ts: 1_000, ev: { kind: "turn_started" } }] } }));
-    fireEvent.click(await screen.findByRole("button", { name: "Stop" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Stop this reply" }));
     const log = await thread("Forge");
     await waitFor(() => { expect(log).toHaveTextContent("Stopping…"); });
     act(() => { c.emit("session.event", { session_id: "s_forge", seq: 1, ts: 2_000, ev: { kind: "final", cancelled: true } }); });
@@ -514,7 +548,7 @@ describe("Chat thread (S04)", () => {
     const c = core({ session: { state: "running" }, events: { s_forge: [{ seq: 0, ts: 1_000, ev: { kind: "turn_started" } }] } });
     c.handle("session.cancel", () => ({ error: { code: "internal", message: "busy" } }));
     open("/team/forge", c);
-    fireEvent.click(await screen.findByRole("button", { name: "Stop" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Stop this reply" }));
     expect(await screen.findByText("Couldn't stop it.")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await waitFor(() => { expect(c.seen("session.cancel").length).toBe(2); });

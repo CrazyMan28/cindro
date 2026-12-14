@@ -57,7 +57,7 @@ test("@live a turn streams into the thread and finishes", async ({ page }) => {
   await expect(log(page)).toContainText("LIVE_HI, say hello", { timeout: 20_000 });
   await expect(log(page)).toContainText("Hello from the live thread.", { timeout: 20_000 });
   await finals(admin, sid, 1);
-  await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Stop this reply" })).toHaveCount(0);
 });
 
 test("@live a long chat reopens from cache in under 100 ms", async ({ page }) => {
@@ -105,7 +105,7 @@ test("@live Stop ends a running turn and the thread says Stopped", async ({ page
   const sid = await execChat(admin);
   await admin.callRaw("session.send", { session_id: sid, text: "SLOW_TURN please" });
   await page.goto(`/team/exec#${frag(d)}`);
-  const stop = page.getByRole("button", { name: "Stop", exact: true });
+  const stop = page.getByRole("button", { name: "Stop this reply" });
   await expect(stop).toBeVisible({ timeout: 20_000 });
   await stop.click();
   await expect(log(page)).toContainText("Stopped", { timeout: 20_000 });
