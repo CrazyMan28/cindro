@@ -945,6 +945,8 @@ export const you = {
   weekdays: "Mon–Fri",
   weekends: "Sat–Sun",
   phoneSays: (signal: string) => `when your phone says ${signal}`,
+  calendarSays: (title: string) => `when your calendar says “${title}”`,
+  ruleOff: "off",
   addTime: "Add a time",
   mode: "Mode",
   from: "From",

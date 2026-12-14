@@ -20,7 +20,7 @@ import { memoryStore } from "../../../protocol/outbox";
 type Obj = Record<string, unknown>;
 
 const JARVIS = {
-  id: "clone_jarvis",
+  id: "clone:jarvis",
   label: "Jarvis",
   custom: true,
   is_default: true,
@@ -30,6 +30,14 @@ const PAUL = {
   label: "Paul — neutral (EN)",
   custom: false,
 };
+const EMMA = {
+  id: "en_emma_neutral",
+  label: "Emma — neutral (EN)",
+  custom: false,
+};
+const STOCK = [PAUL, EMMA];
+/** Core's slug for a voice name (VoiceLibrary::slug, enough for these tests). */
+const slug = (n: unknown) => String(n).toLowerCase().replace(/\s+/g, "_");
 const AWAIT = {
   needs_approval: true,
   pending_approval: true,
@@ -49,7 +57,6 @@ function core(
     pins: [],
     rev: 1,
   };
-  let voices: Obj[] = [JARVIS, PAUL];
   let active: Obj = { mode: "normal", source: "default" };
   let lock = true;
   const c = new FakeCore();
@@ -100,36 +107,39 @@ function core(
     prefs = { ...prefs, ...p, rev: Number(prefs.rev) + 1 };
     return prefs;
   });
+  // Like Core: the list holds your library then the stock voices; every change answers with
+  // your library only, a rename changes the id and has no `default`.
+  let library: Obj[] = [JARVIS];
+  let chosen = "clone:jarvis";
+  const lib = () => library.map((v) => ({ ...v, is_default: v.id === chosen }));
   c.handle("voice.list_voices", () => ({
-    voices,
-    default: voices.find((v) => v.is_default)?.id ?? "clone_jarvis",
+    voices: [...lib(), ...STOCK],
+    default: chosen,
   }));
-  c.handle("voice.set_default", (p) => ({
-    ok: true,
-    default: p.voice,
-    voices,
-  }));
+  c.handle("voice.set_default", (p) => {
+    chosen = String(p.voice);
+    return { ok: true, default: chosen, voices: lib() };
+  });
   c.handle("voice.preview_clone", () =>
     opts.preview
       ? opts.preview()
       : { audio_b64: "UklGRg==", mime: "audio/wav" },
   );
   c.handle("voice.rename_clone", (p) => {
-    voices = voices.map((v) => (v.id === p.id ? { ...v, label: p.name } : v));
-    return { ok: true, voices };
+    const id = `clone:${slug(p.name)}`;
+    if (chosen === p.id) chosen = id;
+    library = library.map((v) => (v.id === p.id ? { ...v, id, label: p.name } : v));
+    return { ok: true, voices: lib() };
   });
   c.handle("voice.delete_clone", (p) => {
-    voices = voices.filter((v) => v.id !== p.id);
-    return { ok: true, voices };
+    library = library.filter((v) => v.id !== p.id);
+    if (chosen === p.id) chosen = "jarvice";
+    return { ok: true, voices: lib(), default: chosen };
   });
   c.handle("voice.create_clone", (p) => {
-    const v = {
-      id: `clone_${String(p.name).toLowerCase()}`,
-      label: p.name,
-      custom: true,
-    };
-    voices = [v, ...voices];
-    return { voice: v, voices };
+    const v = { id: `clone:${slug(p.name)}`, label: p.name, custom: true };
+    library = [...library.filter((x) => x.id !== v.id), v];
+    return { voice: v, voices: lib(), default: chosen };
   });
   c.handle("mode.list", () => ({
     modes: [
@@ -349,7 +359,11 @@ describe("Voice", () => {
       radios.map(
         (r) => r.getAttribute("aria-label") ?? r.closest("label")?.textContent,
       ),
-    ).toEqual([expect.stringMatching(/Jarvis/), expect.stringMatching(/Paul/)]);
+    ).toEqual([
+      expect.stringMatching(/Jarvis/),
+      expect.stringMatching(/Paul/),
+      expect.stringMatching(/Emma/),
+    ]);
     expect(within(group).getByRole("radio", { name: /Jarvis/ })).toBeChecked();
     fireEvent.click(within(group).getByRole("radio", { name: /Paul/ }));
     await waitFor(() => {
@@ -357,6 +371,53 @@ describe("Voice", () => {
         voice: "en_paul_neutral",
       });
     });
+  });
+
+  it("picking a stock voice keeps every voice listed (Core answers with your library only)", async () => {
+    const t = core();
+    const { panel } = await you(t.c);
+    const voice = await section(panel, "Voice");
+    const group = await within(voice).findByRole("radiogroup", { name: "Cindro speaks with" });
+    fireEvent.click(await within(group).findByRole("radio", { name: /Paul/ }));
+    await waitFor(() => {
+      expect(within(group).getByRole("radio", { name: /Paul/ })).toBeChecked();
+    });
+    expect(within(group).getByRole("radio", { name: /Jarvis/ })).not.toBeChecked();
+    expect(within(group).getByRole("radio", { name: /Emma/ })).toBeInTheDocument();
+  });
+
+  it("adding, renaming and removing your voice keep the stock voices; a renamed default stays chosen", async () => {
+    const t = core();
+    const { panel } = await you(t.c);
+    const voice = await section(panel, "Voice");
+    const group = await within(voice).findByRole("radiogroup", { name: "Cindro speaks with" });
+    await within(group).findByRole("radio", { name: /Paul/ });
+    fireEvent.click(within(voice).getByRole("button", { name: "Rename Jarvis" }));
+    const name = within(voice).getByRole("textbox", { name: "New name for Jarvis" });
+    fireEvent.change(name, { target: { value: "Jay" } });
+    fireEvent.keyDown(name, { key: "Enter" });
+    await waitFor(() => {
+      expect(within(group).getByRole("radio", { name: /Jay/ })).toBeChecked();
+    });
+    expect(within(group).getByRole("radio", { name: /Paul/ })).toBeInTheDocument();
+    fireEvent.click(within(voice).getByRole("button", { name: "Remove Jay" }));
+    fireEvent.click(await within(voice).findByRole("button", { name: /Remove Jay|Yes, remove Jay|Delete Jay/ }));
+    await waitFor(() => {
+      expect(within(group).queryByRole("radio", { name: /Jay/ })).toBeNull();
+    });
+    expect(within(group).getByRole("radio", { name: /Paul/ })).toBeInTheDocument();
+    expect(within(group).getByRole("radio", { name: /Emma/ })).toBeInTheDocument();
+  });
+
+  it("repairs Core's garbled stock labels end to end", async () => {
+    const t = core();
+    t.c.handle("voice.list_voices", () => ({
+      voices: [{ id: "en_paul_neutral", label: "Paul \u00e2\u0080\u0094 neutral (EN)", custom: false }],
+      default: "jarvice",
+    }));
+    const { panel } = await you(t.c);
+    const voice = await section(panel, "Voice");
+    expect(await within(voice).findByRole("radio", { name: "Paul — neutral (EN)" })).toBeInTheDocument();
   });
 
   it("Listen plays Core's sample", async () => {
@@ -373,7 +434,7 @@ describe("Voice", () => {
       expect(play).toHaveBeenCalled();
     });
     expect(t.c.seen("voice.preview_clone")[0]).toEqual({
-      voice: "clone_jarvis",
+      voice: "clone:jarvis",
     });
   });
 
@@ -418,7 +479,7 @@ describe("Voice", () => {
     fireEvent.keyDown(name, { key: "Enter" });
     await waitFor(() => {
       expect(t.c.seen("voice.rename_clone")[0]).toEqual({
-        id: "clone_jarvis",
+        id: "clone:jarvis",
         name: "Jay",
       });
     });
@@ -430,7 +491,7 @@ describe("Voice", () => {
       within(voice).getByRole("button", { name: "Yes, remove Jay" }),
     );
     await waitFor(() => {
-      expect(t.c.seen("voice.delete_clone")[0]).toEqual({ id: "clone_jarvis" });
+      expect(t.c.seen("voice.delete_clone")[0]).toEqual({ id: "clone:jay" });
     });
     await waitFor(() => {
       expect(within(voice).queryByRole("radio", { name: /Jay/ })).toBeNull();

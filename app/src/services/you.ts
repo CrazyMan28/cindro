@@ -90,40 +90,79 @@ export interface VoiceRow {
   custom: boolean;
 }
 
-interface VoiceData {
+export interface VoiceData {
   voices: VoiceRow[];
   defaultId: string | undefined;
 }
 
-type VoicesResult = {
-  voices?: {
-    id: string;
-    label?: string | undefined;
-    custom?: boolean | undefined;
-    is_default?: boolean | undefined;
-  }[];
+type VoiceEntry = {
+  id: string;
+  label?: string | undefined;
+  custom?: boolean | undefined;
+  is_default?: boolean | undefined;
+};
+
+export type VoicesResult = {
+  voices?: VoiceEntry[];
   default?: string | undefined;
 };
 
-function toData(r: VoicesResult, keepDefault?: string): VoiceData {
+/** Your own voices first, then the stock ones; the chosen one is Core's default when it is listed, else the flagged one. */
+export function toVoiceData(r: VoicesResult): VoiceData {
   const list = r.voices ?? [];
-  const rows = list.map((v) => ({
-    id: v.id,
-    label: unMojibake(v.label ?? v.id),
-    custom: v.custom === true,
-  }));
+  const rows = list.map((v) => {
+    const custom = v.custom === true;
+    const label = v.label ?? v.id;
+    // Only Core's stock labels arrive garbled (fromLatin1); your own names are as you typed them.
+    return { id: v.id, label: custom ? label : unMojibake(label), custom };
+  });
   const flagged = list.find((v) => v.is_default === true)?.id;
+  const listed = r.default !== undefined && list.some((v) => v.id === r.default);
   return {
     voices: [...rows.filter((v) => v.custom), ...rows.filter((v) => !v.custom)],
-    defaultId: r.default ?? keepDefault ?? flagged,
+    defaultId: listed ? r.default : (flagged ?? r.default),
   };
+}
+
+/**
+ * Core's voice-changing calls answer with your library only (`voices` holds just your own voices,
+ * and a rename has no `default`). The stock voices come only from `voice.list_voices`, so they are
+ * kept from what was shown; your own are replaced by Core's answer.
+ */
+export function mergeVoices(before: VoicesResult | undefined, answer: VoicesResult): VoicesResult {
+  if (!before) return answer;
+  const stock = (before.voices ?? []).filter((v) => v.custom !== true);
+  const mine = answer.voices ?? (before.voices ?? []).filter((v) => v.custom === true);
+  const flagged = mine.find((v) => v.is_default === true)?.id;
+  return {
+    voices: [...mine, ...stock],
+    default: answer.default ?? flagged ?? before.default,
+  };
+}
+
+/** A voice name as Core slugs it (VoiceLibrary::slug); "" when it has no letter or digit. */
+export function voiceSlug(name: string): string {
+  let out = "";
+  for (const ch of name) {
+    if (/[\p{L}\p{N}]/u.test(ch)) out += ch.toLowerCase();
+    else if (ch === "-" || ch === "_") out += ch;
+    else if (/\s/u.test(ch) || ch === "/" || ch === ".") out += "_";
+  }
+  return out.replace(/_{2,}/g, "_").replace(/^_+|_+$/g, "");
+}
+
+/** The id Core gives a voice of this name; undefined for a name Core can't use. */
+export function voiceIdFor(name: string): string | undefined {
+  const slug = voiceSlug(name);
+  if (!/[\p{L}\p{N}]/u.test(slug)) return undefined;
+  return slug === "jarvice" ? "jarvice" : `clone:${slug}`;
 }
 
 export function useVoices(): VoiceData | undefined {
   const data = useCoreQuery(qk.voices(), (l) =>
     l.call("voice.list_voices", {}),
   ).data;
-  return data ? toData(data) : undefined;
+  return data ? toVoiceData(data) : undefined;
 }
 
 /** Core cannot speak yet: no voice key, or no local voice. */
@@ -137,11 +176,7 @@ export function useVoiceActions() {
   const client = useQueryClient();
   const put = useCallback(
     (r: VoicesResult) => {
-      const before = client.getQueryData<VoicesResult>(qk.voices());
-      client.setQueryData<VoicesResult>(qk.voices(), {
-        voices: r.voices ?? before?.voices ?? [],
-        default: r.default ?? before?.default,
-      });
+      client.setQueryData<VoicesResult>(qk.voices(), (before) => mergeVoices(before, r));
     },
     [client],
   );
@@ -167,7 +202,7 @@ export function useVoiceActions() {
     preview: async (voice: string) => {
       const r = await need().call("voice.preview_clone", { voice });
       await new Audio(
-        `data:${r.mime ?? "audio/wav"};base64,${r.audio_b64}`,
+        `data:${r.mime || "audio/wav"};base64,${r.audio_b64}`,
       ).play();
     },
     rename: async (id: string, name: string) => {
@@ -190,7 +225,18 @@ export function useVoiceActions() {
   };
 }
 
-/** A picked audio file as base64 and its format (the file's extension). */
+/**
+ * A picked file's format for Core: the type's tail first ("audio/mpeg" → "mpeg", which Core reads
+ * as mp3), then the extension, else "" so Core transcodes it.
+ */
+export function audioFormat(file: { name: string; type: string }): string {
+  const [kind, tail] = file.type.toLowerCase().split("/");
+  if (kind === "audio" && tail) return tail;
+  const dot = file.name.lastIndexOf(".");
+  return dot > 0 ? file.name.slice(dot + 1).toLowerCase() : "";
+}
+
+/** A picked audio file as base64 and its format. */
 export function readAudio(
   file: File,
 ): Promise<{ b64: string; format: string }> {
@@ -198,10 +244,9 @@ export function readAudio(
     const r = new FileReader();
     r.onload = () => {
       const url = typeof r.result === "string" ? r.result : "";
-      const dot = file.name.lastIndexOf(".");
       resolve({
         b64: url.slice(url.indexOf(",") + 1),
-        format: dot >= 0 ? file.name.slice(dot + 1).toLowerCase() : "wav",
+        format: audioFormat(file),
       });
     };
     r.onerror = () => {
@@ -224,7 +269,7 @@ export type ReachLevel = "low" | "normal" | "high" | "critical";
 export const modeName = (label: string): string =>
   label
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/[^\p{L}\p{N}]+/gu, "_")
     .replace(/^_+|_+$/g, "");
 
 export function useModeActions() {
@@ -264,39 +309,54 @@ export function useModeActions() {
   };
 }
 
-const hhmm = (min: number): string =>
+/** "22:00": the 24-hour clock, used when no locale clock is given. */
+export const hhmm = (min: number): string =>
   `${String(Math.floor(min / 60)).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`;
 
+export interface RuleLike {
+  kind?: string | undefined;
+  days: number[];
+  start_min?: number | undefined;
+  end_min?: number | undefined;
+  signal?: string | undefined;
+  calendar_match?: string | undefined;
+  enabled?: boolean | undefined;
+}
+
+export interface RuleCopy {
+  days: readonly string[];
+  everyDay: string;
+  weekdays: string;
+  weekends: string;
+  phoneSays: (s: string) => string;
+  calendarSays: (s: string) => string;
+  ruleOff: string;
+}
+
+/**
+ * A rule's parts in plain words: ["Sleep", "Mon–Fri", "22:00–07:00"], ["Focus", "when your phone
+ * says driving"]; a rule that is off ends with "off". `clock` formats a minute of the day.
+ */
+export function ruleParts(rule: RuleLike, label: string, copy: RuleCopy, clock: (min: number) => string = hhmm): string[] {
+  const parts = [label];
+  if (rule.kind === "signal") parts.push(copy.phoneSays(rule.signal ?? ""));
+  else if (rule.kind === "calendar") parts.push(copy.calendarSays(rule.calendar_match ?? ""));
+  else {
+    const d = [...new Set(rule.days)].sort((a, b) => a - b);
+    if (d.length === 0 || d.length === 7) parts.push(copy.everyDay);
+    else if (d.join() === "1,2,3,4,5") parts.push(copy.weekdays);
+    else if (d.join() === "6,7") parts.push(copy.weekends);
+    else parts.push(d.map((x) => copy.days[x - 1] ?? "").join(", "));
+    if ((rule.start_min ?? -1) >= 0 && (rule.end_min ?? -1) >= 0)
+      parts.push(`${clock(rule.start_min ?? 0)}–${clock(rule.end_min ?? 0)}`);
+  }
+  if (rule.enabled === false) parts.push(copy.ruleOff);
+  return parts;
+}
+
 /** A rule in plain words: "Sleep · Mon–Fri · 22:00–07:00", "Focus · when your phone says driving". */
-export function ruleWords(
-  rule: {
-    kind?: string | undefined;
-    days: number[];
-    start_min?: number | undefined;
-    end_min?: number | undefined;
-    signal?: string | undefined;
-  },
-  label: string,
-  copy: {
-    days: readonly string[];
-    everyDay: string;
-    weekdays: string;
-    weekends: string;
-    phoneSays: (s: string) => string;
-  },
-): string {
-  if (rule.kind === "signal")
-    return `${label} · ${copy.phoneSays(rule.signal ?? "")}`;
-  const d = [...new Set(rule.days)].sort((a, b) => a - b);
-  let days: string;
-  if (d.length === 0 || d.length === 7) days = copy.everyDay;
-  else if (d.join() === "1,2,3,4,5") days = copy.weekdays;
-  else if (d.join() === "6,7") days = copy.weekends;
-  else days = d.map((x) => copy.days[x - 1] ?? "").join(", ");
-  const parts = [label, days];
-  if ((rule.start_min ?? -1) >= 0 && (rule.end_min ?? -1) >= 0)
-    parts.push(`${hhmm(rule.start_min ?? 0)}–${hhmm(rule.end_min ?? 0)}`);
-  return parts.join(" · ");
+export function ruleWords(rule: RuleLike, label: string, copy: RuleCopy, clock?: (min: number) => string): string {
+  return ruleParts(rule, label, copy, clock).join(" · ");
 }
 
 // ── this device ──────────────────────────────────────────────────────────
