@@ -1,9 +1,9 @@
 import { expect, test } from "@playwright/test";
-import WebSocket from "ws";
 import type { CoreLink } from "../../src/protocol/link/CoreLink";
 import { startJarvisd, type Jarvisd } from "../contract/harness/jarvisd";
 import { startMockBrain, type MockBrain } from "../contract/harness/mockBrain";
 import { apiChat } from "../contract/harness/session";
+import { RawCore } from "./rawCore";
 
 /**
  * S02 live (@live): Home reads a real Core. A schedule made over RPC shows in Coming up with a
@@ -13,40 +13,6 @@ let d: Jarvisd | undefined;
 let brain: MockBrain | undefined;
 let admin: RawCore | undefined;
 
-/** A bare Contract A client for the test's own RPCs (the app's WsLink needs Vite's env). */
-class RawCore {
-  private next = 1;
-  private readonly waiting = new Map<number, { ok: (v: unknown) => void; fail: (e: Error) => void }>();
-  private readonly listeners = new Set<(e: { event: string; data: unknown }) => void>();
-  private constructor(private readonly ws: WebSocket) {
-    ws.on("message", (raw: Buffer) => {
-      const f = JSON.parse(raw.toString()) as { id?: number; ok?: boolean; result?: unknown; error?: { message?: string }; event?: string; data?: unknown };
-      if (typeof f.event === "string") for (const fn of this.listeners) fn({ event: f.event, data: f.data });
-      const w = f.id !== undefined ? this.waiting.get(f.id) : undefined;
-      if (!w || f.id === undefined) return;
-      this.waiting.delete(f.id);
-      if (f.ok === false) w.fail(new Error(f.error?.message ?? "error"));
-      else w.ok(f.result);
-    });
-  }
-  static async open(url: string, key: string): Promise<RawCore> {
-    const ws = new WebSocket(`${url}?token=${encodeURIComponent(key)}`);
-    await new Promise((ok, fail) => { ws.once("open", ok); ws.once("error", fail); });
-    return new RawCore(ws);
-  }
-  callRaw(method: string, params: unknown): Promise<unknown> {
-    const id = this.next++;
-    return new Promise((ok, fail) => {
-      this.waiting.set(id, { ok, fail });
-      this.ws.send(JSON.stringify({ v: 1, id, method, params }));
-    });
-  }
-  onEvent(fn: (e: { event: string; data: unknown }) => void): () => void {
-    this.listeners.add(fn);
-    return () => { this.listeners.delete(fn); };
-  }
-  close(): void { this.ws.close(); }
-}
 test.afterEach(async () => {
   admin?.close();
   await d?.stop();

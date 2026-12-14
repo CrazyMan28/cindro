@@ -3,13 +3,12 @@
  * and a per-minute clock for the countdowns. Queries sit under `proactive` and `onboarding`, so
  * Core's `proactive.changed` and `onboarding.changed` refetch them, and they are saved for offline.
  */
-import { useQuery } from "@tanstack/react-query";
 import { useCallback, useSyncExternalStore } from "react";
 import type { ScheduleRow } from "../protocol/contractA/methods/home";
 import { qk } from "../query/keys";
 import { comingUp, setupLeft, type Upcoming } from "../screens/home/model";
 import { sharedClock } from "../store/clock";
-import { useConnection, useServices } from "./services";
+import { useCoreQuery } from "./coreQuery";
 
 const MINUTE = 60_000;
 
@@ -18,20 +17,6 @@ export function useMinuteNow(active = true): number {
   const subscribe = useCallback((changed: () => void) => (active ? sharedClock().subscribe(changed) : () => undefined), [active]);
   const minute = useSyncExternalStore(subscribe, () => Math.floor(sharedClock().now() / MINUTE), () => 0);
   return Math.max(sharedClock().now(), minute * MINUTE);
-}
-
-/** One Core list query, fetched while connected. */
-function useCoreQuery<T>(key: readonly string[], fetch: (link: NonNullable<ReturnType<typeof useServices>["link"]>) => Promise<T>) {
-  const { link } = useServices();
-  const { state } = useConnection();
-  return useQuery({
-    queryKey: key,
-    queryFn: () => {
-      if (!link) throw new Error("no link");
-      return fetch(link);
-    },
-    enabled: !!link && state === "connected",
-  });
 }
 
 export interface ComingUp {
