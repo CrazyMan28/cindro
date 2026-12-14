@@ -11,7 +11,9 @@ import { qk } from "../query/keys";
 import { historyParams } from "../screens/chat/thread";
 import { happeningItems } from "../screens/home/model";
 import { sharedClock } from "../store/clock";
-import type { Row, SessionView } from "../store/ingest";
+import type { AppStore, Row, SessionView } from "../store/ingest";
+import type { CoreLink } from "../protocol/link/CoreLink";
+import type { StoreApi } from "zustand/vanilla";
 import type { DetailLevel } from "../store/view";
 import { useCoreQuery } from "./coreQuery";
 import { useAppData, useConnection, useServices, useToasts } from "./services";
@@ -34,17 +36,25 @@ export function useSession(sid: string | undefined): SessionView | undefined {
 export const sessionRows = (s: SessionView | undefined): Row[] => s?.rows ?? NO_ROWS;
 
 /**
+ * The chat's latest page (`historyParams`: compact, 60 rows, capped fields), fed into the store.
+ * The one fetcher for `qk.history`: the chat and S03's Team prefetch share it, so a warmed page
+ * is the same windowed page the chat would ask for, never the whole raw log.
+ */
+export function fetchHistoryPage(link: CoreLink, app: StoreApi<AppStore>, sid: string) {
+  const params = historyParams(sid);
+  return link.call("session.history", params).then((r) => {
+    app.getState().applyResult("session.history", params, r);
+    return r;
+  });
+}
+
+/**
  * Loads the latest page into the store and watches the session, so Core pushes its events and
  * a reconnect resumes it from the last seq seen.
  */
 export function useThreadFeed(sid: string | undefined): { loaded: boolean; loadOlder: () => void; loadingOlder: boolean } {
   const { link, app } = useServices();
-  const page = useCoreQuery(sid ? qk.history(sid) : ["history", ""], async (l) => {
-    const params = historyParams(sid ?? "");
-    const r = await l.call("session.history", params);
-    app.getState().applyResult("session.history", params, r);
-    return r;
-  }, { when: !!sid });
+  const page = useCoreQuery(sid ? qk.history(sid) : ["history", ""], (l) => fetchHistoryPage(l, app, sid ?? ""), { when: !!sid });
   // A page from cache (another mount) still reaches the store; ingest drops what it already has.
   const data = page.data;
   useEffect(() => {

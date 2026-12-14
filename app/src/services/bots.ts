@@ -12,6 +12,7 @@ import { qk } from "../query/keys";
 import { botRows, subagentTree, type BotRow, type SubagentTree } from "../screens/bots/model";
 import { EXEC_BOT, makeActivitySelector } from "../store/selectors/activity";
 import { sharedClock } from "../store/clock";
+import { fetchHistoryPage } from "./chat";
 import { useCoreQuery } from "./coreQuery";
 import { useAppData, useServices, useToasts } from "./services";
 import { pages } from "../copy/strings";
@@ -104,7 +105,7 @@ export interface PrefetchHandlers {
 
 /** Warms a bot's panel and chat after a deliberate hover (prefetchHover), or at once on a press. */
 export function usePrefetchBot(row: BotRow): PrefetchHandlers {
-  const { link } = useServices();
+  const { link, app } = useServices();
   const client = useQueryClient();
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const warm = useCallback(() => {
@@ -113,8 +114,9 @@ export function usePrefetchBot(row: BotRow): PrefetchHandlers {
     if (!link) return;
     client.query({ queryKey: qk.botPanel(row.id), queryFn: () => link.call("bots.panel", { id: row.id }) }).catch(() => undefined);
     const sid = row.sessionId;
-    if (sid) client.query({ queryKey: qk.history(sid), queryFn: () => link.call("session.history", { session_id: sid }) }).catch(() => undefined);
-  }, [client, link, row.id, row.sessionId]);
+    // The chat's own windowed page, through the chat's one fetcher (S04), so it lands in the store.
+    if (sid) client.query({ queryKey: qk.history(sid), queryFn: () => fetchHistoryPage(link, app, sid) }).catch(() => undefined);
+  }, [client, link, app, row.id, row.sessionId]);
   useEffect(() => () => { clearTimeout(timer.current); }, []);
   return {
     onPointerEnter: () => {
