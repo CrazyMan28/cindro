@@ -337,4 +337,15 @@ Totals: A 31 · C 35 · N 51 · P 48 · M 13 = **178 items**.
 | `plugins.list` (desktop legacy name) | N.rpc-settings-and-catalog | Use `plugins.catalog` |
 | Capture processing state | P.inbox-capture | Show "Sent to <bot>" plus the chat's job state |
 | Deterministic test brain (if ApiBrain cannot point at a local mock) | Testing (ARCHITECTURE.md §9) | See PLAN.md unit F07 |
+| `judge.eval.get` (advertised to the phone, no handler); `bots.stage` read | A.security-reviewer, P.security-permissions | `judge.status` carries the evaluation; stage from `policy.mode.get.bots` |
+| Security events: STOP, Off switches, audit, incidents, reviewer evaluation (only `policy.changed` exists; `judge.verdict`/`policy.decision` are log topics, not pushes) | A.security-center, C.emergency-stop | Read again on `policy.changed`; poll `judge.status` while checking, `emergency.status` for STOP |
+| A held security change is withdrawn by any unrelated `policy.changed` and lost on a Core restart | A.policy-autonomy | Say "something else changed first" and offer Ask again |
+| Core enforces no fingerprint for Off switches On, Restore, domains or STOP resume | C.security-policy, N.lock-gate-security | The phone's TierGate asks; a computer applies at once |
+| `security.configuration_applied` never reaches phones | C.security-policy | The phone reads again on `approval.resolved` allow |
+| `audit.list` has only `limit`; `audit.export` writes on Core's disk | A.security-center | Show the latest 50; export with `inline:true` (≤4 MiB) and save in the app |
+| `snapshot.take` answers ok with an empty id when nothing was copied; no snapshot preview or delete | A.security-center | Restore asks "This will:" first |
+| `incidents.list` has no dismiss | A.security-center | Read-only list |
+| `grants.revoke {agent, group}` leaves the grant row (adds to `revoked`) | P.security-permissions | Hide a group grant that is in `revoked` |
+| Rules for the phone (`policy.rules.*`, `grants.add`, `policy.dry_run` are `unknown_method`) | C.security-policy | P06b hides them on the phone |
+| `policy.mode.get.modes` omits Plan and custom modes that `set` accepts | A.policy-autonomy | P06 offers the four; custom modes are P06b |
 | A face personality id. Core's `face` is only `{body, colour, state}`, and `identity.personality` is free text (up to 240 characters, e.g. "Focused engineer who ships with tests"), not one of face-spec `personalities` (calm, zippy, curious, dramatic, shy, bouncy, steady) | P.bot-faces, P.bot-studio, C.bot-face-widget | The face falls back to `curious` for any name it does not know (`personality()` in `src/face/personality.ts`), so every Core bot moves alike until Core reports the id. Tricks, blinks and glances need nothing from Core: they are the face's own motion, never a state. |
