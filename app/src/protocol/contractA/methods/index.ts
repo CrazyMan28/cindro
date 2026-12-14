@@ -1,2 +1,3 @@
 /** Every declared method family. Importing this fills the registry. */
 import "./core";
+import "./status";

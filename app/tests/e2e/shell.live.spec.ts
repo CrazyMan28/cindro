@@ -52,3 +52,20 @@ test("@live after a restart the app reconnects by itself, and the page speaks on
   await expect(main.getByRole("region", { name: "Needs you" })).toBeVisible({ timeout: 20_000 });
   await expect(main.getByRole("alert")).toHaveCount(0);
 });
+
+test("@live the wake reads Core's boot status, then the top bar shows the round trip", async ({ page }) => {
+  test.setTimeout(120_000);
+  d = await startJarvisd();
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const frag = new URLSearchParams({ core: d.url, key: d.adminToken }).toString();
+  await page.goto(`/home?wake#${frag}`);
+  const wake = page.getByTestId("wake");
+  await expect(wake).toBeVisible({ timeout: 20_000 });
+  // Core's own words: how many bots are awake.
+  await expect(wake.getByText(/bots? awake/)).toBeVisible({ timeout: 10_000 });
+  await expect(wake).toHaveCount(0, { timeout: 10_000 });
+  // Connected silently: no Connect screen; the latency label is a real ping.
+  const banner = page.getByRole("banner");
+  await expect(banner.getByText(/^(<1 ms|\d+ ms)$/)).toBeVisible({ timeout: 20_000 });
+  expect(new URL(page.url()).pathname).toBe("/home");
+});

@@ -60,14 +60,15 @@ describe("Connect", () => {
   });
 
   it("explains a missing Tailscale with Open Tailscale and Retry", async () => {
-    const f = fakeNative({ discover: vi.fn(() => Promise.resolve({ error: "missing" as const })) });
+    const discover = vi.fn(() => Promise.resolve({ error: "missing" as const }));
+    const f = fakeNative({ discover });
     renderConnect(f.native);
     fireEvent.click(await within(await main()).findByRole("button", { name: /Another computer/ }));
     expect(await within(await main()).findByText(/Tailscale isn't installed/)).toBeInTheDocument();
     fireEvent.click(within(await main()).getByRole("button", { name: "Open Tailscale" }));
     expect(f.openTailscale).toHaveBeenCalledTimes(1);
     fireEvent.click(within(await main()).getByRole("button", { name: "Retry" }));
-    await waitFor(() => { expect(f.native.discover).toHaveBeenCalledTimes(2); });
+    await waitFor(() => { expect(discover).toHaveBeenCalledTimes(2); });
   });
 
   it("asks for the address when finding isn't possible here", async () => {

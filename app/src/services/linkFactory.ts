@@ -7,6 +7,12 @@
  */
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import {
+  browserConnect,
+  type ConnectNative,
+  platformOf,
+  tauriConnect,
+} from "../native/connect";
 import type { CoreLink } from "../protocol/link/CoreLink";
 import { TauriLink, type TauriIpc } from "../protocol/link/TauriLink";
 import { WsLink } from "../protocol/link/WsLink";
@@ -20,7 +26,8 @@ export interface DevLink {
 const LOOPBACK = new Set(["127.0.0.1", "localhost"]);
 
 /** A fragment that holds a key, read or not, must not stay in the address bar. */
-const hasKey = (hash: string) => new URLSearchParams(hash.replace(/^#/, "")).has("key");
+const hasKey = (hash: string) =>
+  new URLSearchParams(hash.replace(/^#/, "")).has("key");
 
 /** `#core=<ws url>&key=<admin key>`, only for ws:// to this machine. */
 export function readDevLink(hash: string): DevLink | undefined {
@@ -62,15 +69,27 @@ export function createLink(env: LinkEnv): CoreLink | null {
  * A dev-link build keeps wiping: a key put in the fragment after start (a pasted link) leaves
  * the address bar at once. It is not read: the app's link is chosen once, at start.
  */
-export function wipeKeyFragments(env: { target: EventTarget; hash(): string; clear(): void }): () => void {
-  const onChange = () => { if (hasKey(env.hash())) env.clear(); };
+export function wipeKeyFragments(env: {
+  target: EventTarget;
+  hash(): string;
+  clear(): void;
+}): () => void {
+  const onChange = () => {
+    if (hasKey(env.hash())) env.clear();
+  };
   env.target.addEventListener("hashchange", onChange);
-  return () => { env.target.removeEventListener("hashchange", onChange); };
+  return () => {
+    env.target.removeEventListener("hashchange", onChange);
+  };
 }
 
 /** The real environment, for main.tsx. */
 const clearBrowserHash = () => {
-  window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+  window.history.replaceState(
+    window.history.state,
+    "",
+    window.location.pathname + window.location.search,
+  );
 };
 
 export function browserLinkEnv(): LinkEnv {
@@ -85,5 +104,24 @@ export function browserLinkEnv(): LinkEnv {
 /** main.tsx: in a dev-link browser build, keep keys out of the address bar for the app's life. */
 export function watchBrowserKeyFragments(env: LinkEnv): void {
   if (env.tauri || !env.devLink) return;
-  wipeKeyFragments({ target: window, hash: () => window.location.hash, clear: clearBrowserHash });
+  wipeKeyFragments({
+    target: window,
+    hash: () => window.location.hash,
+    clear: clearBrowserHash,
+  });
+}
+
+/** Connect's platform calls (S01): Tauri's in the app, the browser's otherwise. */
+export function createConnectNative(
+  env: LinkEnv,
+  userAgent: string,
+): ConnectNative {
+  const platform = platformOf(userAgent);
+  return env.tauri
+    ? tauriConnect(
+        tauriIpc,
+        platform,
+        platform === "android" ? "Android phone" : "Cindro app",
+      )
+    : browserConnect(platform);
 }

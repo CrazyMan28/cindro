@@ -1,9 +1,12 @@
-/** The desktop top bar (BRIEF §3): Home · Team · Inbox, the ask bar, then status, STOP, the face. */
+/** The desktop top bar (BRIEF §3): Home · Team · Inbox, the ask bar, then status (the mode chip, device dots, the pill and latency; S01), STOP, the face. */
 import { shell } from "../copy/strings";
 import { AskBar } from "./AskBar";
 import { CindroFace } from "./CindroFace";
+import { DeviceDots } from "./DeviceDots";
+import { LatencyLabel } from "./LatencyLabel";
 import type { SizeClass } from "./layout";
 import { LivePill } from "./LivePill";
+import { ModeChip } from "./ModeChip";
 import { NavLinks } from "./NavLinks";
 import { NowPill } from "./NowPill";
 import * as s from "./shell.css";
@@ -20,7 +23,10 @@ export function TopBar({ cls }: { cls: SizeClass }) {
       <AskBar floating={false} short={medium} />
       <div className={s.right}>
         <NowPill />
+        <ModeChip />
+        <DeviceDots />
         <LivePill compact={medium} />
+        <LatencyLabel />
         <div className={s.fixed}>
           <StopButton />
         </div>

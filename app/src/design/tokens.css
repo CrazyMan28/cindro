@@ -122,6 +122,9 @@
   --size-handle-w: 40px;
   --size-handle-h: 5px;
   --size-nav-dot: 5px;
+  --size-wake-face: 160px;
+  --size-wake-dot: 12px;
+  --size-wake-glow: 320px;
   --opacity-disabled: 0.5;
   --opacity-track: 0.22;
   --weight-regular: 400;
@@ -256,6 +259,15 @@
   --dur-stagger: 40ms;
   --dur-breathe: 2400ms;
   --dur-glow-settle: 400ms;
+  --dur-wake-breath: 520ms;
+  --dur-wake-swell: 420ms;
+  --dur-wake-eyes: 260ms;
+  --dur-wake-blink: 140ms;
+  --dur-wake-name: 420ms;
+  --dur-wake-lines: 900ms;
+  --dur-wake-glide: 420ms;
+  --dur-wake-particles: 900ms;
+  --dur-wake-fade: 300ms;
   --dur-peek: 400ms;
   --dur-hold: 600ms;
   --dur-skeleton-delay: 150ms;

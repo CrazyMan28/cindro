@@ -26,6 +26,65 @@ export const ui = {
   askCindroPrefill: (panel: string) => `Help me with ${panel}: `,
 } as const;
 
+/** Connect (S01): pairing this app with Cindro Core. Every problem names its fix. */
+export const connect = {
+  looking: "Looking for Cindro Core…",
+  finding: "Looking on your tailnet…",
+  pairing: (name: string) => `Pairing with ${name}…`,
+  here: { title: "On this PC", hint: "Cindro Core runs on this computer." },
+  remote: { title: "Another computer", hint: "Pair with Cindro Core over Tailscale." },
+  found: "Pick your Cindro Core",
+  unreachable: "Not answering",
+  address: "Address",
+  addressHint: "Its Tailscale name or IP, like cindro-core:8796.",
+  next: "Next",
+  codeTitle: (name: string) => `Pair with ${name}`,
+  codeHint: "On that computer, open Cindro and choose Add a device. Type the 6-digit code it shows.",
+  code: "Pairing code",
+  pair: "Pair",
+  lendTitle: "What can bots use on this computer?",
+  lendHint: "You can change this any time in Devices.",
+  lend: {
+    files: { label: "Files", hint: "Read and write files you share with them." },
+    desktop: { label: "Desktop", hint: "See the screen and use the mouse and keys." },
+    claude: { label: "Claude Code", hint: "Run coding tasks with Claude Code here." },
+  },
+  real: "Real-world actions",
+  realAsk: "Ask me first",
+  realNever: "Never",
+  save: "Save",
+  saveFailed: "Couldn't save that. Try again.",
+  actions: {
+    retry: "Retry",
+    open_tailscale: "Open Tailscale",
+    type_address: "Type the address",
+    pair_again: "Pair again",
+    use_local: "Use this PC",
+  },
+  errors: {
+    none: { what: "No Cindro Core on your tailnet", why: "Check that cindro-core is on and signed in to the same Tailscale." },
+    tailscale_missing: { what: "Tailscale isn't installed", why: "This app finds Cindro Core over Tailscale. Install it, sign in, then retry." },
+    tailscale_signed_out: { what: "Tailscale is signed out", why: "Sign in to Tailscale, then retry." },
+    bad_address: { what: "That address doesn't look right", why: "Type a name or IP with an optional port, like cindro-core:8796." },
+    bad_code: { what: "The code is 6 digits", why: "Type the 6 digits Cindro Core shows." },
+    unreachable: (name: string) => ({ what: `Couldn't reach ${name}`, why: "Your code is kept. Check it's on, then retry." }),
+    refused: { what: "That code didn't work", why: "It may have expired. Get a new code on that computer." },
+    identity: (name: string) => ({
+      what: `This isn't the ${name} you paired with`,
+      why: "Its identity changed, so this app won't connect until you pair again.",
+    }),
+    failed: (code: string) => ({ what: "Pairing didn't finish", why: `Cindro Core said: ${code}.` }),
+  },
+} as const;
+
+/** The wake (BRIEF §6.1): only what Core reported at boot, in plain words. */
+export const wake = {
+  botsAwake: (n: number) => `${String(n)} ${n === 1 ? "bot" : "bots"} awake`,
+  devicesOnline: (n: number) => `${String(n)} ${n === 1 ? "device" : "devices"} online`,
+  needsYou: (n: number) => (n === 1 ? "1 thing needs you" : `${String(n)} things need you`),
+  skipHint: "Press any key to skip",
+} as const;
+
 /** The bot's one-line activity (FEATURES P.activity-status-line). */
 export const activity = {
   thinking: "Thinking",
@@ -41,6 +100,14 @@ export const activity = {
 
 /** The frame (PLAN F09, BRIEF §3): the bars, the ask bar, STOP, the Cindro face and the pill. */
 export const shell = {
+  modeMinutesLeft: (label: string, n: number) => `${label} · ${String(n)} min left`,
+  modeUntil: (label: string, time: string) => `${label} · until ${time}`,
+  modeChip: (text: string) => `Mode: ${text}`,
+  modeEndNow: "End now",
+  devices: "Devices",
+  deviceDot: (name: string, online: boolean) => `${name} · ${online ? "online" : "offline"}`,
+  latencyUnder1: "<1 ms",
+  latencyMs: (n: number) => `${String(n)} ms`,
   mainNav: "Main",
   home: "Home",
   team: "Team",

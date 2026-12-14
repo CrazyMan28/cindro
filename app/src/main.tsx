@@ -3,7 +3,7 @@ import { StrictMode, lazy, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./app";
 import { applyTheme, initialTheme } from "./design/applyTheme";
-import { browserLinkEnv, createLink, watchBrowserKeyFragments } from "./services/linkFactory";
+import { browserLinkEnv, createConnectNative, createLink, watchBrowserKeyFragments } from "./services/linkFactory";
 import "./design/global.css";
 import "./design/tokens.css";
 
@@ -18,6 +18,10 @@ applyTheme(initialTheme(window.location.search));
 // Read (and wipe) the dev-link fragment before the router sees the URL.
 const linkEnv = browserLinkEnv();
 const link = createLink(linkEnv);
+const connectNative = createConnectNative(linkEnv, navigator.userAgent);
+// The app opens on the wake (S01); `?nowake` skips it. The browser build (dev, e2e) shows it
+// only when asked, with `?wake`, so specs land straight on their page.
+const wake = linkEnv.tauri ? !params.has("nowake") : params.has("wake");
 watchBrowserKeyFragments(linkEnv);
 
 // Visual stories exist only in the test bundle (VITE_GALLERY=1); release builds drop this branch.
@@ -33,7 +37,7 @@ createRoot(container).render(
         <Gallery />
       </Suspense>
     ) : (
-      <App link={link} />
+      <App link={link} wake={wake} connectNative={connectNative} />
     )}
   </StrictMode>,
 );

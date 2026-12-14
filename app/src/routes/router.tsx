@@ -6,7 +6,8 @@
  */
 import { createRootRoute, createRoute, createRouter, Navigate, redirect, type RouterHistory } from "@tanstack/react-router";
 import { Shell } from "../shell/Shell";
-import { BotPage, ChatPage, ConnectPage, HomePage, InboxPage, SetupPage, TaskPage, TeamPage } from "./pages";
+import { Connect } from "../screens/connect/Connect";
+import { BotPage, ChatPage, HomePage, InboxPage, SetupPage, TaskPage, TeamPage } from "./pages";
 import { inboxSegment, INBOX_SEGMENTS, parseSearch, taskKind } from "./search";
 
 const rootRoute = createRootRoute({
@@ -52,7 +53,7 @@ const inboxRoute = createRoute({
   component: InboxPage,
 });
 const setupRoute = createRoute({ getParentRoute: () => rootRoute, path: "/setup", component: SetupPage });
-const connectRoute = createRoute({ getParentRoute: () => rootRoute, path: "/connect", component: ConnectPage });
+const connectRoute = createRoute({ getParentRoute: () => rootRoute, path: "/connect", component: Connect });
 
 export const routeTree = rootRoute.addChildren([
   indexRoute,

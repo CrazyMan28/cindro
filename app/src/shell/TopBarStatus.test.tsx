@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 import { App } from "../app";
 import { FakeCore, FakeLink } from "../protocol/link/FakeLink";
 import { memoryStore } from "../protocol/outbox";
-import { latencyText } from "./LatencyLabel";
+import { latencyText } from "./latency";
 
 const MIN = 60_000;
 
@@ -32,8 +32,11 @@ function core(mode: Record<string, unknown> = { mode: "normal" }) {
     machines: [],
     work_waiting: 0,
   }));
-  c.handle("mode.get_active", () => mode);
-  c.handle("mode.clear_override", () => ({ mode: "normal", source: "default" }));
+  // Like Core: get_active answers the current mode, which a change or End now replaces.
+  let current = mode;
+  c.handle("mode.get_active", () => current);
+  c.handle("mode.clear_override", () => (current = { mode: "normal", source: "default" }));
+  c.handle("test.set_mode", (p) => (current = p));
   return c;
 }
 
@@ -45,12 +48,12 @@ function renderApp(c: FakeCore) {
   return link;
 }
 
-const bar = () => screen.getByRole("banner");
+const bar = () => screen.findByRole("banner");
 
 describe("device dots", () => {
   it("shows one labelled dot per device, online or not", async () => {
     renderApp(core());
-    const dots = await within(bar()).findByRole("list", { name: "Devices" });
+    const dots = await within(await bar()).findByRole("list", { name: "Devices" });
     const items = within(dots).getAllByRole("listitem");
     expect(items.map((i) => i.getAttribute("aria-label"))).toEqual(["Work laptop · online", "Pixel · offline"]);
     expect(items[0]).toHaveAttribute("data-online", "true");
@@ -60,7 +63,7 @@ describe("device dots", () => {
   it("refreshes on devices.changed", async () => {
     const c = core();
     renderApp(c);
-    await within(bar()).findByRole("list", { name: "Devices" });
+    await within(await bar()).findByRole("list", { name: "Devices" });
     const before = c.seen("devices.overview").length;
     act(() => { c.emit("devices.changed", { device_id: "d2", state: "online" }); });
     await waitFor(() => { expect(c.seen("devices.overview").length).toBeGreaterThan(before); });
@@ -76,7 +79,7 @@ describe("latency", () => {
 
   it("shows the measured round trip once connected", async () => {
     renderApp(core());
-    expect(await within(bar()).findByText(/^(<1|\d+) ms$/)).toBeInTheDocument();
+    expect(await within(await bar()).findByText(/^(<1|\d+) ms$/)).toBeInTheDocument();
   });
 });
 
@@ -85,13 +88,13 @@ describe("mode chip", () => {
     const c = core();
     renderApp(c);
     await waitFor(() => { expect(c.seen("mode.get_active").length).toBeGreaterThan(0); });
-    expect(within(bar()).queryByRole("button", { name: /Mode/ })).toBeNull();
+    expect(within(await bar()).queryByRole("button", { name: /Mode/ })).toBeNull();
   });
 
   it("shows the active mode with its countdown, and End now clears the override", async () => {
     const c = core({ mode: "focus", label: "Focus", source: "manual", until: Date.now() + 42 * MIN });
     renderApp(c);
-    const chip = await within(bar()).findByRole("button", { name: /Mode: Focus · 4[12] min left/ });
+    const chip = await within(await bar()).findByRole("button", { name: /Mode: Focus · 4[12] min left/ });
     fireEvent.click(chip);
     fireEvent.click(await screen.findByRole("button", { name: "End now" }));
     await waitFor(() => { expect(c.seen("mode.clear_override")).toHaveLength(1); });
@@ -100,8 +103,12 @@ describe("mode chip", () => {
   it("follows mode.changed", async () => {
     const c = core({ mode: "focus", label: "Focus", source: "manual", until: 0 });
     renderApp(c);
-    await within(bar()).findByRole("button", { name: "Mode: Focus" });
-    act(() => { c.emit("mode.changed", { mode: "normal", source: "default" }); });
-    await waitFor(() => { expect(within(bar()).queryByRole("button", { name: /Mode/ })).toBeNull(); });
+    const banner = await bar();
+    await within(banner).findByRole("button", { name: "Mode: Focus" });
+    act(() => {
+      void c.dispatch("test.set_mode", { mode: "normal", source: "default" });
+      c.emit("mode.changed", { mode: "normal", source: "default" });
+    });
+    await waitFor(() => { expect(within(banner).queryByRole("button", { name: /Mode/ })).toBeNull(); });
   });
 });

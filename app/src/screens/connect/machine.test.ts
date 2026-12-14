@@ -4,7 +4,7 @@
  * DoD: every error phase has an action (Open Tailscale, Retry, Pair again).
  */
 import { describe, expect, it } from "vitest";
-import { actionsFor, connect, type ConnectEvent, type ConnectState, initial, isError } from "./machine";
+import { actionsFor, connect, type ConnectEvent, type ConnectState, initial, isError, serverName } from "./machine";
 
 const run = (s: ConnectState, ...events: ConnectEvent[]) => events.reduce(connect, s);
 const lend = { files: true, desktop: false, claude: true, real: "ask" as const };
@@ -108,6 +108,7 @@ describe("pairing", () => {
     const s = run(code, { type: "submit_code", code: "123456" }, { type: "pair_failed", code: "offline" });
     expect(s).toMatchObject({ phase: "code", error: "unreachable" });
     expect(actionsFor(s).map((a) => a.id)).toContain("retry");
+    expect(run(s, { type: "retry" })).toEqual({ phase: "pairing", platform: "linux", host: "core:8796", code: "123456" });
   });
 
   it("a refused or expired code asks for a new one", () => {
@@ -179,5 +180,16 @@ describe("use_local", () => {
   it("goes back to probing the local Core", () => {
     const s: ConnectState = { phase: "identity_changed", platform: "windows", host: "h:1" };
     expect(run(s, { type: "use_local" })).toEqual({ phase: "probing", platform: "windows" });
+  });
+});
+
+describe("serverName", () => {
+  it.each([
+    ["cindro-core.tail1.ts.net:8796", "cindro-core"],
+    ["cindro-core:8796", "cindro-core"],
+    ["10.0.0.5:8796", "10.0.0.5"],
+    ["box", "box"],
+  ])("names %s as %s", (host, name) => {
+    expect(serverName(host)).toBe(name);
   });
 });

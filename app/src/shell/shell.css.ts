@@ -658,3 +658,63 @@ export const srOnly = style({
 
 /** A row of page actions (Connect). */
 export const actions = style({ display: "flex", flexWrap: "wrap", gap: vars.space.s3 });
+
+// ── S01: device dots, latency, mode chip ─────────────────────────────────────
+
+export const deviceDots = style({
+  display: "inline-flex",
+  alignItems: "center",
+  gap: vars.space.s2,
+  margin: 0,
+  padding: 0,
+  listStyle: "none",
+});
+
+export const deviceDot = styleVariants({
+  on: { ...dotBase, background: vars.color.green },
+  off: { ...dotBase, background: vars.color.mut },
+});
+
+export const latency = style({
+  fontSize: vars.type.status.size,
+  fontWeight: vars.type.status.weight,
+  color: vars.color.mut,
+  fontVariantNumeric: vars.type.timer.numeric,
+  whiteSpace: "nowrap",
+});
+
+export const modeWrap = style({ position: "relative", flex: "none" });
+
+export const modeChip = style({
+  display: "inline-flex",
+  alignItems: "center",
+  height: vars.size.chip,
+  padding: `0 ${vars.space.s5}`,
+  borderRadius: vars.radius.pill,
+  border: "none",
+  background: vars.color.s1,
+  boxShadow: vars.elevation.e1.shadow,
+  color: vars.color.fg,
+  fontSize: vars.type.status.size,
+  fontWeight: vars.type.status.weight,
+  fontVariantNumeric: vars.type.timer.numeric,
+  whiteSpace: "nowrap",
+  cursor: "pointer",
+  transition: `background-color ${vars.duration.tap} ${vars.curve.out}`,
+  selectors: { "&:hover": { background: vars.color.s4Hover }, "&:focus-visible": focusRing },
+});
+
+export const modePopover = style({
+  position: "absolute",
+  top: `calc(100% + ${vars.space.s2})`,
+  right: 0,
+  zIndex: Z.overlay,
+  display: "flex",
+  flexDirection: "column",
+  gap: vars.space.s3,
+  padding: vars.space.s4,
+  borderRadius: vars.radius.card,
+  background: vars.color.s2,
+  boxShadow: vars.elevation.e2.shadow,
+  whiteSpace: "nowrap",
+});
