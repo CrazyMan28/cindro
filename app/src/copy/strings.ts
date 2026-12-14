@@ -212,7 +212,6 @@ export const pages = {
     suggestion: "A suggestion waits for your review",
     /** Coming up kinds: Core's briefing, recap and prep rows; everything else is a routine. */
     kinds: { briefing: "Briefing", recap: "Recap", prep: "Prep", routine: "Routine" },
-    setupDone: (done: number, total: number) => `${String(done)} of ${String(total)} done`,
     /** Countdowns (S02). */
     soon: "in under a minute",
     inMin: (n: number) => `in ${String(n)} min`,
