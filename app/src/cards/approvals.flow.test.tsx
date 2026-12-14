@@ -132,7 +132,7 @@ describe("approval cards in the chat (S06)", () => {
   });
 
   it("forwarded_to_phone turns Approve into the Waiting for your phone pill and opens the sheet", async () => {
-    const { history } = open("/team/forge", core({ respond: () => err("forwarded_to_phone"), pin: { usable: false, approval_phones: ["Pixel"] } }));
+    const { history } = open("/team/forge", core({ respond: () => err("forwarded_to_phone"), pin: { usable: false, approval_phones: [{ device_id: "dev_pixel", biometric: true, enrolled_at: 1 }] } }));
     const a = await card();
     fireEvent.click(within(a).getByRole("button", { name: "Approve" }));
     expect(await within(a).findByRole("status")).toHaveTextContent("Waiting for your phone");

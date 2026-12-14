@@ -457,6 +457,67 @@ describe("S06: resolved approvals, answered questions and actions", () => {
     expect(s1.resolved.ap_1).toMatchObject({ decision: "deny", by: "", at: 30_000 });
   });
 
+  it("approval.status unknown is not an answer: Core says it for live kinds it doesn't track (proxmox-op, takeover, brain)", () => {
+    const s0 = run([e(ev.approval_requested)]);
+    expect(ingest(s0, rpc("approval.status", { approval_id: "ap_1" }, { approval_id: "ap_1", state: "unknown" }))).toBe(s0);
+  });
+
+  it("only Core's final states resolve from approval.status (always counts as allow)", () => {
+    const s0 = run([e(ev.approval_requested)]);
+    expect(ingest(s0, rpc("approval.status", { approval_id: "ap_1" }, { approval_id: "ap_1", state: "always" })).resolved.ap_1).toMatchObject({ decision: "allow" });
+    expect(ingest(s0, rpc("approval.status", { approval_id: "ap_1" }, { approval_id: "ap_1", state: "expired" })).resolved.ap_1).toMatchObject({ decision: "expired" });
+    expect(ingest(s0, rpc("approval.status", { approval_id: "ap_1" }, { approval_id: "ap_1", state: "mystery" }))).toBe(s0);
+  });
+
+  it("keeps apply_error, the note and the chat link on the receipt", () => {
+    const worker = { ...ev.approval_requested.data, session_id: "s_worker", chat_session_id: "s_forge", job_id: "job_4", job_title: "Clean the build" };
+    const s = run([
+      e({ event: "approval.requested", data: worker }),
+      e({ event: "approval.resolved", data: { approval_id: "ap_1", decision: "allow", by_device: "admin", session_id: "s_worker", apply_error: "the workspace is gone" } }, 12_000),
+    ]);
+    expect(s.resolved.ap_1).toMatchObject({ session_id: "s_worker", chat_session_id: "s_forge", job_id: "job_4", job_title: "Clean the build", apply_error: "the workspace is gone" });
+    const stop = run([e({ event: "approval.resolved", data: { approval_id: "ap_2", decision: "deny", session_id: "s_exec", note: "emergency stop", chat_session_id: "s_forge" } })]);
+    expect(stop.resolved.ap_2).toMatchObject({ by: "", note: "emergency stop", chat_session_id: "s_forge" });
+  });
+
+  it("keeps an approval's chat link from approval.requested", () => {
+    const s = run([e({ event: "approval.requested", data: { ...ev.approval_requested.data, session_id: "s_worker", chat_session_id: "s_forge", job_id: "job_4", job_title: "Clean the build" } })]);
+    expect(s.approvals.ap_1).toMatchObject({ chat_session_id: "s_forge", job_id: "job_4", job_title: "Clean the build" });
+  });
+
+  it("an answer Core took is recorded on the approval and its receipt, with the scope it got", () => {
+    const params = { session_id: "s_exec", approval_id: "ap_1", decision: "allow", scope: "task" };
+    // Core announces the resolve before it answers (ControlServer.cpp announceApprovalResolved, then success).
+    const s = run([e(ev.approval_requested), e(ev.approval_resolved, 12_000), rpc("approval.respond", params, {})]);
+    expect(s.resolved.ap_1).toMatchObject({ decision: "allow", scope: "task" });
+    // A grant Core couldn't save: approved once only (handleApprovalRespond's warning).
+    const w = run([e(ev.approval_requested), e(ev.approval_resolved, 12_000), rpc("approval.respond", params, { warning: "The action was approved once. disk full" })]);
+    expect(w.resolved.ap_1).toMatchObject({ scope: "once", warning: "The action was approved once. disk full" });
+  });
+
+  it("an approval Core took an answer for and no longer lists is resolved by approval.pending (kinds Core settles without approval.resolved)", () => {
+    const params = { session_id: "s_exec", approval_id: "ap_1", decision: "deny" };
+    const s0 = run([e(ev.approval_requested), rpc("approval.respond", params, {}, 11_000)]);
+    // Still pending until Core's own list says otherwise: nothing optimistic.
+    expect(s0.approvals.ap_1).toBeDefined();
+    const s1 = ingest(s0, rpc("approval.pending", {}, { approvals: [] }, 12_000));
+    expect(s1.approvals).toEqual({});
+    expect(s1.resolved.ap_1).toMatchObject({ decision: "deny", by: "admin", question: "Run rm -rf build?", at: 12_000 });
+    // One that just ran out (no answer sent) simply leaves.
+    const s2 = ingest(run([e(ev.approval_requested)]), rpc("approval.pending", {}, { approvals: [] }));
+    expect(s2.resolved).toEqual({});
+  });
+
+  it("keeps only the newest finished actions; waiting ones are never dropped", () => {
+    let s = run([e({ event: "action.updated", data: { action_id: "live", approval_id: "ap_live", session_id: "s", status: "awaiting_approval" } }, 500)]);
+    for (let i = 0; i < KEEP.endedActions + 5; i++) {
+      s = ingest(s, e({ event: "action.updated", data: { action_id: `act_${String(i)}`, session_id: "s", status: "completed" } }, 1_000 + i));
+    }
+    expect(Object.values(s.actions).filter((a) => a.status === "completed")).toHaveLength(KEEP.endedActions);
+    expect(s.actions.act_0).toBeUndefined();
+    expect(s.actions.live?.status).toBe("awaiting_approval");
+  });
+
   it("keeps only the newest receipts", () => {
     let s = emptyState();
     for (let i = 0; i < KEEP.resolvedApprovals + 5; i++) {
