@@ -276,7 +276,7 @@ export function useUndoToast(): <M extends MethodName>(text: string, method: M, 
 /** Closes the sheet and puts these words, ready to send, in Cindro's chat. */
 export function useAskWords(): (words: string) => void {
   const navigate = useNavigate();
-  const sid = useChatSession("exec", undefined);
+  const sid = useChatSession("exec", undefined).sid;
   return useCallback(
     (words: string) => {
       setDraft(sid ?? "bot:exec", words);

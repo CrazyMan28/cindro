@@ -33,7 +33,6 @@ import {
 } from "../../../services/connected";
 import { SecureField, type SecureFieldHandle } from "../../../ui/SecureField";
 import { Segmented } from "../../../ui/Segmented";
-import { Skeleton } from "../../../ui/Skeleton";
 import { useReducedMotion } from "../../../shell/useReducedMotion";
 import { Toggle3 } from "../../../ui/Toggle3";
 import { Section } from "../you/Section";
@@ -54,8 +53,7 @@ export function ToolsSection() {
   const ready = servers && addOns;
   const needs = changed?.length ?? 0;
   return (
-    <Section row="tools" title={t.title}>
-      <Skeleton loading={!ready} onRetry={() => { refetch(); }} lines={1}>
+    <Section row="tools" title={t.title} loading={!ready} onRetry={() => { refetch(); }} lines={1}>
         {ready && (
           <div className={s.itemHead}>
             <div className={s.itemText}>
@@ -67,7 +65,6 @@ export function ToolsSection() {
             </button>
           </div>
         )}
-      </Skeleton>
       {ready && (
         <Fold open={open} className={s.groups}>
           {changed && changed.length > 0 && <ChangedTools changed={changed} />}

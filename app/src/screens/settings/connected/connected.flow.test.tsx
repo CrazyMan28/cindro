@@ -277,7 +277,8 @@ describe("the Connected tile (P03)", () => {
     const tile = within(d).getByRole("button", { name: /^Connected/ });
     await waitFor(() => { expect(tile).toHaveTextContent("3 need you"); });
     expect(tile).not.toHaveTextContent("All connected");
-    expect(tile).toHaveAttribute("data-tone", "needs");
+    // S12's tiles mark the summary itself.
+    expect(within(tile).getByText("3 need you")).toHaveAttribute("data-tone", "needs");
     const t = await tools(panel);
     const groups = within(t).getAllByRole("list").map((l) => l.getAttribute("aria-label"));
     expect(groups[0]).toBe("Changed tools");

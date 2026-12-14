@@ -28,7 +28,6 @@ import {
   plainText,
 } from "../../../services/connected";
 import { SecureField, type SecureFieldHandle } from "../../../ui/SecureField";
-import { Skeleton } from "../../../ui/Skeleton";
 import { Toggle3 } from "../../../ui/Toggle3";
 import { Section } from "../you/Section";
 import * as s from "./connected.css";
@@ -50,16 +49,14 @@ export function AccountsSection() {
       )
     : [];
   return (
-    <Section row="accounts" title={a.title}>
-      <Skeleton loading={!data} onRetry={() => { refetch("accounts"); }} lines={3}>
-        {data && (
-          <ul className={s.list} aria-label={a.title} onKeyDown={moveRows}>
-            {rows.map(({ id, conn }) => (
-              <AccountRow key={id} service={id} conn={conn} grants={data.grants} scopes={data.scopes} />
-            ))}
-          </ul>
-        )}
-      </Skeleton>
+    <Section row="accounts" title={a.title} loading={!data} onRetry={() => { refetch("accounts"); }} lines={3}>
+      {data && (
+        <ul className={s.list} aria-label={a.title} onKeyDown={moveRows}>
+          {rows.map(({ id, conn }) => (
+            <AccountRow key={id} service={id} conn={conn} grants={data.grants} scopes={data.scopes} />
+          ))}
+        </ul>
+      )}
     </Section>
   );
 }
@@ -154,7 +151,7 @@ function AccountOpen(p: { service: Service; name: string; conn: Connection; gran
 }
 
 function WhoCanUse({ service, name, conn, grants, scopes }: { service: Service; name: string; conn: Connection; grants: Grants; scopes: string[] }) {
-  const bots = useBotRows();
+  const bots = useBotRows().rows;
   const headId = useId();
   const [editing, setEditing] = useState<string | undefined>(undefined);
   const [back, setBack] = useState<string | undefined>(undefined);

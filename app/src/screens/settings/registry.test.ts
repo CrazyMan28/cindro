@@ -44,6 +44,7 @@ describe("the Settings registry", () => {
       briefing: "briefing",
       routines: "automation",
       accounts: "connections",
+      tools: null,
       pair: "pair",
       devices: "device",
       extension: "device",

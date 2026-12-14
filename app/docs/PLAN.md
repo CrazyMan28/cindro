@@ -1278,7 +1278,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - DoD: a deferred reply shows progress, never a frozen button.
 
 **P06 Settings › Permissions**
-- Features: A.policy-autonomy, A.security-reviewer, A.security-center (panels), C.security-policy, P.security-permissions, C.emergency-stop (Off switches, domains, Restore points), N.lock-gate-security (Off switches), A, A.mcp-plugins (Tool studio and gateway tokens: handed over by P03).bots-team (Teammates: who may message whom, from P02).
+- Features: A.policy-autonomy, A.security-reviewer, A.security-center (panels), C.security-policy, P.security-permissions, C.emergency-stop (Off switches, domains, Restore points), N.lock-gate-security (Off switches), A.mcp-plugins (Tool studio and gateway tokens: handed over by P03), A.bots-team (Teammates: who may message whom, from P02).
 - Files: `src/screens/settings/permissions/*`, `src/screens/settings/permissions/ToolStudio.tsx`.
 - Deps: S12 S06, P03.
 - From P03 (review fixes): **Tool studio** (Detailed only): `mcp.studio.devices/matrix/native`, which tool may run on which device; **gateway tokens**: `mcp.gateway.token` (mint and show once, write-only after); **quarantined tools** (`mcp.pins.list` state `quarantined`) as an Overview problem with its fix (Allow → `mcp.pins.approve`) and in Home's Needs you. P03 keeps the Allow in Tools & add-ons.
