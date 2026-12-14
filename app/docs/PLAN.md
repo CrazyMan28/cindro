@@ -342,6 +342,39 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Tests first: rendering for every `ev.kind`; `aside` hidden in Simple; the 12k cap with full Copy; "Thinking… Ns" → "Thought for Ns" from timestamps; history paging (`limit:60`, `before_seq`, `max_field_chars`); Stop shown on reopen with no `final`; `final{cancelled}` → "Stopped"; lossless Simple/Detailed switch keeps the anchor; reply chip → bubble morph sends text; the model chip shows the running model and fallback reason; the TodayStrip only in the executive chat; "Caught up · N new" toast.
 - Live test: e2e `@live`: send → stream → final with the mock brain; reopen a long chat (500 seeded events) under 100 ms from cache; cancel → "Stopped".
 - DoD: virtualized thread, no frame over 16 ms at 2,000 messages. Wire F07's cassette daemon into the Playwright `e2e` layer with a cassette of the app's own connect and one turn (F07 Outcome).
+- **Build notes (2026-12-14, before the red commit):**
+  - **Core shapes** (core/src/Protocol.cpp `NormalizedBrainEvent`, daemon ControlServer):
+    - Session events are `session.event{session_id, seq, ts, ev}`. `ev.kind` is one of thread_started, turn_started, thinking{text}, message{role, text, message_id?, aside?, via?, suggested_replies?}, message_delta{text}, tool_call{call_id, name, args, server?}, tool_result{call_id, ok?, output/result}, approval, chat_card{card_id, card_type, title, spec}, widget_state, attachment{file_id, name, mime, size, caption?}, diff{path?, diff/patch}, usage{tokens…, model?}, final{cancelled?}, error{message} or driving.state.
+    - `session.history{session_id, compact:true, limit:60, max_field_chars:16000, before_seq?}` → `{events:[{seq, ts, ev}], session:{id, model, brain, state, standing_bot_id}, last_seq}`.
+    - `session.replayed{session_id, last_seq}` ends a resume replay.
+    - `session.cancel{session_id}` stops a turn.
+    - `session.send` goes through F06's outbox.
+  - **Store** (`store/ingest.ts`): each SessionView also keeps `rows`, its sequenced events (`{seq, ts, ev}`), from live events and history pages, deduped by seq and in seq order. It also keeps `oldestSeq` and `hasOlder` (the last page was full). `messages`, `streaming` and the turn state stay as they are.
+  - **Model** (`screens/chat/thread.ts`, pure): `threadItems(rows, {detail})` turns rows into items:
+    - **message**: capped at 12,000 characters on screen with `truncated`; Copy copies the full text. An `aside` message shows only in Detailed. Chips come from `suggested_replies` on the latest assistant `via:send_message` message, at most 4, and only while no user message follows it.
+    - **thinking**: one block per turn. "Thinking… Ns" counts from the first thinking ts while live; when the next event lands it freezes at "Thought for Ns", from the timestamps.
+    - **tool**: a call paired with its result by `call_id`; Detailed only.
+    - **card**: `chat_card`, rendered by a small registry. Unknown types get a titled fallback; S06 adds the real cards.
+    - **attachment**, **diff** (read-only; Stage, Revert, Commit and Open PR are S08 and P05), **usage** (Detailed) and **error**.
+    - **stopped**: from `final{cancelled}`.
+    - Not shown: turn_started, thread_started, message_delta (the live bubble comes from `streaming`), widget_state and approval (the card is S06's).
+    - `anchorKey` / `restoreAnchor` keep the first visible item in place across a Simple/Detailed switch.
+    - `historyParams(oldestSeq?)` gives the paging params.
+  - **UI** (`screens/chat/`):
+    - **BotSpace** is the route for `/team/$botId` (standing chat via `bots.standing`) and `/team/$botId/s/$sessionId`. Its header holds face 32, name, ActivityLine, the ModelChip, a Simple/Detailed switch (per-screen override in `ui.prefs.screens.chat.detail`, falling back to the global `detail`) and Stop while a turn runs (also on reopen with no `final`).
+    - **TodayStrip** shows only in the executive's chat: "N need you · next routine at T · M tasks running". It collapses, and that is remembered in localStorage.
+    - **Thread** (`role="log"`) is virtualized with @tanstack/react-virtual. It has Load earlier, follows the bottom when already there, and shows the "Caught up · N new" toast after `session.replayed` (tap scrolls to the first new item).
+    - **Message** shows the bubble, Copy and the cap notice.
+    - **ThinkingBlock** is collapsed and expands to the text.
+    - **ReplyChips**: a tapped chip morphs into the user's bubble (shared `layoutId`) and sends through the outbox.
+    - **ModelChip** shows the model actually running: `usage.model` when a turn reported it, else the session's `model`. When they differ it reads "Running X instead of Y". **Core gap:** Core sends no fallback reason.
+  - **Cards** (`src/cards/`): DiffCard (path, +/− counts, unified lines), AttachmentCard (name, size, caption; images through `attachment.get`) and FileOfferCard (`file.offer`; Save through `file.get` as a download). The A07 native save and share comes later.
+  - **Not in S04**:
+    - SetupProgress belongs to S11 (onboarding), so it isn't built here.
+    - The composer is S05; S04 sends only from reply chips. The live test sends over RPC.
+    - Approval, question and the other chat cards are S06.
+    - Diff actions are S08 and P05.
+  - **Cassette e2e**: `tests/e2e/chat.cassette.spec.ts` replays a recorded cassette (the app's connect plus one mock-brain turn) through F07's fake daemon in the Playwright `e2e` project.
 
 **S05 Composer**
 - Features: A.chat-sessions (send, cancel), P.talk-while-working, P.job-cards-stop (Stop next to Send), A.plan-mode (mode pill), N.coworker-session (mode pill), N.clipboard-image-paste, M.slash-palette-quick-switcher (slash menu), A.skills-commands-review (commands), C.chat-sessions (images, haptics hook).
