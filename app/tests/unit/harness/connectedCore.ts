@@ -7,6 +7,7 @@ import { createElement } from "react";
 import { render, screen, within } from "@testing-library/react";
 import { vi } from "vitest";
 import { App } from "../../../src/app";
+import type { Capabilities } from "../../../src/protocol/contractC/capabilities";
 import { TierGate } from "../../../src/protocol/contractC/tierGate";
 import type { LinkRole } from "../../../src/protocol/link/CoreLink";
 import { FakeCore, FakeLink } from "../../../src/protocol/link/FakeLink";
@@ -58,10 +59,14 @@ export function connectedCore(): FakeCore {
   return c;
 }
 
-/** A paired device of the given role, with Core's tier map for the phone. */
-export function roleLink(c: FakeCore, role: "client" | "phone") {
+/**
+ * A paired device of the given role, with Core's tier map for the phone (empty unless given) and
+ * the phone's fingerprint prompt (always yes unless given).
+ */
+export function roleLink(c: FakeCore, role: "client" | "phone", opts: { caps?: Capabilities; confirm?: (reason: string) => Promise<boolean> } = {}) {
+  const confirm = opts.confirm ?? (() => Promise.resolve(true));
   class RoleLink extends FakeLink {
-    private readonly tier = new TierGate(new Map(), { role, confirm: () => Promise.resolve(true) });
+    private readonly tier = new TierGate(opts.caps ?? new Map(), { role, confirm });
     override get role(): LinkRole {
       return role;
     }

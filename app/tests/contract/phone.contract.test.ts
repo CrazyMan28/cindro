@@ -3,10 +3,12 @@
  * parses every answer). A fresh Core has no Mistral key, no phone server and no Twilio number, so
  * the phone server's own settings refuse with `phone_not_configured`. Set JARVISD.
  */
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import "../../src/protocol/contractA/methods";
 import { CoreError } from "../../src/protocol/contractA/errors";
-import { SETUP_STEPS } from "../../src/protocol/contractA/methods/phone";
+import { SETUP_STEPS, unheld } from "../../src/protocol/contractA/methods/phone";
 import { WsLink } from "../../src/protocol/link/WsLink";
 import { trackFailures } from "./harness/failures";
 import { startJarvisd, type Jarvisd } from "./harness/jarvisd";
@@ -95,5 +97,60 @@ describe("P09 methods against a live jarvisd", () => {
   it("without Twilio or a phone server, Core says so by code", async () => {
     expect(await code(link().call("phone.twilio_caller_ids_list", {}))).toBe("twilio_not_configured");
     expect(await code(link().call("phone.http", { method: "GET", path: "/api/screening" }))).toBe("phone_not_configured");
+  });
+});
+
+/**
+ * A Core whose computer was once open to bots (the `host-authority-exposed` latch) holds the
+ * *reads* `phone.setup {status}` and `phone.config {get|test}` for an OK: ControlServer lists both
+ * methods as authority mutations for every action (Core gap, FEATURES). The app reads that answer
+ * as its own state (`read_held`), never as data. A recovery PIN is set first, so Core can ask.
+ */
+describe("P09 reads on a Core that was once exposed", () => {
+  let e: Jarvisd | undefined;
+  let held: WsLink | undefined;
+
+  beforeAll(async () => {
+    e = await startJarvisd({});
+    const first = new WsLink({ url: e.url, token: e.adminToken });
+    await first.connect();
+    await first.call("recovery_pin.set", { pin: "482916" });
+    first.close();
+    writeFileSync(join(e.home, ".config", "jarvis", "host-authority-exposed"), "cindro-host-authority-exposure-v1\n", { mode: 0o600 });
+    await e.restart();
+    held = new WsLink({ url: e.url, token: e.adminToken });
+    await held.connect();
+  }, 120_000);
+
+  afterAll(async () => {
+    held?.close();
+    await e?.stop({ failed: failed() });
+  });
+
+  const on = () => {
+    if (!held) throw new Error("jarvisd did not start (see beforeAll)");
+    return held;
+  };
+
+  it("phone.setup status and phone.config get/test answer needs_approval, not data", async () => {
+    for (const [method, params] of [
+      ["phone.setup", { action: "status" }],
+      ["phone.config", { action: "get" }],
+      ["phone.config", { action: "test" }],
+    ] as const) {
+      const raw = (await on().callRaw(method, params)) as Record<string, unknown>;
+      expect(raw).toMatchObject({ needs_approval: true, state: "awaiting_authorization" });
+      expect(raw).not.toHaveProperty("steps");
+    }
+  });
+
+  it("the app's read says so by code (read_held)", async () => {
+    expect(await code(on().call("phone.setup", { action: "status" }).then(unheld))).toBe("read_held");
+    expect(await code(on().call("phone.config", { action: "get" }).then(unheld))).toBe("read_held");
+  });
+
+  it("the call settings and the permissions list are still read at once", async () => {
+    expect(typeof (await on().call("phone.calls.settings", { action: "get" })).answer_calls).toBe("boolean");
+    expect((await on().call("phone.policy.list", {})).capabilities.length).toBeGreaterThan(0);
   });
 });

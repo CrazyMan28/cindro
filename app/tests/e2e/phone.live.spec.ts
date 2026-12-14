@@ -1,21 +1,34 @@
 import { expect, type Page, test } from "@playwright/test";
 import { startJarvisd, type Jarvisd } from "../contract/harness/jarvisd";
+import { RawCore } from "./rawCore";
 
 /**
  * P09 live: a fresh Core. Connected › Phone calls › Who answers: turn "Bots answer calls" off;
- * a fresh page shows it still off (the phone.calls.settings round trip). Phone permissions shows
- * Core's seven rows.
+ * Core itself then says it's off (read straight from Core, not from the page), and a page in a
+ * new browser context, with nothing kept from the first, shows it off too (the
+ * phone.calls.settings round trip). Phone permissions shows Core's rows less Unknown callers,
+ * which Screening holds.
+ *
+ * Core is read back with RawCore: the app's WsLink needs Vite's env, which Playwright's Node side
+ * doesn't have.
  */
 let d: Jarvisd | undefined;
+let raw: RawCore | undefined;
 
 test.afterEach(async () => {
+  raw?.close();
+  raw = undefined;
   await d?.stop();
   d = undefined;
 });
 
-test("@live phone calls: Bots answer calls round trip, and the seven phone permissions", async ({ page }) => {
+test("@live phone calls: Bots answer calls round trip, and the phone permissions", async ({ page, browser }) => {
   test.setTimeout(150_000);
   d = await startJarvisd({});
+  raw = await RawCore.open(d.url, d.adminToken);
+  const core = raw;
+  const answers = async () => ((await core.callRaw("phone.calls.settings", { action: "get" })) as { answer_calls?: boolean }).answer_calls;
+  expect(await answers()).toBe(true);
   const frag = new URLSearchParams({ core: d.url, key: d.adminToken }).toString();
   await page.setViewportSize({ width: 1280, height: 800 });
   const openFold = async (name: string, on: Page = page) => {
@@ -32,9 +45,12 @@ test("@live phone calls: Bots answer calls round trip, and the seven phone permi
   await expect(sw).toHaveAttribute("aria-checked", "true", { timeout: 15_000 });
   await sw.click();
   await expect(sw).toHaveAttribute("aria-checked", "false");
+  // Core saved it: read straight from Core, not from the page.
+  await expect.poll(answers, { timeout: 15_000 }).toBe(false);
 
-  // A fresh page reads Core again: nothing kept from the first one.
-  const again = await page.context().newPage();
+  // A new browser context keeps nothing from the first page (no restored query cache).
+  const fresh = await browser.newContext({ baseURL: test.info().project.use.baseURL });
+  const again = await fresh.newPage();
   await again.setViewportSize({ width: 1280, height: 800 });
   await again.goto(`/home?sheet=connected#${frag}`);
   who = await openFold("Who answers", again);
@@ -42,5 +58,6 @@ test("@live phone calls: Bots answer calls round trip, and the seven phone permi
 
   const perms = again.getByRole("region", { name: "Phone calls" }).getByRole("region", { name: "Phone permissions" });
   await perms.getByRole("button", { name: "Open Phone permissions" }).click();
-  await expect(perms.getByRole("list", { name: "Phone permissions" }).getByRole("radiogroup")).toHaveCount(7, { timeout: 15_000 });
+  await expect(perms.getByRole("list", { name: "Phone permissions" }).getByRole("radiogroup")).toHaveCount(6, { timeout: 15_000 });
+  await fresh.close();
 });
