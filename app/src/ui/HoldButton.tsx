@@ -20,10 +20,11 @@ export interface HoldButtonProps {
    * red only while held. Its size never changes while held.
    */
   tone?: "default" | "stop";
+  disabled?: boolean;
 }
 
 /** Commits only after a full press-and-hold; releasing early cancels. A ring fills meanwhile. */
-export function HoldButton({ onHold, holdMs = ms("hold"), children, tone = "default" }: HoldButtonProps) {
+export function HoldButton({ onHold, holdMs = ms("hold"), children, tone = "default", disabled = false }: HoldButtonProps) {
   const id = useId();
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const tick = useRef<(() => void) | null>(null);
@@ -45,7 +46,7 @@ export function HoldButton({ onHold, holdMs = ms("hold"), children, tone = "defa
   }, []);
 
   const start = useCallback(() => {
-    if (timer.current) return;
+    if (timer.current || disabled) return;
     setHolding(true);
     if (prefersReducedMotion()) {
       const clock = sharedClock();
@@ -61,7 +62,7 @@ export function HoldButton({ onHold, holdMs = ms("hold"), children, tone = "defa
       setHolding(false);
       onHold();
     }, holdMs);
-  }, [holdMs, onHold]);
+  }, [holdMs, onHold, disabled]);
 
   useEffect(() => cancel, [cancel]);
 
@@ -73,6 +74,7 @@ export function HoldButton({ onHold, holdMs = ms("hold"), children, tone = "defa
       className={tone === "stop" ? `${s.hold} ${s.holdStop}` : s.hold}
       data-tone={tone}
       data-holding={holding ? "true" : "false"}
+      disabled={disabled}
       aria-describedby={id}
       onPointerDown={start}
       onPointerUp={cancel}
@@ -110,7 +112,8 @@ export function HoldButton({ onHold, holdMs = ms("hold"), children, tone = "defa
           {left !== null && <span className={s.holdCount}>{ui.holdCountdown((left / 1000).toFixed(1))}</span>}
         </>
       )}
-      <span id={id} className={s.srOnly}>
+      {/* Hidden from the name; still read as the button's description through aria-describedby. */}
+      <span id={id} className={s.srOnly} aria-hidden="true">
         {ui.holdToConfirm}
       </span>
     </button>

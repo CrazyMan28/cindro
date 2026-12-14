@@ -1,6 +1,7 @@
 /**
- * A wrapping radio group of chips or swatches (P02): one tab stop, arrow keys move the choice and
- * the focus together (WAI-ARIA radio group). `swatch` draws each option as its colour.
+ * A wrapping radio group of chips or swatches (P02): one tab stop. For a draft (nothing sent
+ * yet) arrow keys move the choice and the focus together (WAI-ARIA radio group). `swatch` draws
+ * each option as its colour, in one row that scrolls sideways on a phone.
  */
 import type { CSSProperties, KeyboardEvent } from "react";
 import * as s from "./howitworks.css";
@@ -14,6 +15,7 @@ export interface Choice<T extends string> {
 
 export function Choices<T extends string>({ label, options, value, onChange }: { label: string; options: readonly Choice<T>[]; value: T | undefined; onChange: (id: T) => void }) {
   const current = Math.max(0, options.findIndex((o) => o.id === value));
+  const swatches = options.some((o) => o.colour);
   const onKey = (i: number) => (e: KeyboardEvent<HTMLButtonElement>) => {
     const by = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
     if (!by) return;
@@ -25,7 +27,7 @@ export function Choices<T extends string>({ label, options, value, onChange }: {
     (e.currentTarget.parentElement?.children[n] as HTMLElement | undefined)?.focus();
   };
   return (
-    <div role="radiogroup" aria-label={label} className={s.choices}>
+    <div role="radiogroup" aria-label={label} className={swatches ? s.swatches : s.choices}>
       {options.map((o, i) => (
         <button
           key={o.id}

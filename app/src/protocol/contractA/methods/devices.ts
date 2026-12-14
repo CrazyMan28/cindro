@@ -19,12 +19,13 @@ const held = {
   approval_id: z.string().optional(),
 };
 
+/** A code, or (on an exposed host) a held answer with no code: `needs_approval` and an `approval_id`. */
 export const pairCode = z
   .object({
-    code: z.string(),
+    code: z.string().default(""),
     payload: z.string().default(""),
     qr_svg: z.string().default(""),
-    expires_at: z.number(),
+    expires_at: z.number().default(0),
     ...held,
   })
   .loose();
@@ -54,7 +55,7 @@ export const revoke = defineMethod("devices.revoke", z.object({ id: z.string() }
 export const extensionPairStart = defineMethod(
   "extension.pair_start",
   empty,
-  z.object({ code: z.string(), expires_at: z.number(), control_port: z.number().optional(), ...held }).loose(),
+  z.object({ code: z.string().default(""), expires_at: z.number().default(0), control_port: z.number().optional(), ...held }).loose(),
 );
 
 // ------------------------------------------------------------------ Sharing (Windows)
@@ -65,7 +66,7 @@ export const sharingDevice = z
     device_id: z.string(),
     name: z.string().default(""),
     environments: z.array(sharingEnvironment).default([]),
-    lend: z.object({ provider_environments: z.record(z.string(), z.string()).default({}) }).loose().optional(),
+    lend: z.object({ provider_environments: z.record(z.string(), z.string()).default({}), paused: z.boolean().default(false) }).loose().optional(),
   })
   .loose();
 export type SharingDevice = z.infer<typeof sharingDevice>;
@@ -95,7 +96,7 @@ export const codingComputer = z
 export type CodingComputer = z.infer<typeof codingComputer>;
 export const codingAgents = defineMethod("coding.agents", empty, z.object({ devices: z.array(codingComputer).default([]) }).loose());
 const agentName = z.string();
-const started = z.object({ started: z.boolean().optional(), approval_id: z.string().optional() }).loose();
+const started = z.object({ started: z.boolean().optional(), action: z.string().optional(), approval_id: z.string().optional() }).loose();
 export const codingInstall = defineMethod("coding.install", z.object({ device_id: z.string(), agent: agentName }), started);
 export const codingLogin = defineMethod("coding.login", z.object({ device_id: z.string(), agent: agentName }), started);
 

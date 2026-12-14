@@ -18,15 +18,22 @@ export const botsStanding = defineMethod(
   z.object({ bot_id: z.string().optional(), session_id: z.string() }).loose(),
 );
 
-/** A live subagent (SessionStore row plus `running`). */
+/**
+ * An agent session (SessionStore row plus `live` and `running`). Core lists every session ever
+ * made with an agent name, ended ones too, and a specialist's own standing chat
+ * (`standing_bot_id` set): Team's model filters those out.
+ */
 export const agentRow = z
   .object({
     id: z.string(),
     title: z.string().optional(),
     agent: z.string().optional(),
     parent_session_id: z.string().optional(),
+    standing_bot_id: z.string().optional(),
+    live: z.boolean().optional(),
     running: z.boolean().optional(),
     state: z.string().optional(),
+    created: z.number().optional(),
   })
   .loose();
 
@@ -40,9 +47,12 @@ export const agentsDispatch = defineMethod(
   z.object({ session_id: z.string(), parent_session_id: z.string().optional(), agent: z.string().optional() }).loose(),
 );
 
+/** Always windowed by the app (`compact`, `limit`, `max_field_chars`): unwindowed is the whole log. */
 export const sessionHistory = defineMethod(
   "session.history",
-  z.object({ session_id: z.string() }).loose(),
+  z
+    .object({ session_id: z.string(), compact: z.boolean().optional(), limit: z.number().optional(), max_field_chars: z.number().optional(), before_seq: z.number().optional() })
+    .loose(),
   z.object({ events: z.array(z.unknown()).default([]) }).loose(),
 );
 

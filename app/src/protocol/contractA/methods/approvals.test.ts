@@ -37,8 +37,10 @@ describe("approval methods", () => {
   });
 
   it("parses recovery_pin.status and approval.status as Core sends them", async () => {
-    core.handle("recovery_pin.status", () => ({ set: true, locked_until: 0, usable: false, approval_phones: ["Pixel 9"] }));
-    await expect(link.call("recovery_pin.status", {})).resolves.toMatchObject({ set: true, usable: false, approval_phones: ["Pixel 9"] });
+    // handleRecoveryPin: each phone is ApprovalKeyStore::info() plus its device_id (ControlServer.cpp).
+    const phone = { biometric: true, device_pin: false, enrolled_at: 1765700000000, attested: true, device_id: "dev_pixel" };
+    core.handle("recovery_pin.status", () => ({ set: true, locked_until: 0, usable: false, approval_phones: [phone] }));
+    await expect(link.call("recovery_pin.status", {})).resolves.toMatchObject({ set: true, usable: false, approval_phones: [phone] });
     core.handle("approval.status", (p) => ({ approval_id: p.approval_id, state: "deny" }));
     await expect(link.call("approval.status", { approval_id: "ap_1" })).resolves.toEqual({ approval_id: "ap_1", state: "deny" });
   });

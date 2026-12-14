@@ -1,10 +1,11 @@
-import { type ButtonHTMLAttributes, type ReactNode, useId } from "react";
+import { type ButtonHTMLAttributes, type ReactNode, type Ref, useId } from "react";
 import * as s from "./ui.css";
 
 export type ButtonVariant = "primary" | "secondary" | "quiet" | "danger";
 
 export interface ButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, "type"> {
   variant?: ButtonVariant;
+  ref?: Ref<HTMLButtonElement>;
   /** A static "what happens next" line under the button. */
   footnote?: string;
   children: ReactNode;

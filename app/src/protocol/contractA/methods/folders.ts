@@ -61,7 +61,7 @@ export const conflict = z.object({ path: z.string(), copy: z.string(), size: z.n
 export type Conflict = z.infer<typeof conflict>;
 export const workspaceConflicts = defineMethod(
   "workspace.conflicts",
-  which,
+  z.object({ bot: z.string().optional(), root_id: z.string().optional(), next: z.string().optional() }).loose(),
   z
     .object({
       conflicts: z.array(conflict).default([]),
@@ -103,7 +103,8 @@ export const retentionList = defineMethod(
   z.object({ entries: z.array(removedFile).default([]), retention_days: z.number().default(30) }).loose(),
 );
 
-const asks = z.object({ ...held }).loose();
+/** An ask Core holds: `expires_at` (ms) when it says; workspace asks run out after 15 min. */
+const asks = z.object({ ...held, expires_at: z.number().optional() }).loose();
 export const requestRoot = defineMethod(
   "workspace.request_root",
   z.object({ bot: z.string(), name: z.string(), access: z.string().optional() }),

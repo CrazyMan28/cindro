@@ -4,8 +4,9 @@
  */
 export const qk = {
   bots: () => ["bots"] as const,
-  /** Under `bots`, so `bots.changed` refetches a warmed panel (S03). */
-  botPanel: (id: string) => ["bots", id, "panel"] as const,
+  /** Warmed bot panels; `bots.changed` refetches them. Not saved: a panel holds live task state (X9). */
+  panels: () => ["panel"] as const,
+  botPanel: (id: string) => ["panel", id] as const,
   /** The live subagents (`agents.running`); polled while shown, as Core sends no event for them (S03). */
   agents: () => ["agents"] as const,
   /** A bot's one chat (`bots.standing`); under `bots`, kept for offline opens (S04). */
@@ -43,6 +44,8 @@ export const qk = {
   brains: () => ["models", "list"] as const,
   /** What each model can do (`models.capabilities`): the "can't see images" hint (S05). */
   capabilities: () => ["models", "capabilities"] as const,
+  /** One brain's models (`model.list {brain}`), for a Brain's model list (P02); under `models`. */
+  modelsFor: (brain: string) => ["models", "list", brain] as const,
   /** Custom commands (`command.list`) for the / menu (S05). */
   commands: () => ["commands"] as const,
   /** Skills (`skills.list`) for the / menu (S05). */
@@ -75,42 +78,53 @@ export const qk = {
   /** The voice library (`voice.list_voices`, P01). */
   voices: () => ["voices"] as const,
   proactive: () => ["proactive"] as const,
-  /** Under `proactive`, so `proactive.changed` refetches them (S02). */
+  /**
+   * Under `proactive`, so a `proactive.changed` (Core's chief-of-staff items) refetches them too. Core
+   * sends no event when a routine is added, changed or fires, so Home also refetches on a timer (S02).
+   */
   schedules: () => ["proactive", "schedules"] as const,
-  checkins: () => ["proactive", "checkins"] as const,
   /** Chief of staff (P02): its settings, open loops, sorting rules and standing orders; under `proactive`. */
   chief: () => ["proactive", "settings"] as const,
   loops: () => ["proactive", "loops"] as const,
   rules: () => ["proactive", "rules"] as const,
   orders: () => ["proactive", "orders"] as const,
-  briefings: () => ["proactive", "briefings"] as const,
+  homeSummary: () => ["proactive", "home"] as const,
   workspace: () => ["workspace"] as const,
-  /** A bot's folders and their files on the desktop (S08); under `workspace`, so `workspace.changed` reads them again. */
-  workspaceRoots: (bot: string) => ["workspace", bot, "roots"] as const,
-  workspaceManifest: (bot: string) => ["workspace", bot, "manifest"] as const,
-  /** The phone's folders and one folder's pages (S08). */
-  mobileRoots: () => ["workspace", "mobile", "roots"] as const,
-  mobileEntries: (root: string, dir: string) => ["workspace", "mobile", root, dir] as const,
-  /** Settings › Folders (P05): every root, and one root's sync, conflicts and removed files; under `workspace`. */
-  folders: () => ["workspace", "folders"] as const,
-  folderSync: (root: string) => ["workspace", "folders", root, "sync"] as const,
-  folderConflicts: (root: string) => ["workspace", "folders", root, "conflicts"] as const,
-  folderRemoved: (root: string) => ["workspace", "folders", root, "removed"] as const,
-  /** Remote machines (P05, outpost.*) and a machine's Virtual machines (proxmox.*). Core sends no event: each change reads again. */
+  /**
+   * File listings (S08): a bot's folders and their whole tree on the desktop, the phone's folders
+   * and one folder's pages. Their own root, never saved (a manifest is up to 5000 rows); the
+   * `workspace.*` events read them again.
+   */
+  files: () => ["files"] as const,
+  workspaceRoots: (bot: string) => ["files", bot, "roots"] as const,
+  workspaceManifest: (bot: string) => ["files", bot, "manifest"] as const,
+  mobileRoots: () => ["files", "mobile", "roots"] as const,
+  mobileEntries: (root: string, dir: string) => ["files", "mobile", root, dir] as const,
+  /**
+   * Settings › Folders (P05): the list (`workspace.list`, read again on every `workspace.*` event)
+   * and one root's sync, conflicts and removed files, each under its own root: a file write
+   * (`workspace.changed`) must not re-scan every folder's conflicts, and none of these is saved.
+   */
+  folders: () => ["folders"] as const,
+  folderSyncAll: () => ["folder-sync"] as const,
+  folderSync: (root: string) => ["folder-sync", root] as const,
+  /** Every folder's conflicts: `workspace.conflict.detected` and `workspace.roots.changed` read them again. */
+  conflicts: () => ["conflicts"] as const,
+  folderConflicts: (root: string) => ["conflicts", root] as const,
+  folderRemoved: (root: string) => ["folder-removed", root] as const,
+  /**
+   * Remote machines (P05, outpost.*) and a machine's Virtual machines (proxmox.*). Core sends no
+   * event: the list is read again while shown and on every open; each change reads again.
+   */
   machines: () => ["machines"] as const,
   vms: (machine: string) => ["machines", machine, "vms"] as const,
   vmQuestions: (machine: string) => ["machines", machine, "questions"] as const,
   pinged: (machine: string) => ["machines", machine, "pinged"] as const,
-  scout: (machine: string) => ["machines", machine, "scout"] as const,
-  /** Whether a new machine has paired yet (`outpost.pair_status`, polled while the code shows). */
-  pairStatus: (bootstrap: string) => ["machines", "pair", bootstrap] as const,
   /** A chat's action history (`action.list`, S08); `action.updated` reads it again. */
   actions: () => ["actions"] as const,
   actionList: (sid: string) => ["actions", sid] as const,
   /** The task fabric (`task.list`, S08); Core sends no event, so it is read again while shown. */
   tasks: () => ["tasks"] as const,
-  /** Tasks given here that Core's list has not shown yet (S08): kept beside it, never fetched. */
-  freshTasks: () => ["fresh-tasks"] as const,
   /** A bot's holds (`ledger.list`, S08). */
   holds: (bot: string) => ["bots", bot, "holds"] as const,
   /** A bot's own memories (`memory.list {owner}`, S08); under `memory`. */
@@ -118,7 +132,8 @@ export const qk = {
   jobs: () => ["jobs"] as const,
   /** One job as `jobs.get` gives it (S07): a job the store no longer holds, and its steps. */
   job: (id: string) => ["job", id] as const,
-  jobSteps: (id: string, count: number) => ["job", id, "steps", count] as const,
+  /** One key per job: read again (in place) as the job moves, so the list never blinks. */
+  jobSteps: (id: string) => ["job", id, "steps"] as const,
   coding: () => ["coding"] as const,
   desktop: () => ["desktop"] as const,
   onboarding: () => ["onboarding"] as const,
@@ -128,21 +143,27 @@ export const qk = {
   coreStatus: () => ["status"] as const,
   auth: () => ["auth"] as const,
   phoneSettings: () => ["phone", "settings"] as const,
-  /** Recent calls (`phone.calls.list`, S09); `phone.call.changed` reads them again. */
-  calls: () => ["phone", "calls"] as const,
-  /** Briefs and alerts (`notify.list`, S09); `notify.event` reads them again. */
+  /**
+   * The Inbox (S09). Each is its own root and is never saved: transcripts, email snippets,
+   * message bodies and proposals are content, not lists of names.
+   */
+  /** Recent calls (`phone.calls.list`); `phone.call.changed` reads them again. */
+  calls: () => ["calls"] as const,
+  /** Briefs and alerts (`notify.list`); `notify.event` reads them again. */
   notify: () => ["notify"] as const,
-  /** What Cindro told you about (`proactive.items.list`, S09); under `proactive`. */
-  items: () => ["proactive", "items"] as const,
-  /** What bots want to keep (`review.list`, S09); Core sends no event, so it is read again while shown. */
+  /** What Cindro told you about (`proactive.items.list`); `proactive.changed` reads them again. */
+  items: () => ["items"] as const,
+  /** What bots want to keep (`review.list`); read again on `proactive.changed`, on open and while shown. */
   reviews: () => ["review"] as const,
-  /** Bots' messages to you (`inbox.list`, S09) and one thread; `inbox.message` reads them again. */
+  /** Bots' messages to you (`inbox.list`), the team's threads and one thread; `inbox.message` and `inbox.delivered` read them again. */
   inbox: () => ["inbox"] as const,
+  inboxThreads: (agent: string) => ["inbox", "threads", agent] as const,
   inboxThread: (thread: string) => ["inbox", "thread", thread] as const,
   manifest: () => ["manifest"] as const,
   /** Every chat with its title and standing bot (`session.list`, S10 Ask). */
   sessions: () => ["sessions"] as const,
-  /** Ask's remote searches (S10), one entry per settled query. */
+  /** Ask's remote searches (S10), one entry per settled query; `memory.changed` reads them again. */
+  search: () => ["search"] as const,
   searchChats: (q: string) => ["search", "chats", q] as const,
   searchMemories: (q: string) => ["search", "memories", q] as const,
   tuiLayout: () => ["tui", "layout"] as const,

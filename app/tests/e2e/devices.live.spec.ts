@@ -23,7 +23,7 @@ test("@live Devices: pair a computer with the app's code, change what bots may u
   const panel = page.getByRole("dialog", { name: "Cindro" }).getByRole("region", { name: "Connected" });
   const devices = panel.getByRole("region", { name: "Devices" });
   await expect(devices.getByText("No devices yet")).toBeVisible({ timeout: 20_000 });
-  await devices.getByRole("button", { name: "Open Devices" }).click();
+  // No devices: the adds are right there (P04 review, no Open to find them).
   await devices.getByRole("button", { name: "Add a computer" }).click();
   const add = devices.getByRole("group", { name: "Add a computer" });
   const shown = (await add.getByTestId("pair-code").textContent()) ?? "";

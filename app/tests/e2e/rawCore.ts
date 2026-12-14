@@ -18,6 +18,13 @@ export class RawCore {
       if (f.ok === false) w.fail(new Error(f.error?.message ?? "error"));
       else w.ok(f.result);
     });
+    // A socket that ends (Core stopped, or close()) fails what is still waiting, so no test hangs.
+    const failAll = (why: string) => {
+      for (const w of this.waiting.values()) w.fail(new Error(why));
+      this.waiting.clear();
+    };
+    ws.on("close", () => { failAll("the socket closed"); });
+    ws.on("error", (e: Error) => { failAll(e.message); });
   }
   static async open(url: string, key: string): Promise<RawCore> {
     const ws = new WebSocket(`${url}?token=${encodeURIComponent(key)}`);
@@ -27,6 +34,10 @@ export class RawCore {
   callRaw(method: string, params: unknown): Promise<unknown> {
     const id = this.next++;
     return new Promise((ok, fail) => {
+      if (this.ws.readyState !== WebSocket.OPEN) {
+        fail(new Error("the socket is not open"));
+        return;
+      }
       this.waiting.set(id, { ok, fail });
       this.ws.send(JSON.stringify({ v: 1, id, method, params }));
     });

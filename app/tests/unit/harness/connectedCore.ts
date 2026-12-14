@@ -16,7 +16,9 @@ export type Obj = Record<string, unknown>;
 
 export const BOTS = [
   { id: "exec", name: "Cindro", kind: "executive", standing_session_id: "s_exec" },
-  { id: "scout", name: "Scout", kind: "worker", standing_session_id: "s_scout" },
+  { id: "scout", name: "Scout", kind: "specialist", standing_session_id: "s_scout" },
+  // Core refuses a worker as a folder's owner or recipient (no_bot / bad_request): never offered.
+  { id: "runner", name: "Runner", kind: "worker", standing_session_id: "s_runner" },
 ];
 
 export function connectedCore(): FakeCore {
@@ -78,7 +80,7 @@ export async function openConnected(c: FakeCore, link: FakeLink = new FakeLink(c
   render(createElement(App, { link, history }));
   const d = await screen.findByRole("dialog", { name: "Cindro" });
   const panel = await within(d).findByRole("region", { name: "Connected" });
-  return { c, link, panel };
+  return { c, link, panel, history };
 }
 
 /** A method's params without the request_id a mutating call carries. */
