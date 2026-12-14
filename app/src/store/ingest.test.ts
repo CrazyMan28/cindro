@@ -335,7 +335,7 @@ describe("calls slice", () => {
 describe("security slice (X5)", () => {
   it("an authority mutation that needs approval waits, then lands on security.configuration_applied", () => {
     const pending = ingest(emptyState(), { type: "rpc", method: "settings.set", params: { patch: {} }, result: ev.authority_result, at: 1 });
-    expect(pending.security.ap_sec).toEqual({ approval_id: "ap_sec", method: "settings.set", state: "awaiting", card: { title: "Turn on remote control" } });
+    expect(pending.security.ap_sec).toEqual({ approval_id: "ap_sec", method: "settings.set", state: "awaiting", card: { title: "Turn on remote control" }, params: { patch: {} }, startedAt: 1 });
     const applied = run([e(ev.security_applied)], pending);
     expect(applied.security.ap_sec).toMatchObject({ state: "applied" });
   });
@@ -380,6 +380,60 @@ describe("security slice (X5)", () => {
     expect(selectSecurity(s, "ap_sec", 50_000 + 300_000)?.state).toBe("awaiting");
     expect(selectSecurity(s, "ap_sec", 50_000 + 300_001)).toMatchObject({ state: "failed", error: "expired" });
     expect(selectSecurity(s, "missing", 0)).toBeUndefined();
+  });
+});
+
+// P06 review fixes: Safety reads a held change from this slice, not from a component's listener,
+// so a wait survives closing a section and no event can arrive before anyone listens.
+describe("security slice: held Safety changes (P06)", () => {
+  const held = (id: string) => ({ needs_approval: true, state: "awaiting_authorization", approval_id: id });
+
+  it("keeps the change's params and when it started, so Ask again works after a section reopens", () => {
+    const s = ingest(emptyState(), rpc("policy.mode.set", { mode: "Ask" }, held("ap_m"), 7_000));
+    expect(s.security.ap_m).toMatchObject({ method: "policy.mode.set", state: "awaiting", params: { mode: "Ask" }, startedAt: 7_000 });
+  });
+
+  it("an end that arrives before Core's reply is kept (applied, said no)", () => {
+    const applied = run([
+      e({ event: "security.configuration_applied", data: { approval_id: "ap_a", method: "policy.mode.set", ok: true, error: "" } }, 1),
+      rpc("policy.mode.set", { mode: "Ask" }, held("ap_a"), 2),
+    ]);
+    expect(applied.security.ap_a).toMatchObject({ state: "applied", params: { mode: "Ask" } });
+    const denied = run([
+      e({ event: "approval.resolved", data: { approval_id: "ap_d", session_id: "", decision: "deny", by_device: "admin" } }, 1),
+      rpc("policy.mode.set", { mode: "Ask" }, held("ap_d"), 2),
+    ]);
+    expect(denied.security.ap_d).toMatchObject({ state: "failed", error: "deny" });
+  });
+
+  it("an allow whose change failed carries Core's apply_error; a clean allow is marked allowed", () => {
+    const pending = ingest(emptyState(), rpc("constitution.set", { rule: { id: "r" } }, held("ap_x")));
+    const failed = run([e({ event: "approval.resolved", data: { approval_id: "ap_x", decision: "allow", by_device: "phone1", apply_error: "Core restarted" } })], pending);
+    expect(failed.security.ap_x).toMatchObject({ state: "failed", error: "Core restarted" });
+    const ok = run([e({ event: "approval.resolved", data: { approval_id: "ap_x", decision: "allow", by_device: "phone1" } })], pending);
+    expect(ok.security.ap_x).toMatchObject({ state: "awaiting", allowed: true });
+  });
+
+  it("keeps Core's receipt_error on an applied change", () => {
+    const pending = ingest(emptyState(), rpc("policy.mode.set", { mode: "Ask" }, held("ap_r")));
+    const out = run([e({ event: "security.configuration_applied", data: { approval_id: "ap_r", method: "policy.mode.set", ok: true, error: "", receipt_error: "Refresh the actual configuration before retrying." } })], pending);
+    expect(out.security.ap_r).toMatchObject({ state: "applied", receiptError: "Refresh the actual configuration before retrying." });
+  });
+
+  it("turning the Safety reviewer on is an ask Core answers with only its id: it waits too", () => {
+    const s = ingest(emptyState(), rpc("judge.promote", { mode: "evaluated" }, { approval_id: "ap_j" }, 5));
+    expect(s.security.ap_j).toMatchObject({ method: "judge.promote", state: "awaiting", startedAt: 5 });
+  });
+
+  it("a wait the person has seen end is marked seen", () => {
+    const store = createAppStore({ now: () => 9 });
+    store.getState().applyResult("policy.mode.set", { mode: "Ask" }, held("ap_s"));
+    store.getState().ingest(e({ event: "approval.resolved", data: { approval_id: "ap_s", decision: "deny", by_device: "admin" } }));
+    store.getState().seenSecurity("ap_s");
+    expect(store.getState().data.security.ap_s).toMatchObject({ state: "failed", seen: true });
+    const before = store.getState().data;
+    store.getState().seenSecurity("missing");
+    expect(store.getState().data).toBe(before);
   });
 });
 

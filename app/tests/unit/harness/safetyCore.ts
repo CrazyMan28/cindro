@@ -91,6 +91,11 @@ export function safetyCore(): FakeCore {
       { version: 2, at: NOW - HOUR, by: "admin" },
     ],
   }));
+  // Core refuses a rule with no id (ConstitutionRule::fromJson), in a preview too.
+  const noId = { error: { code: "bad_request", message: "A rule needs an id, text of at most 1000 characters, and category ask, allow or deny (or legacy kind hard/preference)." } };
+  const hasId = (p: Obj) => typeof (p.rule as Obj | undefined)?.id === "string" && (p.rule as Obj).id !== "";
+  c.handle("constitution.preview", (p) => (hasId(p) ? { rule: p.rule, conflicts: [], precedence: "Never allow > Always ask > Allow without asking" } : noId));
+  c.handle("constitution.set", (p) => (hasId(p) ? { version: 3 } : noId));
   c.handle("grants.list", () => ({
     rev: 3,
     rules: [],
