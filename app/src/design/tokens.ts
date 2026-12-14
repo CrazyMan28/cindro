@@ -47,7 +47,12 @@ export const tokens = {
   "faceLight": "#fffaf2",
   "faceBlush": "#ff7d9c",
   "faceOutline": "#00000000",
-  "faceShadow": "#7a6b58"
+  "faceShadow": "#7a6b58",
+  "s1Hover": "#28211a",
+  "wakeBg": "#0b0907",
+  "wakeFg": "#efe7da",
+  "wakeSoft": "#d9cebd",
+  "wakeAmber": "#f2b764"
  },
  "light": {
   "bg": "#f4efe6",
@@ -95,7 +100,12 @@ export const tokens = {
   "faceLight": "#fffaf2",
   "faceBlush": "#e2557a",
   "faceOutline": "#d9cdb9",
-  "faceShadow": "#221d17"
+  "faceShadow": "#221d17",
+  "s1Hover": "#fff6ea",
+  "wakeBg": "#0b0907",
+  "wakeFg": "#efe7da",
+  "wakeSoft": "#d9cebd",
+  "wakeAmber": "#f2b764"
  },
  "semantic": {
   "needsYou": "terra",
@@ -204,10 +214,29 @@ export const tokens = {
   "icon": 16,
   "iconStroke": 1.5,
   "setupRing": 18,
-  "ringStroke": 2.5
+  "ringStroke": 2.5,
+  "wakeHalo": 24,
+  "wakeHaloSpread": 6,
+  "wakeRimInset": 8,
+  "connectCard": 576,
+  "connectTiles": 520,
+  "codeCellW": 44,
+  "codeCellH": 52,
+  "codeGap": 8,
+  "codeType": 26,
+  "tileIcon": 40,
+  "field": 48,
+  "deviceDot": 7,
+  "deviceRing": 1.5,
+  "iconSm": 14,
+  "popover": 280
  },
  "opacity": {
   "disabled": 0.5,
+  "wakeGlowRest": 0.22,
+  "wakeGlowPeak": 0.55,
+  "wakeHint": 0.7,
+  "wakeDotRest": 0.6,
   "track": 0.22
  },
  "weight": {
@@ -365,15 +394,17 @@ export const tokens = {
   "staggerMax": 8,
   "breathe": 2400,
   "glowSettle": 400,
-  "wakeBreath": 520,
+  "wakeBreath": 680,
   "wakeSwell": 420,
-  "wakeEyes": 260,
+  "wakeEyes": 520,
   "wakeBlink": 140,
-  "wakeName": 420,
-  "wakeLines": 900,
-  "wakeGlide": 420,
+  "wakeName": 380,
+  "wakeLines": 600,
+  "wakeGlide": 520,
   "wakeParticles": 900,
   "wakeFade": 300,
+  "wakeReducedRead": 900,
+  "wakeReducedCap": 2000,
   "peek": 400,
   "hold": 600,
   "skeletonDelay": 150,
@@ -409,6 +440,8 @@ export const tokens = {
   "wakeGlide",
   "wakeParticles",
   "wakeFade",
+  "wakeReducedRead",
+  "wakeReducedCap",
   "peek",
   "hold",
   "skeletonDelay",
@@ -443,7 +476,10 @@ export const tokens = {
   "clockHidden": 1000,
   "stillWorking": 30000,
   "schedulesRefetch": 300000,
-  "scheduleSettle": 5000
+  "scheduleSettle": 5000,
+  "prefsWait": 1500,
+  "ping": 10000,
+  "localProbe": 4000
  },
  "tint": {
   "scrim": 0.55,

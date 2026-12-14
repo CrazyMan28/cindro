@@ -1,60 +1,14 @@
 /**
- * S01's services hooks: the wake's boot status, whether the wake is on, and the top bar's devices,
- * latency and mode. Only services/ talks to Core; screens and the shell use these hooks.
+ * S01's services hooks for the top bar: devices, latency and mode (the wake's are in wake.ts).
+ * Only services/ talks to Core; screens and the shell use these hooks.
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import type { CoreLink } from "../protocol/link/CoreLink";
+import { shell } from "../copy/strings";
+import { wait } from "../design/motion";
 import { qk } from "../query/keys";
+import { modeLabel } from "../shell/modeChip";
 import { useConnection, useServices } from "./services";
-
-/** How long the wake gate waits for `ui.prefs.get` before playing the wake anyway (its default). */
-const PREFS_WAIT_MS = 1500;
-/** FEATURES N.remote-presence-heartbeat: `ping` every 10 s. */
-export const PING_EVERY_MS = 10_000;
-
-/** `status.get{boot:true}`'s boot object, once Core answered; undefined until then or on failure. */
-export function useBootStatus(link: CoreLink | null): unknown {
-  const [boot, setBoot] = useState<unknown>(undefined);
-  useEffect(() => {
-    if (!link) return;
-    let live = true;
-    link
-      .call("status.get", { boot: true })
-      .then((r) => { if (live) setBoot(r.boot); })
-      .catch(() => undefined);
-    return () => { live = false; };
-  }, [link]);
-  return boot;
-}
-
-export type WakeChoice = "pending" | "wake" | "skip";
-
-/**
- * Whether the app's start plays the wake: on unless `ui.prefs.boot` is false. With no link it
- * plays (it shows no lines). A slow or failed prefs call plays it too, after PREFS_WAIT_MS.
- */
-export function useWakeChoice(enabled: boolean): WakeChoice {
-  const { link } = useServices();
-  const { state } = useConnection();
-  // No link: nothing to ask, so the wake plays.
-  const [choice, setChoice] = useState<WakeChoice>(enabled ? (link ? "pending" : "wake") : "skip");
-  useEffect(() => {
-    if (choice !== "pending" || !link) return;
-    const timer = setTimeout(() => { setChoice((c) => (c === "pending" ? "wake" : c)); }, PREFS_WAIT_MS);
-    if (state !== "connected") return () => { clearTimeout(timer); };
-    let live = true;
-    link
-      .call("ui.prefs.get", {})
-      .then((p) => { if (live) setChoice(p.boot === false ? "skip" : "wake"); })
-      .catch(() => { if (live) setChoice("wake"); });
-    return () => {
-      live = false;
-      clearTimeout(timer);
-    };
-  }, [choice, link, state]);
-  return choice;
-}
 
 export interface DeviceDot {
   id: string;
@@ -62,9 +16,30 @@ export interface DeviceDot {
   online: boolean;
 }
 
-/** The paired devices (`devices.overview`), refreshed on `devices.changed`. */
+/** `devices.overview`, refreshed on `devices.changed`; asked only while connected. */
+function useOverviewQuery() {
+  const { link } = useServices();
+  const { state } = useConnection();
+  return useQuery({
+    queryKey: qk.devices(),
+    queryFn: () => {
+      if (!link) throw new Error("no link");
+      return link.call("devices.overview", {});
+    },
+    enabled: !!link && state === "connected",
+  });
+}
+
+/** Core sends `name` always, sometimes empty: then the id names it. */
+const toDots = (devices: readonly { id: string; name?: string | undefined; online?: boolean | undefined }[]): DeviceDot[] =>
+  devices.map((d) => ({ id: d.id, name: d.name || d.id, online: d.online === true }));
+
+/** The paired devices; none while the link is down (never a stale "online"). */
 export function useDeviceDots(): DeviceDot[] {
-  return useDevices().devices;
+  const { state } = useConnection();
+  const data = useOverviewQuery().data;
+  // What was said on an earlier connection says nothing now.
+  return state === "connected" && data ? toDots(data.devices) : [];
 }
 
 /**
@@ -73,18 +48,15 @@ export function useDeviceDots(): DeviceDot[] {
  * when Core said them (a saved answer keeps its age offline).
  */
 export function useDevices(): { devices: DeviceDot[]; known: boolean; updatedAt: number | undefined } {
-  const { link } = useServices();
+  const q = useOverviewQuery();
+  return { devices: toDots(q.data?.devices ?? []), known: q.data !== undefined, updatedAt: q.data !== undefined ? q.dataUpdatedAt : undefined };
+}
+
+/** The Core's own name (`devices.overview` server), for the pill on a client link. */
+export function useServerName(): string | undefined {
   const { state } = useConnection();
-  const q = useQuery({
-    queryKey: qk.devices(),
-    queryFn: () => {
-      if (!link) throw new Error("no link");
-      return link.call("devices.overview", {});
-    },
-    enabled: !!link && state === "connected",
-  });
-  const devices = (q.data?.devices ?? []).map((d) => ({ id: d.id, name: d.name ?? d.id, online: d.online === true }));
-  return { devices, known: q.data !== undefined, updatedAt: q.data !== undefined ? q.dataUpdatedAt : undefined };
+  const data = useOverviewQuery().data;
+  return state === "connected" ? data?.server?.name || undefined : undefined;
 }
 
 /** The active mode (`mode.get_active`), refreshed on `mode.changed`. */
@@ -102,21 +74,45 @@ export function useActiveMode() {
   return q.data;
 }
 
-/** Ends a mode override now (`mode.clear_override`); the chip follows Core's answer. */
-export function useEndMode(): () => void {
-  const { link } = useServices();
+type ActiveMode = NonNullable<ReturnType<typeof useActiveMode>>;
+
+/**
+ * Ends a mode you turned on (`mode.clear_override`); the chip follows Core's answer. A 6-second
+ * Undo (BRIEF §4) turns it back on with what was left of it (`mode.set_override`).
+ */
+export function useEndMode(): (mode: ActiveMode) => void {
+  const { link, toasts } = useServices();
   const client = useQueryClient();
   const m = useMutation({
     mutationFn: () => {
       if (!link) return Promise.reject(new Error("no link"));
       return link.call("mode.clear_override", {});
     },
-    onSuccess: (mode) => { client.setQueryData(qk.mode(), mode); },
+    onSuccess: (now, before: ActiveMode) => {
+      client.setQueryData(qk.mode(), now);
+      const name = before.mode;
+      if (!link || typeof name !== "string") return;
+      const until = typeof before.until === "number" ? before.until : 0;
+      toasts.getState().show(shell.modeEnded(modeLabel(before) ?? name), {
+        label: shell.undo,
+        run: () => {
+          // What was left of it, in whole minutes; 0 is "until you end it", as it was.
+          const minutes = until > 0 ? Math.max(1, Math.ceil((until - Date.now()) / 60_000)) : 0;
+          link.call("mode.set_override", { mode: name, minutes, reason: before.reason ?? "" }).then(
+            (back) => { client.setQueryData(qk.mode(), back); },
+            () => undefined,
+          );
+        },
+      });
+    },
   });
-  return () => { m.mutate(); };
+  return (mode) => { m.mutate(mode); };
 }
 
-/** The last `ping` round trip in ms while connected, measured every PING_EVERY_MS; else undefined. */
+/**
+ * The last `ping` round trip in ms while connected, measured every `ping` (FEATURES
+ * N.remote-presence-heartbeat); undefined otherwise, and from the start of each connection.
+ */
 export function useLatency(): number | undefined {
   const { link } = useServices();
   const { state } = useConnection();
@@ -124,20 +120,22 @@ export function useLatency(): number | undefined {
   useEffect(() => {
     if (!link || state !== "connected") return;
     let live = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const measure = () => {
       const t0 = performance.now();
+      timer = setTimeout(measure, wait("ping"));
       link
         .call("ping", {})
         .then(() => { if (live) setRtt(performance.now() - t0); })
         .catch(() => undefined);
     };
     measure();
-    const timer = setInterval(measure, PING_EVERY_MS);
     return () => {
       live = false;
-      clearInterval(timer);
+      clearTimeout(timer);
+      // A reading from this connection says nothing about the next one.
+      setRtt(undefined);
     };
   }, [link, state]);
-  // A reading from an earlier connection says nothing now.
   return link && state === "connected" ? rtt : undefined;
 }

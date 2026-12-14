@@ -5,6 +5,7 @@
 import { shell } from "../copy/strings";
 import { CindroFace } from "./CindroFace";
 import { LivePill } from "./LivePill";
+import { ModeChip } from "./ModeChip";
 import { NavLinks } from "./NavLinks";
 import * as s from "./shell.css";
 import { StopButton } from "./StopButton";
@@ -14,6 +15,7 @@ export function CompactStrip() {
     <header className={s.strip} data-region="strip">
       <CindroFace compact />
       <div className={s.right}>
+        <ModeChip short />
         <LivePill compact />
         <div className={s.fixed}>
           <StopButton />
