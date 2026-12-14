@@ -3,3 +3,4 @@ import "./core";
 import "./desktop";
 import "./phone";
 import "./status";
+import "./home";

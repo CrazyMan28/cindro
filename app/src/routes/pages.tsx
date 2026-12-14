@@ -8,10 +8,9 @@ import { getRouteApi, useNavigate } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { errors, pages, shell } from "../copy/strings";
 import { useReadiness, useRetry } from "../services/services";
-import { useNeedsYou, useRunningTasks } from "../shell/hooks";
+import { useNeedsYou } from "../shell/hooks";
 import * as s from "../shell/shell.css";
 import { useUrlLayer } from "../shell/urlLayer";
-import { Button } from "../ui/Button";
 import { EmptyState } from "../ui/EmptyState";
 import { ErrorState } from "../ui/ErrorState";
 import { Skeleton } from "../ui/Skeleton";
@@ -26,8 +25,11 @@ function Page({ title, lede, children }: { title: string; lede: string; children
   );
 }
 
-/** What Core said, or why there's nothing to say yet. */
-function Ready({ children }: { children: ReactNode }) {
+/**
+ * What Core said, or why there's nothing to say yet (X9). `offline` shows under the alert while
+ * Core is away: only what was saved from Core, labelled with its age (Home's Coming up).
+ */
+export function Ready({ children, offline }: { children: ReactNode; offline?: ReactNode }) {
   const readiness = useReadiness();
   const retry = useRetry();
   const navigate = useNavigate();
@@ -41,21 +43,17 @@ function Ready({ children }: { children: ReactNode }) {
     );
   }
   if (readiness === "offline") {
-    return <ErrorState what={errors.offline.what} why={errors.offline.why} action={{ label: errors.offline.fix, onClick: retry }} />;
+    return (
+      <>
+        <ErrorState what={errors.offline.what} why={errors.offline.why} action={{ label: errors.offline.fix, onClick: retry }} />
+        {offline}
+      </>
+    );
   }
   return (
     <Skeleton loading={readiness === "loading"} onRetry={retry}>
       {children}
     </Skeleton>
-  );
-}
-
-function Section({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <section className={s.section} aria-label={title}>
-      <h2 className={s.sectionTitle}>{title}</h2>
-      {children}
-    </section>
   );
 }
 
@@ -67,47 +65,6 @@ function useBackToToday() {
 function useAskAction(label: string = pages.actions.ask) {
   const ask = useUrlLayer("ask");
   return { label, onClick: () => { ask.open(ask.value ?? ""); } };
-}
-
-function HomeSections() {
-  const waiting = useNeedsYou();
-  const running = useRunningTasks();
-  const navigate = useNavigate();
-  const giveTask = useAskAction(pages.actions.giveTask);
-  const { home } = pages;
-  return (
-    <>
-      <Section title={home.needsYou.title}>
-        <p className={s.sectionBody}>{waiting > 0 ? home.waiting(waiting) : home.needsYou.empty}</p>
-        {waiting > 0 && (
-          <Button className={s.sectionAction} onClick={() => { void navigate({ to: "/inbox/$segment", params: { segment: "needs-you" } }); }}>
-            {pages.actions.openInbox}
-          </Button>
-        )}
-      </Section>
-      <Section title={home.happening.title}>
-        <p className={s.sectionBody}>{running > 0 ? shell.working(running) : home.happening.empty}</p>
-        {running === 0 && (
-          <Button className={s.sectionAction} onClick={giveTask.onClick}>
-            {giveTask.label}
-          </Button>
-        )}
-      </Section>
-      <Section title={home.comingUp.title}>
-        <p className={s.sectionBody}>{home.comingUp.empty}</p>
-      </Section>
-    </>
-  );
-}
-
-export function HomePage() {
-  return (
-    <Page title={pages.home.title} lede={pages.home.lede}>
-      <Ready>
-        <HomeSections />
-      </Ready>
-    </Page>
-  );
 }
 
 function TeamEmpty() {

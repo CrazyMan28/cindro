@@ -4,6 +4,12 @@ import { expect, test } from "@playwright/test";
 // at the desktop size MOTION §6.4 names (412×915, 1280×800), medium (800) and large (1440). No
 // link, so the pill reads "Not connected" and the page says cindro-core isn't reachable with
 // Connect (X9: no sample data); reduced motion so nothing is mid-animation.
+
+// Home's greeting line shows the date and time (S02): one fixed morning, so every run matches.
+test.beforeEach(async ({ page }) => {
+  await page.clock.setFixedTime(new Date("2026-12-14T09:41:00"));
+});
+
 for (const theme of ["dark", "light"] as const) {
   for (const [size, width, height] of [["compact", 412, 915], ["medium", 800, 900], ["expanded", 1280, 800], ["large", 1440, 900]] as const) {
     test(`shell ${theme} ${size}`, async ({ page }) => {

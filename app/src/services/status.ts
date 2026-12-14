@@ -16,11 +16,11 @@ export interface DeviceDot {
   online: boolean;
 }
 
-/** `devices.overview` while connected, refreshed on `devices.changed`. */
-function useOverview() {
+/** `devices.overview`, refreshed on `devices.changed`; asked only while connected. */
+function useOverviewQuery() {
   const { link } = useServices();
   const { state } = useConnection();
-  const q = useQuery({
+  return useQuery({
     queryKey: qk.devices(),
     queryFn: () => {
       if (!link) throw new Error("no link");
@@ -28,19 +28,35 @@ function useOverview() {
     },
     enabled: !!link && state === "connected",
   });
-  // What was said on an earlier connection says nothing now.
-  return state === "connected" ? q.data : undefined;
 }
+
+/** Core sends `name` always, sometimes empty: then the id names it. */
+const toDots = (devices: readonly { id: string; name?: string | undefined; online?: boolean | undefined }[]): DeviceDot[] =>
+  devices.map((d) => ({ id: d.id, name: d.name || d.id, online: d.online === true }));
 
 /** The paired devices; none while the link is down (never a stale "online"). */
 export function useDeviceDots(): DeviceDot[] {
-  // Core sends `name` always, sometimes empty: then the id names it.
-  return (useOverview()?.devices ?? []).map((d) => ({ id: d.id, name: d.name || d.id, online: d.online === true }));
+  const { state } = useConnection();
+  const data = useOverviewQuery().data;
+  // What was said on an earlier connection says nothing now.
+  return state === "connected" && data ? toDots(data.devices) : [];
+}
+
+/**
+ * The paired devices and whether Core has said them: `known` is false before `devices.overview`
+ * answers and when it failed, so nothing claims "no devices" Core never said (X9). `updatedAt` is
+ * when Core said them (a saved answer keeps its age offline).
+ */
+export function useDevices(): { devices: DeviceDot[]; known: boolean; updatedAt: number | undefined } {
+  const q = useOverviewQuery();
+  return { devices: toDots(q.data?.devices ?? []), known: q.data !== undefined, updatedAt: q.data !== undefined ? q.dataUpdatedAt : undefined };
 }
 
 /** The Core's own name (`devices.overview` server), for the pill on a client link. */
 export function useServerName(): string | undefined {
-  return useOverview()?.server?.name || undefined;
+  const { state } = useConnection();
+  const data = useOverviewQuery().data;
+  return state === "connected" ? data?.server?.name || undefined : undefined;
 }
 
 /** The active mode (`mode.get_active`), refreshed on `mode.changed`. */

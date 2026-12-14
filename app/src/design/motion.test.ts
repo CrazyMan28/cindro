@@ -57,7 +57,7 @@ describe("timing (non-motion timers: debounces, pushes, the hidden clock)", () =
     const timing = (tokens as unknown as { timing?: Record<string, number> }).timing;
     // ARCHITECTURE §5.1: the debounced native push (1 s), the hidden-window clock (1 s), "Still working" after 30 s.
     // F12 (§4.5): a portal canvas nobody claims or holds is freed after 5 s.
-    // S01: the start waits at most 1.5 s for the look prefs, the top bar pings every 10 s, and
+    // S02: schedules refetch every 5 min and settle 5 s after a change. S01: the start waits at most 1.5 s for the look prefs, the top bar pings every 10 s, and
     // Connect gives this computer's Core 4 s to answer before it says none is here.
     expect(timing).toEqual({
       debounce: 250,
@@ -65,6 +65,8 @@ describe("timing (non-motion timers: debounces, pushes, the hidden clock)", () =
       clockHidden: 1000,
       stillWorking: 30000,
       canvasFree: 5000,
+      schedulesRefetch: 300000,
+      scheduleSettle: 5000,
       prefsWait: 1500,
       ping: 10000,
       localProbe: 4000,
