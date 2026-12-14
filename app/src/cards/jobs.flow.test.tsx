@@ -289,10 +289,156 @@ describe("the coding job card (S07)", () => {
     await waitFor(() => { expect(el).toHaveTextContent("Codex wants to: run npm test"); });
     fireEvent.click(within(el).getByRole("button", { name: "Allow" }));
     await waitFor(() => { expect(c.seen("jobs.respond")).toEqual([{ id: "j1", allow: true }]); });
+    // One answer per permission: the next one comes with Core's next ask.
+    job(c, { ...coding, status: "Running npm test" });
+    job(c, { ...waiting, question: "Codex wants to: push to main", permission: { summary: "push to main" } });
+    await waitFor(() => { expect(el).toHaveTextContent("Codex wants to: push to main"); });
     fireEvent.click(within(el).getByRole("button", { name: "Deny" }));
     await waitFor(() => { expect(c.seen("jobs.respond")[1]).toEqual({ id: "j1", allow: false }); });
     // The permission is the job card's, not a second question card.
     expect(screen.queryByRole("article", { name: /asks$/ })).toBeNull();
+  });
+});
+
+describe("the job card's next steps (S07)", () => {
+  const setupCard = "No laptop with coding agents is online and shared with this bot. A coding setup card with the buttons is now in this chat (the same buttons are in Settings → Devices → Coding agents). Tell the user in one short line to use it; do not list steps.";
+
+  it("Didn't start, after 20 s or from a failed call, offers Try again, which asks the bot once", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: 6_000_000 });
+    const { c } = open();
+    await screen.findByRole("log", { name: /Forge/ });
+    startJob(c);
+    const el = await card();
+    vi.setSystemTime(6_000_000 + 21_000);
+    await waitFor(() => { expect(el).toHaveTextContent("Didn't start"); });
+    expect(el.querySelector('[data-tone="bad"]')).toHaveTextContent("Didn't start");
+    const retry = within(el).getByRole("button", { name: "Try again" });
+    fireEvent.click(retry);
+    fireEvent.click(retry);
+    await waitFor(() => { expect(c.seen("session.send")).toHaveLength(1); });
+    expect(c.seen("session.send")[0]).toMatchObject({ session_id: "s_forge", text: 'Try starting "Fix CI" again' });
+  });
+
+  it("a failed call says why in plain words in Simple, with the fix; Core's own words only in Detailed", async () => {
+    const { c } = open();
+    await screen.findByRole("log", { name: /Forge/ });
+    startJob(c, "Fix CI", { agent: "codex" });
+    ev(c, { kind: "tool_result", call_id: "c1", ok: false, output: setupCard });
+    const el = await card();
+    await waitFor(() => { expect(el).toHaveTextContent("No laptop with coding agents is online."); });
+    expect(el).not.toHaveTextContent("Settings →");
+    expect(el).not.toHaveTextContent("Tell the user");
+    expect(within(el).getByRole("button", { name: "Try again" })).toBeInTheDocument();
+    expect(within(el).getByRole("link", { name: "Open Connected" })).toHaveAttribute("href", expect.stringContaining("sheet=connected"));
+  });
+
+  it("model-facing words never reach Simple; Detailed shows them, sentence-cased", async () => {
+    const c = core();
+    open("/team/forge", c);
+    await screen.findByRole("log", { name: /Forge/ });
+    startJob(c);
+    ev(c, { kind: "tool_result", call_id: "c1", ok: false, output: "title and instructions are required. No device is shared with this bot, so leave device_hint out." });
+    const el = await card();
+    await waitFor(() => { expect(el).toHaveTextContent("Didn't start"); });
+    expect(el).not.toHaveTextContent("device_hint");
+    expect(el).not.toHaveTextContent("title and instructions");
+    fireEvent.click(screen.getByRole("switch", { name: /Detailed/ }));
+    await waitFor(() => { expect(el).toHaveTextContent("Title and instructions are required."); });
+  });
+
+  it("a failed job shows its error and what came of it, without Core's resume hint, and offers Try again", async () => {
+    const { c } = open();
+    await screen.findByRole("log", { name: /Forge/ });
+    startJob(c, "Fix CI", { agent: "codex" });
+    ev(c, { kind: "tool_result", call_id: "c1", ok: true, output: { job_id: "j1", state: "running" } });
+    job(c, { agent: "codex", agent_label: "Codex", state: "failed", active: false, error: 'The coding session stopped before it finished. It can be resumed: start_job with resume_session "abc123"', result: "Two of five files were fixed." });
+    const el = await card();
+    await waitFor(() => { expect(el).toHaveTextContent("stopped before it finished."); });
+    expect(el).toHaveTextContent("Two of five files were fixed.");
+    expect(el).not.toHaveTextContent("resume_session");
+    expect(el).not.toHaveTextContent("abc123");
+    expect(el).not.toHaveTextContent("session");
+    fireEvent.click(within(el).getByRole("button", { name: "Try again" }));
+    await waitFor(() => { expect(c.seen("session.send")).toHaveLength(1); });
+  });
+});
+
+describe("the job card answers a press at once (S07)", () => {
+  it("Stop reads Stopping… until Core says; a refusal says so and gives Stop back", async () => {
+    const c = core();
+    c.handle("jobs.cancel", () => c.defer());
+    open("/team/forge", c);
+    await screen.findByRole("log", { name: /Forge/ });
+    startJob(c);
+    ev(c, { kind: "tool_result", call_id: "c1", ok: true, output: { job_id: "j1", state: "running" } });
+    job(c, { status: "Reading CI logs" });
+    const el = await card();
+    fireEvent.click(within(el).getByRole("button", { name: "Stop" }));
+    await waitFor(() => { expect(el).toHaveTextContent("Stopping…"); });
+    expect(within(el).queryByRole("button", { name: "Stop" })).toBeNull();
+    act(() => { c.settle("jobs.cancel", { error: { code: "internal", message: "nope" } }); });
+    expect(await screen.findByText("Couldn't stop that task. Try again.")).toBeInTheDocument();
+    await waitFor(() => { expect(within(el).getByRole("button", { name: "Stop" })).toBeInTheDocument(); });
+  });
+
+  it("Allow reads Allowing… and Deny can't be sent as well; Stop waits while a permission is asked", async () => {
+    const c = core();
+    c.handle("jobs.respond", () => c.defer());
+    open("/team/forge", c);
+    await screen.findByRole("log", { name: /Forge/ });
+    startJob(c, "Fix CI", { agent: "codex" });
+    job(c, { agent: "codex", agent_label: "Codex", device_name: "Work laptop", device_online: true, state: "needs_input", question: "Codex wants to: run npm test", permission: { summary: "run npm test" } });
+    const el = await card();
+    await waitFor(() => { expect(within(el).getByRole("button", { name: "Allow" })).toBeInTheDocument(); });
+    expect(within(el).queryByRole("button", { name: "Stop" })).toBeNull();
+    fireEvent.click(within(el).getByRole("button", { name: "Allow" }));
+    await waitFor(() => { expect(el).toHaveTextContent("Allowing…"); });
+    const deny = within(el).queryByRole("button", { name: "Deny" });
+    if (deny) fireEvent.click(deny);
+    expect(c.seen("jobs.respond")).toEqual([{ id: "j1", allow: true }]);
+  });
+});
+
+describe("the coding card's head (S07, P.coding-workers)", () => {
+  const base: Obj = { agent: "claude_code", agent_label: "Claude Code", device_name: "Work laptop", device_online: true, repo: "cindro", status: "Editing files" };
+
+  it("a terminal icon and agent · repo · laptop · no window, with the mode in plain words; no second state chip", async () => {
+    const { c } = open();
+    await screen.findByRole("log", { name: /Forge/ });
+    startJob(c, "Fix CI", { agent: "claude_code" });
+    job(c, { ...base, mode: "ask" });
+    const el = await card();
+    await waitFor(() => { expect(el).toHaveTextContent("Claude Code · cindro · Work laptop · no window · Asks first"); });
+    expect(el.querySelector('[data-icon="terminal"]')).not.toBeNull();
+    expect(within(el).queryByText("Working")).toBeNull();
+    expect(within(el).getByText("Live")).toBeInTheDocument();
+  });
+
+  it("while the laptop is offline the timer stops", async () => {
+    const { c } = open();
+    await screen.findByRole("log", { name: /Forge/ });
+    startJob(c, "Fix CI", { agent: "claude_code" });
+    job(c, { ...base, device_online: false, status: "Laptop offline: waiting for it to come back" });
+    const el = await card();
+    await waitFor(() => { expect(el).toHaveTextContent("Laptop offline: waiting for it to come back"); });
+    expect(el).not.toHaveTextContent(/back · \d+:\d\d/);
+  });
+});
+
+describe("the live card's words (S07)", () => {
+  it("with no status it says how long it has run, not the state again; quiet for 30 s, Still working", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: 8_000_000 });
+    const { c } = open();
+    await screen.findByRole("log", { name: /Forge/ });
+    startJob(c);
+    ev(c, { kind: "tool_result", call_id: "c1", ok: true, output: { job_id: "j1", state: "running" } });
+    job(c, { status: "" });
+    const el = await card();
+    vi.setSystemTime(8_000_000 + 5_000);
+    await waitFor(() => { expect(el).toHaveTextContent("Running for 0:05"); });
+    expect(el).not.toHaveTextContent("Working · 0:05");
+    vi.setSystemTime(8_000_000 + 32_000);
+    await waitFor(() => { expect(el).toHaveTextContent("Still working · 0:32"); });
   });
 });
 
