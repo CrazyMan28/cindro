@@ -300,6 +300,135 @@ describe("the coding job card (S07)", () => {
   });
 });
 
+describe("the job card's end (S07, DESIGN 8.4)", () => {
+  it("holds Done for 6 s, then collapses into a receipt; the full result is a tap away", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: 4_000_000 });
+    const { c } = open();
+    await screen.findByRole("log", { name: /Forge/ });
+    startJob(c);
+    ev(c, { kind: "tool_result", call_id: "c1", ok: true, output: { job_id: "j1", state: "running" } });
+    job(c, { status: "Reading CI logs", started: 1_000 });
+    const el = await card();
+    job(c, { state: "done", active: false, started: 1_000, ended: 9_000, result: "CI is green again.\nThe flaky test is skipped." });
+    await waitFor(() => { expect(el).toHaveTextContent("The flaky test is skipped."); });
+    vi.setSystemTime(4_000_000 + 5_000);
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+    expect(el).toHaveTextContent("The flaky test is skipped.");
+    vi.setSystemTime(4_000_000 + 6_500);
+    const receipt = await within(el).findByRole("button", { name: /Done · CI is green again\. · 0:08/ });
+    expect(el).not.toHaveTextContent("The flaky test is skipped.");
+    expect(receipt).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(receipt);
+    await waitFor(() => { expect(el).toHaveTextContent("The flaky test is skipped."); });
+  });
+
+  it("a job that had already ended when the chat opened is a receipt at once; a stopped one reads Stopped", async () => {
+    const c = core({ getJob: (id) => ({ id, session_id: "s_forge", title: "Fix CI", state: "cancelled", active: false, error: "Stopped by the user.", steps: [] }) });
+    open("/team/forge", c);
+    await screen.findByRole("log", { name: /Forge/ });
+    act(() => { c.emit("session.event", { session_id: "s_forge", seq: seq++, ts: Date.now() - 60_000, ev: { kind: "tool_call", name: "start_job", call_id: "c0", args: { title: "Fix CI", prompt: "go" } } }); });
+    act(() => { c.emit("session.event", { session_id: "s_forge", seq: seq++, ts: Date.now() - 59_000, ev: { kind: "tool_result", call_id: "c0", ok: true, output: { job_id: "j0" } } }); });
+    const el = await card();
+    expect(await within(el).findByRole("button", { name: /^Stopped/ }, { timeout: 4000 })).toBeInTheDocument();
+  });
+});
+
+describe("the job card's steps (Detailed, S07)", () => {
+  const step = (seq: number, extra: Obj = {}): Obj => ({ job_id: "j1", seq, call_id: `x${String(seq)}`, tool: "shell", status: `Step ${String(seq)} words`, args: { cmd: "ls" }, output: `out ${String(seq)}`, started: 1, ended: 0, ...extra });
+
+  it("keeps the list while a new step is read, and reads the last step again when the job ends", async () => {
+    let steps: Obj[] = [step(1, { ended: 2, ok: true })];
+    const c = core({ detail: "detailed", getJob: (id) => ({ id, session_id: "s_forge", title: "Fix CI", state: "running", steps }) });
+    open("/team/forge", c);
+    await screen.findByRole("log", { name: /Forge/ });
+    startJob(c);
+    ev(c, { kind: "tool_result", call_id: "c1", ok: true, output: { job_id: "j1", state: "running" } });
+    job(c, { status: "Working", step_count: 1 });
+    const el = await card();
+    const list = await within(el).findByRole("list", { name: "Steps" });
+    await waitFor(() => { expect(list).toHaveTextContent("Step 1 words"); });
+    c.handle("jobs.get", () => c.defer());
+    steps = [step(1, { ended: 2, ok: true }), step(2)];
+    job(c, { status: "Working", step_count: 2 });
+    await waitFor(() => { expect(c.seen("jobs.get").length).toBeGreaterThan(1); });
+    expect(within(el).getByRole("list", { name: "Steps" })).toHaveTextContent("Step 1 words");
+    act(() => { c.settle("jobs.get", { job: { id: "j1", session_id: "s_forge", title: "Fix CI", state: "running", steps } }); });
+    await waitFor(() => { expect(within(el).getByRole("list", { name: "Steps" })).toHaveTextContent("Step 2 words"); });
+    // The last step ends without the count moving.
+    const asked = c.seen("jobs.get").length;
+    steps = [step(1, { ended: 2, ok: true }), step(2, { ended: 3, ok: true })];
+    job(c, { state: "done", active: false, step_count: 2, result: "ok" });
+    await waitFor(() => { expect(c.seen("jobs.get").length).toBeGreaterThan(asked); });
+    act(() => { c.settle("jobs.get", { job: { id: "j1", session_id: "s_forge", title: "Fix CI", state: "done", steps } }); });
+    await waitFor(() => { expect(within(el).getAllByText("✓")).toHaveLength(2); });
+  });
+
+  it("marks the current step ● and shows each step's output", async () => {
+    const c = core({ detail: "detailed", steps: [step(1, { ended: 2, ok: true }), step(2)] });
+    open("/team/forge", c);
+    await screen.findByRole("log", { name: /Forge/ });
+    startJob(c);
+    ev(c, { kind: "tool_result", call_id: "c1", ok: true, output: { job_id: "j1", state: "running" } });
+    job(c, { status: "Working", step_count: 2 });
+    const el = await card();
+    const list = await within(el).findByRole("list", { name: "Steps" });
+    await waitFor(() => { expect(list).toHaveTextContent("●"); });
+    expect(list).toHaveTextContent("out 1");
+  });
+
+  it("an ended job with no steps says No steps., not No steps yet.", async () => {
+    const c = core({ detail: "detailed", steps: [] });
+    open("/team/forge", c);
+    await screen.findByRole("log", { name: /Forge/ });
+    startJob(c);
+    ev(c, { kind: "tool_result", call_id: "c1", ok: true, output: { job_id: "j1", state: "running" } });
+    job(c, { state: "done", active: false, result: "ok" });
+    const el = await card();
+    await waitFor(() => { expect(el).toHaveTextContent("No steps."); });
+    expect(el).not.toHaveTextContent("No steps yet.");
+  });
+
+  it("a running card shows which step it is on, a fresh element per step", async () => {
+    const { c } = open();
+    await screen.findByRole("log", { name: /Forge/ });
+    startJob(c);
+    ev(c, { kind: "tool_result", call_id: "c1", ok: true, output: { job_id: "j1", state: "running" } });
+    job(c, { status: "Working", step_count: 2 });
+    const el = await card();
+    const two = await within(el).findByText("Step 2");
+    job(c, { status: "Working", step_count: 3 });
+    const three = await within(el).findByText("Step 3");
+    expect(three).not.toBe(two);
+  });
+});
+
+describe("the coding card's tail (S07)", () => {
+  it("a new line keeps the lines already shown (they slide up), and a ✓ line is marked", async () => {
+    const { c } = open();
+    await screen.findByRole("log", { name: /Forge/ });
+    startJob(c, "Fix CI", { agent: "codex" });
+    job(c, { agent: "codex", agent_label: "Codex", device_online: true, status: "Testing", tail: ["one", "two", "✓ three"] });
+    const el = await card();
+    const tail = await within(el).findByRole("log", { name: "Latest output" });
+    const before = within(tail).getByText("two");
+    expect(within(tail).getByText("✓ three")).toHaveAttribute("data-ok", "true");
+    job(c, { agent: "codex", agent_label: "Codex", device_online: true, status: "Testing", tail: ["one", "two", "✓ three", "four"] });
+    await waitFor(() => { expect(tail).toHaveTextContent("four"); });
+    expect(within(tail).getByText("two")).toBe(before);
+  });
+});
+
+describe("a coding permission with no card in the thread (S07)", () => {
+  it("still gets a job card with Allow and Deny", async () => {
+    const c = core({ jobs: [{ id: "j5", session_id: "s_forge", title: "Fix CI", state: "needs_input", active: true, agent: "codex", agent_label: "Codex", device_online: true, question: "Codex wants to: run npm test", permission: { summary: "run npm test" } }] });
+    open("/team/forge", c);
+    await screen.findByRole("log", { name: /Forge/ });
+    const el = await card();
+    fireEvent.click(await within(el).findByRole("button", { name: "Allow" }));
+    await waitFor(() => { expect(c.seen("jobs.respond")).toEqual([{ id: "j5", allow: true }]); });
+  });
+});
+
 describe("the job card's next steps (S07)", () => {
   const setupCard = "No laptop with coding agents is online and shared with this bot. A coding setup card with the buttons is now in this chat (the same buttons are in Settings → Devices → Coding agents). Tell the user in one short line to use it; do not list steps.";
 
