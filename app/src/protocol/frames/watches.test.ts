@@ -402,7 +402,7 @@ describe("desktop watches: when to try again", () => {
     const t = setup();
     await t.link.connect();
     let answer: ((r: unknown) => void) | undefined;
-    vi.spyOn(t.link, "call").mockImplementationOnce(() => new Promise((r) => { answer = r; }) as never);
+    vi.spyOn(t.link, "call").mockImplementationOnce(() => new Promise((r) => { answer = r; }));
     t.watches.watch({ sessionId: "s1" }, { width: 320, mode: "thumb" }, holder());
     await flush();
     t.core.drop();
